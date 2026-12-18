@@ -1,24 +1,38 @@
 name: Release
 on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Existing signed release tag to retry
+        required: true
+        type: string
   push:
     tags: ['v*']
 permissions:
   contents: write
 jobs:
   linux:
+    if: github.event_name == 'push' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
-      VERSION: ${{ github.ref_name }}
+      VERSION: ${{ inputs.version || github.ref_name }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          fetch-depth: 0
+          ref: refs/tags/${{ inputs.version || github.ref_name }}
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-      - run: bash tools/version.sh
+      - name: Restore the annotated tag and pin it to the checked-out commit
+        run: |
+          bash tools/version.sh
+          # checkout can materialize the event commit as a lightweight local tag.
+          git fetch --no-tags origin "refs/tags/$VERSION"
+          test "$(git cat-file -t FETCH_HEAD)" = tag
+          test "$(git rev-parse 'FETCH_HEAD^{commit}')" = "$(git rev-parse HEAD)"
+          git update-ref "refs/tags/$VERSION" "$(git rev-parse FETCH_HEAD)"
       - run: go mod download
       - run: make check
       - run: make package
