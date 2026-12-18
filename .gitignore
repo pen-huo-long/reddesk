@@ -18,3 +18,12 @@
 .idea/
 .vscode/
 .DS_Store
+/artifacts/
+/design/
+/handoff/
+/prototypes/
+/references/
+/go.work
+/go.work.sum
+*.tar.gz
+*.zip

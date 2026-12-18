@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"reddesk/internal/datadir"
 	"reddesk/internal/redmine"
 )
 
@@ -19,11 +20,11 @@ type Preset struct {
 type File string
 
 func Account(base string, user int) (File, error) {
-	root, e := os.UserConfigDir()
+	root, e := datadir.Config()
 	if e != nil {
 		return "", e
 	}
-	return File(filepath.Join(root, "reddesk", fmt.Sprintf("%x.json", sha256.Sum256([]byte(fmt.Sprintf("%s/%d", base, user)))))), nil
+	return File(filepath.Join(root, fmt.Sprintf("%x.json", sha256.Sum256([]byte(fmt.Sprintf("%s/%d", base, user)))))), nil
 }
 
 func (f File) Load() ([]Preset, error) {

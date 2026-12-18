@@ -1,0 +1,326 @@
+// Package workbench manages session, query and detail state independently of the UI.
+package workbench
+
+import (
+	"context"
+	"errors"
+	"strconv"
+	"strings"
+	"time"
+
+	r "reddesk/internal/redmine"
+	"reddesk/internal/store"
+)
+
+type task struct {
+	cancel context.CancelFunc
+	seq    uint64
+}
+
+func (t *task) stop() {
+	if t.cancel != nil {
+		t.cancel()
+	}
+	t.seq++
+}
+
+func (t *task) begin(parent context.Context) (context.Context, uint64) {
+	t.stop()
+	ctx, cancel := context.WithCancel(parent)
+	t.cancel = cancel
+	return ctx, t.seq
+}
+
+type reader interface {
+	Search(context.Context, r.Query, int) (r.Page, error)
+	Issue(context.Context, int) (r.Issue, error)
+	Wiki(context.Context, r.Row) (r.Wiki, error)
+}
+
+// Model belongs to the window thread. Only post delivers worker results.
+type Model struct {
+	post                     func(func()) bool
+	ctx                      context.Context
+	connect, search, detail  task
+	fixture                  *r.Client
+	client                   reader
+	Base, Key, Username, Err string
+	Connecting               bool
+	Catalog                  r.Catalog
+	CatalogDone              bool
+	file                     store.File
+	Presets                  []store.Preset
+	Message                  string
+	Query, Applied           r.Query
+	Rows                     []r.Row
+	filtered                 []r.Row
+	filteredCount            int
+	filteredTerm             string
+	Total, Offset            int
+	More, Busy               bool
+	SearchErr                string
+	Selected                 string
+	Issue                    r.Issue
+	Wiki                     r.Wiki
+	Loading                  bool
+	DetailErr, Local         string
+	ListVersion              uint64
+}
+
+func New(ctx context.Context, post func(func()) bool, base, key string, fixture *r.Client) *Model {
+	return &Model{ctx: ctx, post: post, Base: base, Key: key, fixture: fixture}
+}
+
+func (m *Model) Connected() bool { return m.client != nil }
+func (m *Model) Mock() bool      { return m.fixture != nil }
+
+func (m *Model) Disconnect(msg string) {
+	m.connect.stop()
+	m.search.stop()
+	m.detail.stop()
+	// Keep generation counters so even a late result for the same account is rejected.
+	*m = Model{ctx: m.ctx, post: m.post, Base: m.Base, Err: msg, fixture: m.fixture,
+		connect: m.connect, search: m.search, detail: m.detail, ListVersion: m.ListVersion + 1}
+}
+
+func (m *Model) Login() {
+	if m.Connecting {
+		return
+	}
+	c := m.fixture
+	var e error
+	if c == nil {
+		c, e = r.New(m.Base, m.Key)
+	}
+	if e != nil {
+		m.Err = e.Error()
+		return
+	}
+	m.Key = ""
+	m.Err = ""
+	m.Connecting = true
+	ctx, seq := m.connect.begin(m.ctx)
+	post := m.post
+	go func() {
+		u, err := c.Me(ctx)
+		post(func() {
+			if m.connect.seq != seq {
+				return
+			}
+			m.Connecting = false
+			if err != nil {
+				m.Err = err.Error()
+				return
+			}
+			m.client = c
+			m.Username = strings.TrimSpace(u.Lastname + u.Firstname)
+			if m.Username == "" {
+				m.Username = u.Login
+			}
+			var loadErr error
+			base := c.Base()
+			if m.Mock() {
+				base = "mock"
+			}
+			m.file, loadErr = store.Account(base, u.ID)
+			if loadErr == nil {
+				m.Presets, loadErr = m.file.Load()
+			}
+			if loadErr != nil {
+				m.file = ""
+				m.Message = "预设读取失败，已暂停写入"
+			}
+
+			m.Query = r.Query{Mine: true, Status: -1}
+			m.Run(false)
+		})
+		if err != nil {
+			return
+		}
+		catalog := c.Catalog(ctx)
+		post(func() {
+			if m.connect.seq == seq && m.client == c {
+				m.Catalog = catalog
+				m.CatalogDone = true
+			}
+		})
+	}()
+}
+
+func (m *Model) Run(next bool) {
+	c, q := m.client, m.Query
+	if c == nil {
+		return
+	}
+	ctx, seq := m.search.begin(m.ctx)
+	post := m.post
+	off := 0
+	if next {
+		off = m.Offset
+		q = m.Applied
+	} else {
+		m.resetResults(q)
+	}
+	m.Busy = true
+	m.SearchErr = ""
+	go func() {
+		// Page through sparse full-text hits, without launching an unbounded scan.
+		p, err := c.Search(ctx, q, off)
+		for tries := 1; err == nil && len(p.Rows) == 0 && p.More && tries < 3; tries++ {
+			p, err = c.Search(ctx, q, p.Next)
+		}
+		post(func() {
+			if seq != m.search.seq {
+				return
+			}
+			m.Busy = false
+			if err != nil {
+				if errors.Is(err, r.Status(401)) {
+					m.Disconnect(err.Error())
+					return
+				}
+				if errors.Is(err, r.Status(403)) {
+					m.Rows = nil
+					m.filtered = nil
+					m.filteredCount = 0
+					m.ClearDetail()
+					m.More = false
+				}
+				m.SearchErr = err.Error()
+				return
+			}
+			seen := make(map[string]bool, len(m.Rows))
+			for _, x := range m.Rows {
+				seen[x.Key()] = true
+			}
+			for _, x := range p.Rows {
+				if !seen[x.Key()] {
+					m.Rows = append(m.Rows, x)
+					seen[x.Key()] = true
+				}
+			}
+			m.Total = p.Total
+			m.Offset = p.Next
+			m.More = p.More
+		})
+	}()
+}
+
+func (m *Model) ClearDetail() {
+	m.detail.stop()
+	m.Selected = ""
+	m.Issue = r.Issue{}
+	m.Wiki = r.Wiki{}
+	m.Loading = false
+	m.DetailErr = ""
+}
+
+func (m *Model) SelectRow(row r.Row) {
+	if row.Key() == m.Selected {
+		return
+	}
+	m.ClearDetail()
+	m.Selected = row.Key()
+	m.Loading = true
+	c := m.client
+	ctx, seq := m.detail.begin(m.ctx)
+	post := m.post
+	go func() {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(140 * time.Millisecond):
+		}
+		var issue r.Issue
+		var wiki r.Wiki
+		var err error
+		if row.Wiki != "" {
+			wiki, err = c.Wiki(ctx, row)
+		} else {
+			issue, err = c.Issue(ctx, row.ID)
+		}
+		post(func() {
+			if seq != m.detail.seq {
+				return
+			}
+			m.Loading = false
+			if err != nil {
+				if errors.Is(err, r.Status(401)) {
+					m.Disconnect(err.Error())
+					return
+				}
+				if errors.Is(err, r.Status(403)) || errors.Is(err, r.Status(404)) {
+					for i, x := range m.Rows {
+						if x.Key() == row.Key() {
+							m.Rows = append(m.Rows[:i], m.Rows[i+1:]...)
+							m.filtered = nil
+							m.filteredCount = 0
+							break
+						}
+					}
+					m.ListVersion++
+					m.Message = "已移除不可访问的工单或页面"
+				}
+				m.DetailErr = err.Error()
+				return
+			}
+			m.Issue = issue
+			m.Wiki = wiki
+		})
+	}()
+}
+
+func (m *Model) Save(items []store.Preset) bool {
+	if m.file == "" || m.file.Save(items) != nil {
+		m.Message = "无法保存预设，请检查配置目录"
+		return false
+	}
+	m.Presets = items
+	m.Message = "预设已保存"
+	return true
+}
+
+// Cache the loaded-page filter so rendering a frame does not rescan the Wiki index.
+func (m *Model) FilteredRows() []r.Row {
+	if m.Local == "" {
+		return m.Rows
+	}
+	if m.filteredTerm == m.Local && m.filteredCount == len(m.Rows) {
+		return m.filtered
+	}
+	m.filteredTerm = m.Local
+	m.filteredCount = len(m.Rows)
+	m.filtered = nil
+	term := strings.ToLower(strings.TrimSpace(m.Local))
+	for _, x := range m.Rows {
+		text := strings.Join([]string{x.Title, x.Owner, x.State, x.Project, x.Kind}, " ")
+		if x.ID != 0 {
+			text += " #" + strconv.Itoa(x.ID)
+		}
+		if strings.Contains(strings.ToLower(text), term) {
+			m.filtered = append(m.filtered, x)
+		}
+	}
+	return m.filtered
+}
+
+func (m *Model) resetResults(q r.Query) {
+	m.Applied = q
+	m.Rows = nil
+	m.filtered = nil
+	m.filteredCount = 0
+	m.ListVersion++
+
+	m.Total = 0
+	m.Offset = 0
+	m.More = false
+	m.Local = ""
+	m.ClearDetail()
+	m.SearchErr = ""
+}
+
+func (m *Model) PrepareWiki() {
+	m.search.stop()
+	m.Busy = false
+	m.resetResults(m.Query)
+}

@@ -6,7 +6,10 @@ import (
 	"time"
 
 	v "github.com/vivaui/viva/ui"
+
 	r "reddesk/internal/redmine"
+	"reddesk/internal/ui/components"
+	"reddesk/internal/ui/theme"
 )
 
 func date(s string) string {
@@ -65,55 +68,55 @@ func names(refs []r.Ref) string {
 func body(s string) { v.Wrap(value(s)).FillWidth() }
 
 func (m *model) content() {
-	row(func() {
+	components.Row(func() {
 		breadcrumb := "Redmine"
-		if x := m.issue; x.ID != 0 {
+		if x := m.Issue; x.ID != 0 {
 			breadcrumb = fmt.Sprintf("%s    /    %s    #%d", x.Project.Name, x.Tracker.Name, x.ID)
 			if x.Private {
 				breadcrumb += "    私有"
 			}
 		}
-		if m.wiki.Title != "" {
-			breadcrumb = "Wiki    /    " + m.selected
+		if m.Wiki.Title != "" {
+			breadcrumb = "Wiki    /    " + m.Selected
 		}
-		v.Text(breadcrumb).Color(accent).Bold().Ellipsis().Grow(1)
+		v.Text(breadcrumb).Color(theme.Accent).Bold().Ellipsis().Grow(1)
 		toggle := "专注阅读"
 		if m.focus {
 			toggle = "显示列表"
 		}
-		if secondary(toggle) {
+		if components.Secondary(toggle) {
 			m.focus = !m.focus
 		}
 	})
-	if m.loading {
-		small("正在读取详情…")
+	if m.Loading {
+		components.Small("正在读取详情…")
 		return
 	}
-	if m.detailErr != "" {
-		v.Wrap(m.detailErr).FillWidth().Color(warn)
-		if secondary("重新加载") {
-			m.selected = ""
+	if m.DetailErr != "" {
+		v.Wrap(m.DetailErr).FillWidth().Color(theme.Warn)
+		if components.Secondary("重新加载") {
+			m.Selected = ""
 			m.focus = false
 			m.panel = ""
 		}
 		return
 	}
-	x := &m.issue
-	if x.ID == 0 && m.wiki.Title == "" {
-		small("选择左侧结果查看详情")
+	x := &m.Issue
+	if x.ID == 0 && m.Wiki.Title == "" {
+		components.Small("选择左侧结果查看详情")
 		return
 	}
-	if w := m.wiki; w.Title != "" {
+	if w := m.Wiki; w.Title != "" {
 		v.Wrap(w.Title).FontSize(23).Bold().FillWidth()
-		small(fmt.Sprintf("版本 %d    ·    %s    ·    %s", w.Version, w.Author.Name, date(w.Updated)))
+		components.Small(fmt.Sprintf("版本 %d    ·    %s    ·    %s", w.Version, w.Author.Name, date(w.Updated)))
 		v.Divider()
-		v.Key(m.selected)
+		v.Key(m.Selected)
 		v.Scroll().Fill().Children(func() { v.TextSelectionArea(&m.selection).FillWidth().Children(func() { body(w.Text) }) })
 		return
 	}
 	v.Paragraph(x.Subject, 3).FontSize(22).Bold().FillWidth()
-	small(fmt.Sprintf("%s    创建于 %s    ·    更新于 %s", x.Author.Name, date(x.Created), date(x.Updated)))
-	v.Column().FillWidth().Background(faint).Radius(9).Pad(14).Gap(10).Children(func() {
+	components.Small(fmt.Sprintf("%s    创建于 %s    ·    更新于 %s", x.Author.Name, date(x.Created), date(x.Updated)))
+	v.Column().FillWidth().Background(theme.Faint).Radius(9).Pad(14).Gap(10).Children(func() {
 		pair("状态", x.Status.Name, "指派给", x.Assignee.Name)
 		pair("优先级", x.Priority.Name, "目标版本", x.Version.Name)
 		pair("完成度", fmt.Sprintf("%d%%", x.Progress), "已用 / 预估", hours(x.Spent)+" / "+hours(x.Estimate))
@@ -136,7 +139,7 @@ func (m *model) content() {
 	if m.tab == "动态" {
 		v.TextField(&m.notes, "查找记录", "在评论、作者和字段变更中查找").FillWidth()
 	}
-	v.Key(m.selected + "/" + m.tab)
+	v.Key(m.Selected + "/" + m.tab)
 	v.Scroll().Fill().Children(func() {
 		v.TextSelectionArea(&m.selection).FillWidth().Gap(12).Children(func() {
 			switch m.tab {
@@ -144,11 +147,11 @@ func (m *model) content() {
 				m.history(x)
 			case "附件":
 				if len(x.Attachments) == 0 {
-					small("没有可见附件")
+					components.Small("没有可见附件")
 				}
 				for _, a := range x.Attachments {
 					body(a.Filename)
-					small(fmt.Sprintf("%d 字节    %s    %s", a.Filesize, a.Author.Name, date(a.Created)))
+					components.Small(fmt.Sprintf("%d 字节    %s    %s", a.Filesize, a.Author.Name, date(a.Created)))
 					if a.Description != "" {
 						body(a.Description)
 					}
@@ -169,16 +172,16 @@ func (m *model) content() {
 					m.related(rel.Kind, other, fmt.Sprintf("#%d → #%d", rel.From, rel.To))
 				}
 				if counts["关联"] == 0 {
-					small("没有可见的关联任务")
+					components.Small("没有可见的关联任务")
 				}
 				for _, change := range x.Changesets {
 					body(change.Revision + "   " + change.Comments)
 				}
 			default:
-				title("描述")
+				components.Title("描述")
 				body(x.Description)
 				v.Divider()
-				title("任务属性")
+				components.Title("任务属性")
 				pair("开始日期", x.Start, "截止日期", x.Due)
 				pair("类别", x.Category.Name, "关闭于", date(x.Closed))
 				pair("含子项已用", hours(x.TotalSpent), "含子项预估", hours(x.TotalEstimate))
@@ -188,7 +191,7 @@ func (m *model) content() {
 				}
 				if len(x.Fields) > 0 {
 					v.Divider()
-					title("自定义字段")
+					components.Title("自定义字段")
 					for _, field := range x.Fields {
 						attr(field.Name, field.Value)
 					}
@@ -199,12 +202,12 @@ func (m *model) content() {
 }
 
 func (m *model) related(label string, id int, s string) {
-	row(func() {
-		if secondary(fmt.Sprintf("%s  #%d", label, id)) {
-			m.query = r.Query{Text: fmt.Sprintf("#%d", id)}
+	components.Row(func() {
+		if components.Secondary(fmt.Sprintf("%s  #%d", label, id)) {
+			m.Query = r.Query{Text: fmt.Sprintf("#%d", id)}
 			m.focus = false
 			m.panel = ""
-			m.run(false)
+			m.Run(false)
 		}
 		v.Wrap(s).Grow(1)
 	})
@@ -236,7 +239,7 @@ func (m *model) history(x *r.Issue) {
 		if j.Private {
 			label += "   ·   私有备注"
 		}
-		v.Wrap(label).Bold().Color(accent).FillWidth()
+		v.Wrap(label).Bold().Color(theme.Accent).FillWidth()
 		if text != "" {
 			v.Wrap(text).Muted().FillWidth()
 		}
@@ -246,6 +249,6 @@ func (m *model) history(x *r.Issue) {
 		v.Divider()
 	}
 	if shown == 0 {
-		small("没有匹配的记录")
+		components.Small("没有匹配的记录")
 	}
 }

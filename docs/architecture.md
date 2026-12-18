@@ -1,13 +1,17 @@
 # RedDesk 只读客户端
 
-| 路径 | 当前实现 |
+| 路径 | 职责 |
 |---|---|
-| cmd/reddesk | 读取可选运行时配置并启动窗口 |
-| internal/ui/model.go | 会话、请求取消、失效响应隔离、本地过滤与预设状态 |
-| internal/ui/window.go | 登录、搜索、筛选及虚拟列表 |
+| cmd/reddesk | 按构建标签选择真实或模拟入口，处理版本输出和 Viva 自动化 |
+| internal/buildinfo、internal/datadir | 构建身份、版本与配置根目录 |
+| internal/workbench | 管理账号、查询、分页、详情、预设和异步任务，独立于 Viva |
+| internal/ui/model.go、window.go | 连接 Viva Delivery，管理窗口、登录、布局和控件状态 |
+| internal/ui/list.go、filters.go、presets.go | 虚拟列表、查询条件和预设操作 |
 | internal/ui/detail.go | 工单与 Wiki 阅读、评论及字段历史、关联跳转 |
-| internal/redmine | 绑定单一 HTTPS 实例的只读客户端、分页、结果归类与详情映射 |
-| internal/store | 账号隔离与原子替换本地预设 |
+| internal/ui/components、theme | 通用控件和配色 |
+| internal/redmine | 单一 HTTPS 实例的只读请求、分页、搜索结果归类与详情映射 |
+| internal/store | 按账号读写预设文件，原子替换 |
+| tools/mockserver | 仅在模拟构建中提供回环 TLS 服务和合成数据 |
 
 ## 并发与数据流
 
@@ -16,3 +20,7 @@
 登录后同时请求选项与个人待办。列表空关键词使用结构化工单 API，有关键词时使用搜索 API，按结果链接判别工单或 Wiki。只解析同一实例内的目标，不把 API Key 发送到结果给出的任意 URL。服务端返回的类型标签可能不可靠，部分部署还会重复子路径。候选工单使用 issue_id 批量补齐，按原始顺序显示。Wiki 目录仅读取元数据，选中后才获取正文。
 
 当前只缓存窗口内已加载列表和所选详情。服务端分页的下一偏移量按原始返回行数递增，客户端按工单编号或项目与 Wiki 页组合键去重。列表本地过滤缓存按输入和数据版本失效。预设只保存用户命名的查询定义，账号键包含部署地址和服务端用户 ID。后续若接入 SQLite、系统凭据或写入操作，再独立抽取同步与命令层。
+
+## 更新边界
+
+internal/updater 独立访问固定的公开仓库。它只接受较新的稳定版本，并把签名绑定到包含版本号和平台的归档名称。客户端仅读取归档内预期路径的普通程序文件，无需将归档展开到安装目录。更新设置单独写入 updates.json，后台结果通过 Delivery 交回 UI。安装使用同一文件系统的临时目录和原子重命名，旧文件保留到新版窗口确认启动。

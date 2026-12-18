@@ -1,0 +1,32 @@
+name: Release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: write
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      VERSION: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: bash tools/version.sh
+      - run: go mod download
+      - run: make check
+      - run: make package
+      - name: Verify local signature against rebuilt package
+        run: bash tools/sign.sh verify
+      - name: Publish signed release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          archive="dist/reddesk-$VERSION-linux-amd64.tar.gz"
+          gh release create "$VERSION" "$archive" "$archive.sha256" "$archive.sha256.sig" --verify-tag --generate-notes

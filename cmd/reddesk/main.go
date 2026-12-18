@@ -1,18 +1,21 @@
 package main
 
 import (
+	"flag"
 	"fmt"
 	"os"
-	"reddesk/internal/ui"
+
+	"reddesk/internal/buildinfo"
 )
 
 func main() {
-	base, key := os.Getenv("REDMINE_BASE_URL"), os.Getenv("REDMINE_API_KEY")
-	os.Unsetenv("REDMINE_API_KEY")
-	if base == "" {
-		key = ""
+	version := flag.Bool("version", false, "print build profile and version")
+	flag.Parse()
+	if *version {
+		fmt.Println(buildinfo.Title, buildinfo.Version)
+		return
 	}
-	if err := ui.Run(base, key); err != nil {
+	if err := run(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}

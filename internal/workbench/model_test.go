@@ -1,4 +1,4 @@
-package ui
+package workbench
 
 import (
 	"context"
@@ -24,9 +24,9 @@ func (stub) Search(_ context.Context, q r.Query, offset int) (r.Page, error) {
 	return r.Page{Rows: []r.Row{{ID: 1}, {ID: 2}}, Next: 3, Total: 3}, nil
 }
 
-func setup(t *testing.T) (*model, func() func()) {
+func setup(t *testing.T) (*Model, func() func()) {
 	posts := make(chan func(), 8)
-	m := &model{ctx: t.Context(), post: func(f func()) bool { posts <- f; return true }, client: stub{}}
+	m := &Model{ctx: t.Context(), post: func(f func()) bool { posts <- f; return true }, client: stub{}}
 	return m, func() func() {
 		select {
 		case f := <-posts:
@@ -40,58 +40,58 @@ func setup(t *testing.T) (*model, func() func()) {
 
 func TestLateResults(t *testing.T) {
 	m, take := setup(t)
-	m.run(false)
+	m.Run(false)
 	old := take()
-	m.query.Text = "next"
-	m.run(false)
+	m.Query.Text = "next"
+	m.Run(false)
 	take()()
 	old()
-	if len(m.rows) != 1 || m.rows[0].Title != "next" {
+	if len(m.Rows) != 1 || m.Rows[0].Title != "next" {
 		t.Fatal("stale search")
 	}
-	m.run(true)
+	m.Run(true)
 	take()()
-	if len(m.rows) != 2 || m.more || m.offset != 3 {
+	if len(m.Rows) != 2 || m.More || m.Offset != 3 {
 		t.Fatal("duplicate page entry")
 	}
-	m.selectRow(m.rows[0])
+	m.SelectRow(m.Rows[0])
 	old = take()
-	m.selectRow(m.rows[1])
+	m.SelectRow(m.Rows[1])
 	take()()
 	old()
-	if m.issue.ID != 2 {
+	if m.Issue.ID != 2 {
 		t.Fatal("stale detail")
 	}
-	m.selectRow(m.rows[0])
+	m.SelectRow(m.Rows[0])
 	old = take()
-	m.disconnect("")
+	m.Disconnect("")
 	old()
-	if m.issue.ID != 0 || m.client != nil || len(m.rows) != 0 {
+	if m.Issue.ID != 0 || m.client != nil || len(m.Rows) != 0 {
 		t.Fatal("data after logout")
 	}
 }
 
 func TestSessionExpiry(t *testing.T) {
 	m, take := setup(t)
-	m.query.Text = "expired"
-	m.run(false)
+	m.Query.Text = "expired"
+	m.Run(false)
 	take()()
-	if m.client != nil || m.err == "" {
+	if m.client != nil || m.Err == "" {
 		t.Fatal("expired session retained")
 	}
 }
 
 func TestLocalFilter(t *testing.T) {
 	m, _ := setup(t)
-	m.rows = []r.Row{{ID: 8042, Title: "重连后恢复任务", Project: "Core"}, {ID: 21, Title: "other"}}
+	m.Rows = []r.Row{{ID: 8042, Title: "重连后恢复任务", Project: "Core"}, {ID: 21, Title: "other"}}
 	for _, term := range []string{"#8042", "恢复", "core"} {
-		m.local = term
-		if got := m.filteredRows(); len(got) != 1 || got[0].ID != 8042 {
+		m.Local = term
+		if got := m.FilteredRows(); len(got) != 1 || got[0].ID != 8042 {
 			t.Fatal(term, got)
 		}
 	}
-	m.rows = append(m.rows, r.Row{ID: 10, Project: "Core"})
-	if len(m.filteredRows()) != 2 {
+	m.Rows = append(m.Rows, r.Row{ID: 10, Project: "Core"})
+	if len(m.FilteredRows()) != 2 {
 		t.Fatal("forgot next page")
 	}
 }

@@ -12,19 +12,29 @@
 
 本版不持久化工单和凭据。尚未支持离线全文索引、富文本渲染、附件下载、写入、GitLab 或系统凭据服务。详情和 Wiki 按原始文本展示。服务器搜索依赖实例索引。工单历史内另有本地查找。
 
-## 构建和验证
+## 快速开始
 
-使用 Go 1.26.12 和 Viva v0.7.1。Linux 运行需 X11、XCB、Pango、Cairo 和中文字体。可使用软件渲染。
+当前支持 Linux x86_64。使用 Go 1.26.12、GNU Make、Bash 和 Viva v0.7.1。桌面运行需要 X11、XCB、Pango、Cairo 和中文字体。可设置 VIVA_SOFTWARE_RENDERING=1 使用软件渲染。
 
 ```sh
 go mod download
-go mod verify
-go test -p 24 -race ./...
-go vet -p 24 ./...
-go build -p 24 -trimpath -ldflags="-s -w" -o bin/reddesk ./cmd/reddesk
-VIVA_SOFTWARE_RENDERING=1 ./bin/reddesk
+make dev
 ```
 
-也可由本机启动器传入 REDMINE_BASE_URL 和 REDMINE_API_KEY 进行自动登录，不接受命令行密钥。常规测试使用临时 TLS 服务和模拟账号。只有显式设置 REDDESK_LIVE=yes 并提供上述环境变量时，TestLive 才会查询真实服务器；它假定账号有开放工单及包含 backup 的工单和 Wiki 标题。运行时请避免将凭据写入命令历史。
+默认演示连接进程内的模拟服务，无需账号。可以试搜 `#8042`，切换 Wiki 搜索“网络”，或保存一个预设后重新连接。
 
-参阅[架构说明](docs/architecture.md)。
+| 命令 | 数据来源 | Linux 配置目录名 |
+|---|---|---|
+| `make dev` | 本地合成数据 | reddesk-mock |
+| `make dev-live` | 开发版，真实登录 | reddesk-dev |
+| `make run` | 正式版，真实登录 | reddesk |
+
+执行 `make build` 只构建 `bin/reddesk`。真实登录版本支持本机启动器传入 REDMINE_BASE_URL 与 REDMINE_API_KEY，密钥不能作为命令行参数传入。请勿将凭据写入命令历史。
+
+执行 `make check` 运行不依赖真实账号的回归检查。详见[架构](docs/architecture.md)、[开发与测试](docs/development.md)和[打包发布](docs/release.md)。
+
+## 更新
+
+从 [GitHub Releases](https://github.com/pen-huo-long/reddesk/releases) 下载 Linux amd64 正式版。登录前后均可进入「关于」查看版本、更新说明和下载进度。正式版默认启动时检查最新版，可关闭检查、跳过某个版本或启用自动下载。检查使用独立的匿名 GitHub 请求，不传递 Redmine 凭据。开发版和模拟版关闭在线更新，本地快照只支持手动检查。
+
+下载后，客户端校验 Ed25519 签名、版本和 SHA-256。选择「安装并重启」后替换当前程序，新进程未在 20 秒内发出界面就绪信号时尝试恢复旧版。重启需要重新登录，本机预设保留。详见[发布与手动校验](docs/release.md)。
