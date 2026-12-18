@@ -52,7 +52,7 @@ func (m *model) dashboardView() {
 				return
 			}
 			for i := 0; i < len(m.Widgets); i += 2 {
-				v.Row().FillWidth().Gap(14).Children(func() {
+				v.Row().FillWidth().Items(v.Start).Gap(14).Children(func() {
 					m.widgetCard(m.Widgets[i])
 					if i+1 < len(m.Widgets) {
 						m.widgetCard(m.Widgets[i+1])
@@ -201,6 +201,9 @@ func (m *model) issueCompactRow(row r.Row) {
 }
 
 func (m *model) weekTimeBody(ws *workbench.WidgetData) {
+	if m.selectedTimeDay != "" && (m.selectedTimeDay < ws.WeekFrom || m.selectedTimeDay > ws.WeekTo) {
+		m.selectedTimeDay = ""
+	}
 	var total float64
 	byDay := make(map[string]float64)
 	for _, e := range ws.Entries {
@@ -210,29 +213,74 @@ func (m *model) weekTimeBody(ws *workbench.WidgetData) {
 	components.Row(func() {
 		v.Text(fmt.Sprintf("%g h", total)).FontSize(22).Bold().Color(theme.Accent)
 		components.Small(fmt.Sprintf("%s 至 %s · %d 条记录", ws.WeekFrom, ws.WeekTo, len(ws.Entries)))
+		v.Spacer()
+		if m.selectedTimeDay == "" {
+			components.Small("点击周几查看明细")
+		} else {
+			components.Small("再点一次收起")
+		}
 	})
+	weekdays := []string{"周一", "周二", "周三", "周四", "周五", "周六", "周日"}
+	selectedTitle := m.selectedTimeDay
 	if monday, err := time.Parse("2006-01-02", ws.WeekFrom); err == nil {
-		weekdays := []string{"周一", "周二", "周三", "周四", "周五", "周六", "周日"}
 		v.Row().FillWidth().Gap(6).Children(func() {
 			for i := range 7 {
 				d := monday.AddDate(0, 0, i).Format("2006-01-02")
 				h := byDay[d]
-				v.Column().Basis(0).Grow(1).Background(theme.White).Radius(6).Pad(6).Items(v.Center).Gap(2).Children(func() {
-					components.Small(weekdays[i])
-					if h == 0 {
-						v.Text("—").FontSize(12).Muted()
-					} else {
-						v.Text(fmt.Sprintf("%g h", h)).FontSize(12).Bold().Color(theme.Accent)
-					}
+				selected := d == m.selectedTimeDay
+				if selected {
+					selectedTitle = fmt.Sprintf("%s（%s）", weekdays[i], d)
+				}
+				bg := theme.White
+				if selected {
+					bg = theme.Blue
+				}
+				tip := fmt.Sprintf("%s %s（%g h）", weekdays[i], d, h)
+				btn := v.ButtonBase(weekdays[i]).Basis(0).Grow(1).Background(bg).Radius(6).Pad(6).Tooltip(tip).Children(func() {
+					v.Column().FillWidth().Items(v.Center).Gap(2).Children(func() {
+						if selected {
+							v.Text(weekdays[i]).FontSize(12).Bold().Color(theme.Accent)
+						} else {
+							components.Small(weekdays[i])
+						}
+						if h == 0 {
+							v.Text("—").FontSize(12).Muted()
+						} else {
+							v.Text(fmt.Sprintf("%g h", h)).FontSize(12).Bold().Color(theme.Accent)
+						}
+					})
 				})
+				if btn.Clicked() {
+					if m.selectedTimeDay == d {
+						m.selectedTimeDay = ""
+					} else {
+						m.selectedTimeDay = d
+					}
+				}
 			}
 		})
 	}
-	if len(ws.Entries) == 0 {
-		components.Small("本周暂未登记工时")
+	if m.selectedTimeDay == "" {
 		return
 	}
+
+	var dayEntries []r.TimeEntry
 	for _, e := range ws.Entries {
+		if e.SpentOn == m.selectedTimeDay {
+			dayEntries = append(dayEntries, e)
+		}
+	}
+	v.Divider()
+	components.Row(func() {
+		v.Text(selectedTitle).FontSize(13).Bold().Color(theme.Accent)
+		v.Spacer()
+		components.Small(fmt.Sprintf("%g h · %d 条", byDay[m.selectedTimeDay], len(dayEntries)))
+	})
+	if len(dayEntries) == 0 {
+		components.Small("当天暂未登记工时")
+		return
+	}
+	for _, e := range dayEntries {
 		v.KeyInt(e.ID)
 		v.Column().FillWidth().Background(theme.White).Radius(7).Pad(10).Gap(4).Children(func() {
 			components.Row(func() {

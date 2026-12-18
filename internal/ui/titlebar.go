@@ -10,8 +10,6 @@ import (
 	"github.com/vivaui/viva/gfx"
 	v "github.com/vivaui/viva/ui"
 
-	"reddesk/internal/buildinfo"
-	"reddesk/internal/ui/components"
 	"reddesk/internal/ui/theme"
 	"reddesk/internal/workbench"
 )
@@ -25,6 +23,25 @@ var (
 		gfx.MoveTo(9, 4), gfx.LineTo(15, 4),
 		gfx.LineTo(14, 10), gfx.LineTo(17, 13),
 		gfx.LineTo(7, 13), gfx.LineTo(10, 10), gfx.ClosePath(),
+	}}
+	tabHomeIcon = gfx.Icon{ViewBox: 24, Stroke: 2, Cap: gfx.CapRound, Join: gfx.JoinRound, Commands: []gfx.PathCommand{
+		gfx.MoveTo(3, 10.5), gfx.LineTo(12, 3), gfx.LineTo(21, 10.5),
+		gfx.MoveTo(5.5, 9.5), gfx.LineTo(5.5, 20), gfx.LineTo(18.5, 20), gfx.LineTo(18.5, 9.5),
+		gfx.MoveTo(9.5, 20), gfx.LineTo(9.5, 14), gfx.LineTo(14.5, 14), gfx.LineTo(14.5, 20),
+	}}
+	titleSearchIcon = gfx.Icon{ViewBox: 24, Stroke: 2.2, Cap: gfx.CapRound, Join: gfx.JoinRound, Commands: []gfx.PathCommand{
+		gfx.MoveTo(10.5, 4), gfx.QuadTo(17, 4, 17, 10.5), gfx.QuadTo(17, 17, 10.5, 17),
+		gfx.QuadTo(4, 17, 4, 10.5), gfx.QuadTo(4, 4, 10.5, 4),
+		gfx.MoveTo(15.2, 15.2), gfx.LineTo(20, 20),
+	}}
+	titleHistoryIcon = gfx.Icon{ViewBox: 24, Stroke: 2, Cap: gfx.CapRound, Join: gfx.JoinRound, Commands: []gfx.PathCommand{
+		gfx.MoveTo(4, 12), gfx.QuadTo(4, 5, 12, 5), gfx.QuadTo(19, 5, 19, 12),
+		gfx.QuadTo(19, 19, 12, 19), gfx.QuadTo(7.5, 19, 5.5, 16),
+		gfx.MoveTo(3.5, 7.5), gfx.LineTo(4, 12), gfx.LineTo(8.5, 11),
+		gfx.MoveTo(12, 8.5), gfx.LineTo(12, 12.5), gfx.LineTo(15, 14.5),
+	}}
+	logoCheckIcon = gfx.Icon{ViewBox: 128, Stroke: 11, Cap: gfx.CapRound, Join: gfx.JoinRound, Commands: []gfx.PathCommand{
+		gfx.MoveTo(47, 64), gfx.LineTo(59, 76), gfx.LineTo(82, 51),
 	}}
 )
 
@@ -90,7 +107,8 @@ func (s *tabStrip) View(tabs []*workbench.Tab, activeKey string) v.Box {
 		s.seenKey = activeKey
 		s.revealKey = activeKey
 	}
-	return v.Control("标签页栏", &s.handlers).Height(tabStripHeight).Basis(0).Grow(1).Draw(s.drawFn)
+	return v.Control("标签页栏", &s.handlers).Height(tabStripHeight).Basis(0).Grow(1).
+		EllipsisTooltip(true).EllipsisTooltipOn(v.TooltipBottom).Draw(s.drawFn)
 }
 
 func (s *tabStrip) takeEvent() tabStripEvent {
@@ -104,8 +122,8 @@ func (s *tabStrip) tabWidth(canvas *gfx.Canvas, t *v.Theme, tab *workbench.Tab) 
 	if title == "" {
 		title = tab.Key
 	}
-	w := canvas.TextWidthWeight(title, t.Metrics.FontSizeM, gfx.WeightMedium) + 2*tabPadX
-	if tab.Pinned {
+	w := canvas.TextWidthWeight(title, t.Metrics.FontSizeM, gfx.WeightSemibold) + 2*tabPadX + 4
+	if tab.Permanent() || tab.Pinned {
 		w += 14 + tabGap
 	} else {
 		w += tabCloseSize + tabGap/2
@@ -169,7 +187,7 @@ func (s *tabStrip) pointer(event gfx.PointerEvent) gfx.EventResult {
 		}
 		tab := s.tabs[i]
 		if part%2 == 1 {
-			if event.Button == gfx.PointerButtonPrimary && !tab.Pinned {
+			if event.Button == gfx.PointerButtonPrimary && !tab.Pinned && !tab.Permanent() {
 				s.pending = tabStripEvent{kind: tabActionClose, key: tab.Key}
 				return gfx.EventResult{Handled: true, Repaint: true}
 			}
@@ -181,7 +199,7 @@ func (s *tabStrip) pointer(event gfx.PointerEvent) gfx.EventResult {
 			s.pending = tabStripEvent{kind: tabActionActivate, key: tab.Key}
 			return gfx.EventResult{Handled: true, Repaint: true, Focus: parts.At(2 * i)}
 		case gfx.PointerButtonMiddle:
-			if !tab.Pinned {
+			if !tab.Pinned && !tab.Permanent() {
 				s.pending = tabStripEvent{kind: tabActionClose, key: tab.Key}
 				return gfx.EventResult{Handled: true, Repaint: true}
 			}
@@ -251,13 +269,17 @@ func (s *tabStrip) draw(d *v.DrawContext) {
 		}
 
 		x := r.X + tabPadX
-		if tab.Pinned {
+		switch {
+		case tab.Permanent():
+			canvas.DrawIcon(tabHomeIcon, gfx.Rect{X: x, Y: r.Y + (r.Height-14)/2, Width: 14, Height: 14}, ink)
+			x += 14 + tabGap
+		case tab.Pinned:
 			canvas.DrawIcon(tabPinIcon, gfx.Rect{X: x, Y: r.Y + (r.Height-13)/2, Width: 13, Height: 13}, theme.Accent)
 			x += 13 + tabGap
 		}
 
 		labelW := r.Width - (x - r.X) - tabPadX
-		if !tab.Pinned {
+		if !tab.Permanent() && !tab.Pinned {
 			labelW -= tabCloseSize + tabGap/2
 		}
 		title := tab.Title
@@ -268,15 +290,17 @@ func (s *tabStrip) draw(d *v.DrawContext) {
 		if selected {
 			weight = gfx.WeightSemibold
 		}
-		canvas.Label(title, gfx.Rect{X: x, Y: r.Y, Width: max(labelW, 0), Height: r.Height}, gfx.TextStyle{
+		shown := canvas.FitLine(title, size, weight, max(labelW, 0))
+		canvas.Label(shown, gfx.Rect{X: x, Y: r.Y, Width: max(labelW, 0), Height: r.Height}, gfx.TextStyle{
 			Size: size, Weight: weight, Color: ink,
 		})
 		canvas.HitWithOptions(parts.At(2*i), r, title, gfx.HitOptions{
 			Role:     gfx.RoleTab,
 			Selected: selected,
 		})
+		canvas.HoverHint(0, r, title, parts.At(2*i))
 
-		if !tab.Pinned {
+		if !tab.Permanent() && !tab.Pinned {
 			btn := gfx.Rect{
 				X:      r.X + r.Width - tabPadX/2 - tabCloseSize,
 				Y:      r.Y + (r.Height-tabCloseSize)/2,
@@ -323,26 +347,34 @@ func userInitials(name string) string {
 	return string(r)
 }
 
+func drawAppLogo(d *v.DrawContext) {
+	r := d.Rect
+	d.Canvas.FillGradient(r, r.Width*0.24, 140, []gfx.GradientStop{
+		gfx.Stop(0, gfx.RGB(255, 99, 86)),
+		gfx.Stop(1, gfx.RGB(191, 21, 59)),
+	})
+	padX := r.Width * 0.21
+	padY := r.Height * 0.19
+	card := gfx.Rect{
+		X:      r.X + padX,
+		Y:      r.Y + padY,
+		Width:  r.Width - 2*padX,
+		Height: r.Height - 2*padY,
+	}
+	d.Canvas.Rounded(card, r.Width*0.09, theme.White)
+	d.Canvas.DrawIcon(logoCheckIcon, r, gfx.RGB(218, 37, 67))
+}
+
 func (m *model) titlebar() {
 	leading, trailing := v.TitlebarInsets()
 	padL := max(float32(14), leading+10)
 	padR := max(float32(14), trailing+10)
 
 	v.Row().FillWidth().Height(titlebarHeight).Background(theme.Faint).PadLeft(padL).PadRight(padR).Items(v.Center).Gap(8).MovesWindow().Children(func() {
-		v.Text(buildinfo.Title).FontSize(17).Bold().Color(theme.Accent)
+		v.Row().Size(24, 24).Draw(drawAppLogo)
 		if !m.Connected() {
 			v.Spacer()
 			return
-		}
-
-		active := m.ActiveTab()
-		if v.Button("工作台").Ghost().Clicked() {
-			m.updates.open = false
-			m.OpenDashboard()
-		}
-		if v.Button("搜索").Ghost().Clicked() {
-			m.updates.open = false
-			m.OpenSearch()
 		}
 
 		ev := m.strip.takeEvent()
@@ -358,15 +390,42 @@ func (m *model) titlebar() {
 			m.tabCtxMenu = true
 		}
 
-		active = m.ActiveTab()
+		active := m.ActiveTab()
 		activeKey := ""
 		if active != nil {
 			activeKey = active.Key
 		}
 		m.strip.View(m.Tabs, activeKey)
 
+		searchActive := active != nil && active.Kind == workbench.TabSearch
+		searchBg := gfx.Color{}
+		searchInk := gfx.RGB(71, 85, 105)
+		if searchActive {
+			searchBg = theme.Blue
+			searchInk = theme.Accent
+		}
+		searchBtn := v.ButtonBase("搜索").Size(28, 28).Radius(6).Background(searchBg).Tooltip("搜索 (Ctrl+K)").Children(func() {
+			v.Row().Fill().Items(v.Center).Justify(v.Center).Children(func() {
+				v.Row().Size(16, 16).Draw(func(d *v.DrawContext) {
+					d.Canvas.DrawIcon(titleSearchIcon, d.Rect, searchInk)
+				})
+			})
+		})
+		if searchBtn.Clicked() {
+			m.updates.open = false
+			m.OpenSearch()
+		}
+
 		if len(m.ClosedTabs) > 0 {
-			recentBtn := components.SecondaryBox(fmt.Sprintf("最近关闭 %d", len(m.ClosedTabs)))
+			recentBtn := v.ButtonBase("最近关闭").Height(28).PadX(7).Radius(6).Background(theme.White).
+				Tooltip(fmt.Sprintf("最近关闭 %d 个标签 (Ctrl+Shift+T)", len(m.ClosedTabs))).Children(func() {
+				v.Row().Height(28).Items(v.Center).Gap(4).Children(func() {
+					v.Row().Size(14, 14).Draw(func(d *v.DrawContext) {
+						d.Canvas.DrawIcon(titleHistoryIcon, d.Rect, theme.Accent)
+					})
+					v.Text(fmt.Sprintf("%d", len(m.ClosedTabs))).FontSize(12).Bold().Color(theme.Accent)
+				})
+			})
 			if recentBtn.Clicked() {
 				m.recentMenu = !m.recentMenu
 			}
@@ -389,7 +448,7 @@ func (m *model) titlebar() {
 			})
 		}
 
-		avatar := v.ButtonBase("用户菜单").Size(28, 28).Radius(14).Background(theme.Accent).Children(func() {
+		avatar := v.ButtonBase("用户菜单").Size(28, 28).Radius(14).Background(theme.Accent).Tooltip("账号与设置").Children(func() {
 			v.Text(userInitials(m.Username)).Color(theme.White).Bold().FontSize(12)
 		})
 		if avatar.Clicked() {
@@ -415,17 +474,19 @@ func (m *model) titlebar() {
 
 	if ctxTab := m.findTabByKey(m.tabCtxKey); ctxTab != nil {
 		v.MenuAt(&m.tabCtxMenu, m.tabCtxRect, func(menu *v.MenuItems) {
-			pinLabel := "固定标签"
-			if ctxTab.Pinned {
-				pinLabel = "取消固定"
+			if !ctxTab.Permanent() {
+				pinLabel := "固定标签"
+				if ctxTab.Pinned {
+					pinLabel = "取消固定"
+				}
+				if menu.Item(pinLabel).Clicked() {
+					m.TogglePin(ctxTab.Key)
+				}
+				if menu.Item("关闭当前").Clicked() {
+					m.closeTab(ctxTab.Key, true)
+				}
+				menu.Separator()
 			}
-			if menu.Item(pinLabel).Clicked() {
-				m.TogglePin(ctxTab.Key)
-			}
-			if menu.Item("关闭当前").Clicked() {
-				m.closeTab(ctxTab.Key, true)
-			}
-			menu.Separator()
 			if menu.Item("关闭其他未固定").Clicked() {
 				m.CloseOtherUnpinned(ctxTab.Key)
 				m.pruneViews()

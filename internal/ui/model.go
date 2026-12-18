@@ -12,6 +12,7 @@ import (
 	"reddesk/internal/buildinfo"
 	r "reddesk/internal/redmine"
 	"reddesk/internal/store"
+	"reddesk/internal/ui/theme"
 	"reddesk/internal/workbench"
 )
 
@@ -33,27 +34,28 @@ type tabViewState struct {
 
 type model struct {
 	*workbench.Model
-	updates       *updates
-	restore, auto bool
-	strip         *tabStrip
-	views         map[string]*tabViewState
-	recentMenu    bool
-	userMenu      bool
-	tabCtxMenu    bool
-	tabCtxRect    gfx.Rect
-	tabCtxKey     string
-	customizeOpen bool
-	searchCat     string
-	searchPanel   string
-	presetName    string
-	editing       int
-	deleting      int
-	filterSearch  string
-	filterOpens   filterOpens
-	issueListVer  uint64
-	wikiListVer   uint64
-	issueList     v.ListState
-	wikiList      v.ListState
+	updates         *updates
+	restore, auto   bool
+	strip           *tabStrip
+	views           map[string]*tabViewState
+	recentMenu      bool
+	userMenu        bool
+	tabCtxMenu      bool
+	tabCtxRect      gfx.Rect
+	tabCtxKey       string
+	customizeOpen   bool
+	selectedTimeDay string
+	searchCat       string
+	searchPanel     string
+	presetName      string
+	editing         int
+	deleting        int
+	filterSearch    string
+	filterOpens     filterOpens
+	issueListVer    uint64
+	wikiListVer     uint64
+	issueList       v.ListState
+	wikiList        v.ListState
 }
 
 func Run(base, key string, fixture *r.Client) error {
@@ -76,8 +78,8 @@ func config(ctx context.Context, base, key string, fixture *r.Client) app.Config
 		m.restore = true
 	}
 	m.updates = &updates{ctx: ctx, post: delivery.Post}
-	theme := gfx.LightTheme()
-	page := v.NewPage(v.PageConfig{View: m.page, Theme: &theme})
+	light := gfx.LightTheme()
+	page := v.NewPage(v.PageConfig{View: m.page, Theme: &light})
 	return desktop.Configure(page, app.Config{
 		Title:          buildinfo.Title,
 		Width:          1280,
@@ -86,7 +88,17 @@ func config(ctx context.Context, base, key string, fixture *r.Client) app.Config
 		MinHeight:      640,
 		WindowMode:     app.WindowCustomTitlebar,
 		TitlebarHeight: titlebarHeight,
-		Delivery:       delivery,
+		ClearColor:     app.Color{Red: float64(theme.White.Red), Green: float64(theme.White.Green), Blue: float64(theme.White.Blue), Alpha: 1},
+		WindowControls: func() app.WindowControlsStyle {
+			return app.WindowControlsStyle{
+				Foreground:      gfx.RGB(51, 65, 85),
+				Hover:           gfx.RGBA(15, 23, 42, 24),
+				Pressed:         gfx.RGBA(15, 23, 42, 42),
+				Close:           gfx.RGB(220, 53, 69),
+				CloseForeground: theme.White,
+			}
+		},
+		Delivery: delivery,
 	})
 }
 

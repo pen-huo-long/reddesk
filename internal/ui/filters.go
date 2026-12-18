@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/vivaui/viva/gfx"
 	v "github.com/vivaui/viva/ui"
 
 	r "reddesk/internal/redmine"
@@ -43,33 +44,31 @@ func refOptions(refs []r.Ref, extra ...filterOption) []filterOption {
 	return out
 }
 
+func optionName(id int, opts []filterOption) string {
+	for _, o := range opts {
+		if o.ID == id {
+			return o.Name
+		}
+	}
+	switch id {
+	case -1:
+		return "未关闭"
+	case -2:
+		return "已关闭"
+	default:
+		return fmt.Sprintf("#%d", id)
+	}
+}
+
 func selectedLabel(ids []int, opts []filterOption) string {
 	if len(ids) == 0 {
 		return "不限"
 	}
-	nameOf := func(id int) string {
-		for _, o := range opts {
-			if o.ID == id {
-				return o.Name
-			}
-		}
-		switch id {
-		case -1:
-			return "未关闭"
-		case -2:
-			return "已关闭"
-		default:
-			return fmt.Sprintf("#%d", id)
-		}
+	parts := make([]string, 0, len(ids))
+	for _, id := range ids {
+		parts = append(parts, optionName(id, opts))
 	}
-	if len(ids) <= 2 {
-		parts := make([]string, 0, len(ids))
-		for _, id := range ids {
-			parts = append(parts, nameOf(id))
-		}
-		return strings.Join(parts, "、")
-	}
-	return fmt.Sprintf("已选 %d 项", len(ids))
+	return strings.Join(parts, "、")
 }
 
 func toggleFilterID(selected *[]int, id int, statusMode bool) {
@@ -115,9 +114,22 @@ func (m *model) multiPick(open *bool, label string, selected *[]int, options []f
 		}
 	}
 	var btn v.Box
+	display := selectedLabel(*selected, allOpts)
 	components.Row(func() {
 		v.Text(label).Width(64).Shrink(0)
-		btn = v.Button(selectedLabel(*selected, allOpts)).Outline().Basis(0).Grow(1).Label("选择" + label)
+		btn = v.ButtonBase("选择"+label).Basis(0).Grow(1).Background(theme.White).Border(1, gfx.RGB(203, 213, 225)).Radius(6).PadX(10).PadY(6).Children(func() {
+			v.Row().FillWidth().Items(v.Center).Gap(6).Children(func() {
+				if len(*selected) == 0 {
+					v.Text(display).Muted().Ellipsis().Grow(1)
+				} else {
+					v.Text(display).Color(theme.Accent).Bold().Ellipsis().Grow(1)
+				}
+				v.Text("▾").Muted().FontSize(12)
+			})
+		})
+		if len(*selected) > 0 {
+			btn = btn.Tooltip(display)
+		}
 		if btn.Clicked() {
 			was := *open
 			m.filterOpens = filterOpens{}
@@ -125,9 +137,29 @@ func (m *model) multiPick(open *bool, label string, selected *[]int, options []f
 			m.filterSearch = ""
 		}
 	})
-	v.Popover(btn, open, v.PopoverSpec{MatchAnchorWidth: true, Width: 240, Align: v.Start}, func() {
+	v.Popover(btn, open, v.PopoverSpec{MatchAnchorWidth: true, Width: 260, Align: v.Start}, func() {
 		if len(allOpts) > 6 {
 			v.TextField(&m.filterSearch, "过滤选项", "输入关键词…").FillWidth()
+		}
+		if len(*selected) > 0 {
+			selectedIDs := slices.Clone(*selected)
+			v.Column().FillWidth().Background(theme.Faint).Radius(6).Pad(6).Gap(4).Children(func() {
+				components.Small("已选（点击取消）：")
+				for i := 0; i < len(selectedIDs); i += 2 {
+					v.Row().FillWidth().Gap(4).Children(func() {
+						for j := i; j < min(i+2, len(selectedIDs)); j++ {
+							id := selectedIDs[j]
+							name := optionName(id, allOpts)
+							chip := v.ButtonBase(name + " ×").Basis(0).Grow(1).Background(theme.Blue).Radius(5).PadX(6).PadY(3).Children(func() {
+								v.Text(name + " ×").FontSize(12).Color(theme.Accent).Ellipsis()
+							})
+							if chip.Clicked() {
+								toggleFilterID(selected, id, statusMode)
+							}
+						}
+					})
+				}
+			})
 		}
 		term := strings.ToLower(strings.TrimSpace(m.filterSearch))
 		v.Scroll().MaxHeight(220).FillWidth().AlwaysScrollbars().PadRight(8).Gap(2).Children(func() {
@@ -255,6 +287,86 @@ func (m *model) summary(q r.Query) string {
 	return strings.Join(a, "  ·  ")
 }
 
+func (m *model) selectedFilterChips(q *r.Query) {
+	type chipItem struct {
+		key    string
+		label  string
+		remove func()
+	}
+	var items []chipItem
+	addMulti := func(prefix string, ptr *[]int, refs []r.Ref, statusMode bool) {
+		for _, id := range slices.Clone(*ptr) {
+			name := refName(refs, id)
+			targetID := id
+			items = append(items, chipItem{
+				key:   fmt.Sprintf("%s:%d", prefix, targetID),
+				label: fmt.Sprintf("%s：%s", prefix, name),
+				remove: func() {
+					toggleFilterID(ptr, targetID, statusMode)
+				},
+			})
+		}
+	}
+
+	addMulti("项目", &q.Projects, m.Catalog.Projects, false)
+	addMulti("状态", &q.Statuses, m.Catalog.Statuses, true)
+	addMulti("类型", &q.Trackers, m.Catalog.Trackers, false)
+	addMulti("优先级", &q.Priorities, m.Catalog.Priorities, false)
+	addMulti("版本", &q.Versions, m.ProjectCatalog.Versions, false)
+	addMulti("类别", &q.Categories, m.ProjectCatalog.Categories, false)
+	addMulti("指派", &q.Assignees, m.ProjectCatalog.Members, false)
+	addMulti("创建", &q.Authors, m.ProjectCatalog.Members, false)
+
+	if q.Updated != "" {
+		items = append(items, chipItem{
+			key:    "updated",
+			label:  "更新：" + updatedLabel(q.Updated),
+			remove: func() { q.Updated = "" },
+		})
+	}
+	if q.Sort != "" {
+		items = append(items, chipItem{
+			key:    "sort",
+			label:  "排序：" + sortLabel(q.Sort),
+			remove: func() { q.Sort = "" },
+		})
+	}
+	if q.Mine {
+		items = append(items, chipItem{key: "mine", label: "指派给我", remove: func() { q.Mine = false }})
+	}
+	if q.Authored {
+		items = append(items, chipItem{key: "authored", label: "我创建的", remove: func() { q.Authored = false }})
+	}
+	if q.Watched {
+		items = append(items, chipItem{key: "watched", label: "我关注的", remove: func() { q.Watched = false }})
+	}
+	if q.Titles {
+		items = append(items, chipItem{key: "titles", label: "仅在标题中搜索", remove: func() { q.Titles = false }})
+	}
+
+	if len(items) == 0 {
+		return
+	}
+
+	v.Column().FillWidth().Background(theme.White).Radius(8).Pad(8).Gap(6).Children(func() {
+		components.Small("当前已选条件（点击可取消）：")
+		for i := 0; i < len(items); i += 4 {
+			v.Row().FillWidth().Gap(6).Children(func() {
+				for j := i; j < min(i+4, len(items)); j++ {
+					it := items[j]
+					v.Key(it.key)
+					chip := v.ButtonBase(it.label + " ×").Background(theme.Blue).Radius(6).PadX(8).PadY(4).Children(func() {
+						v.Text(it.label + " ×").FontSize(12).Color(theme.Accent)
+					})
+					if chip.Clicked() {
+						it.remove()
+					}
+				}
+			})
+		}
+	})
+}
+
 func (m *model) filters() {
 	q := &m.Query
 	if len(q.Projects) == 1 && q.Projects[0] > 0 {
@@ -277,6 +389,8 @@ func (m *model) filters() {
 				components.Small("部分筛选项不可用")
 			}
 		})
+
+		m.selectedFilterChips(q)
 
 		v.Scroll().MaxHeight(260).FillWidth().AlwaysScrollbars().PadRight(10).Gap(10).Children(func() {
 			v.Row().FillWidth().Gap(16).Children(func() {

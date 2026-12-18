@@ -33,6 +33,10 @@ type Tab struct {
 	detail        task
 }
 
+func (t *Tab) Permanent() bool {
+	return t != nil && t.Key == DashboardKey
+}
+
 type ClosedTab struct {
 	Key    string
 	Kind   TabKind
@@ -99,7 +103,7 @@ func (m *Model) ActivateTab(key string) {
 func (m *Model) insertTab(t *Tab, afterActive bool) {
 	m.ClosedTabs = slices.DeleteFunc(m.ClosedTabs, func(c ClosedTab) bool { return c.Key == t.Key })
 	pinnedEnd := 0
-	for pinnedEnd < len(m.Tabs) && m.Tabs[pinnedEnd].Pinned {
+	for pinnedEnd < len(m.Tabs) && (m.Tabs[pinnedEnd].Permanent() || m.Tabs[pinnedEnd].Pinned) {
 		pinnedEnd++
 	}
 	pos := len(m.Tabs)
@@ -111,7 +115,9 @@ func (m *Model) insertTab(t *Tab, afterActive bool) {
 			}
 		}
 	}
-	if t.Pinned {
+	if t.Permanent() {
+		pos = 0
+	} else if t.Pinned {
 		pos = pinnedEnd
 	} else if pos < pinnedEnd {
 		pos = pinnedEnd
@@ -122,10 +128,11 @@ func (m *Model) insertTab(t *Tab, afterActive bool) {
 
 func (m *Model) OpenDashboard() *Tab {
 	if t := m.findTab(DashboardKey); t != nil {
+		t.Pinned = true
 		m.ActivateTab(DashboardKey)
 		return t
 	}
-	t := &Tab{Key: DashboardKey, Kind: TabDashboard, Title: "我的工作台"}
+	t := &Tab{Key: DashboardKey, Kind: TabDashboard, Title: "我的工作台", Pinned: true}
 	m.insertTab(t, false)
 	return t
 }
@@ -231,19 +238,22 @@ func (m *Model) loadTab(t *Tab) {
 
 func (m *Model) TogglePin(key string) {
 	t := m.findTab(key)
-	if t == nil {
+	if t == nil || t.Permanent() {
 		return
 	}
 	t.Pinned = !t.Pinned
-	var pinned, normal []*Tab
+	var permanent, pinned, normal []*Tab
 	for _, item := range m.Tabs {
-		if item.Pinned {
+		switch {
+		case item.Permanent():
+			permanent = append(permanent, item)
+		case item.Pinned:
 			pinned = append(pinned, item)
-		} else {
+		default:
 			normal = append(normal, item)
 		}
 	}
-	m.Tabs = append(pinned, normal...)
+	m.Tabs = append(append(permanent, pinned...), normal...)
 }
 
 func (m *Model) recordClosed(t *Tab) {
@@ -273,7 +283,7 @@ func (m *Model) CloseTab(key string, force bool) bool {
 		return false
 	}
 	t := m.Tabs[idx]
-	if t.Pinned && !force {
+	if t.Permanent() || (t.Pinned && !force) {
 		return false
 	}
 	t.detail.stop()
@@ -308,7 +318,7 @@ func (m *Model) CloseTab(key string, force bool) bool {
 func (m *Model) CloseOtherUnpinned(keepKey string) int {
 	var toClose []string
 	for _, t := range m.Tabs {
-		if t.Key != keepKey && !t.Pinned {
+		if t.Key != keepKey && !t.Pinned && !t.Permanent() {
 			toClose = append(toClose, t.Key)
 		}
 	}
@@ -337,7 +347,7 @@ func (m *Model) CloseRightUnpinned(key string) int {
 	}
 	var toClose []string
 	for _, t := range m.Tabs[idx+1:] {
-		if !t.Pinned {
+		if !t.Pinned && !t.Permanent() {
 			toClose = append(toClose, t.Key)
 		}
 	}
@@ -353,7 +363,7 @@ func (m *Model) CloseRightUnpinned(key string) int {
 func (m *Model) CloseAllUnpinned() int {
 	var toClose []string
 	for _, t := range m.Tabs {
-		if !t.Pinned {
+		if !t.Pinned && !t.Permanent() {
 			toClose = append(toClose, t.Key)
 		}
 	}

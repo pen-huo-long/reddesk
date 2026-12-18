@@ -112,18 +112,25 @@ func TestTabsMRUPinAndReopen(t *testing.T) {
 		t.Fatalf("closing child should return to parent via MRU, active=%s", m.ActiveKey)
 	}
 
-	// 固定保护 + 清理未固定 + 最近关闭恢复
+	// 我的工作台常驻首位，不可取消固定或关闭；固定其他标签后仍排在工作台之后
+	if !m.Tabs[0].Permanent() || m.CloseTab(DashboardKey, true) {
+		t.Fatalf("dashboard tab must be permanent and unclosable: %+v", m.Tabs[0])
+	}
+	m.TogglePin(DashboardKey)
+	if !m.Tabs[0].Pinned || !m.Tabs[0].Permanent() {
+		t.Fatalf("dashboard tab must remain pinned: %+v", m.Tabs[0])
+	}
 	m.TogglePin(t1.Key)
-	if !t1.Pinned || m.Tabs[0].Key != t1.Key {
-		t.Fatalf("pinned tab should move to front: %+v", m.Tabs[0])
+	if !t1.Pinned || m.Tabs[0].Key != DashboardKey || m.Tabs[1].Key != t1.Key {
+		t.Fatalf("pinned tab should move after permanent dashboard: tabs[0]=%+v tabs[1]=%+v", m.Tabs[0], m.Tabs[1])
 	}
 	if m.CloseTab(t1.Key, false) {
 		t.Fatal("pinned tab closed without force")
 	}
-	if closed := m.CloseAllUnpinned(); closed != 2 {
-		t.Fatalf("expected 2 unpinned tabs closed, got %d", closed)
+	if closed := m.CloseAllUnpinned(); closed != 1 {
+		t.Fatalf("expected 1 unpinned tab (search) closed, got %d", closed)
 	}
-	if len(m.Tabs) != 1 || m.Tabs[0].Key != t1.Key {
+	if len(m.Tabs) != 2 || m.Tabs[0].Key != DashboardKey || m.Tabs[1].Key != t1.Key {
 		t.Fatalf("unexpected remaining tabs: %+v", m.Tabs)
 	}
 	if len(m.ClosedTabs) == 0 {

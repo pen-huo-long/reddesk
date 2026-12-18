@@ -13,6 +13,8 @@ import (
 	"github.com/vivaui/viva/headless"
 	"github.com/vivaui/viva/keymap"
 
+	v "github.com/vivaui/viva/ui"
+
 	"reddesk/tools/mockserver"
 )
 
@@ -40,20 +42,46 @@ func TestTitlebarAndDashboard(t *testing.T) {
 	expect := func(text string) { t.Helper(); check(w.Expect("text", text, "within", "3000")) }
 	click := func(label string) { t.Helper(); check(w.ClickLabel(label)) }
 
-	// 1. 验证无边框自定义标题栏存在窗口控制按钮且默认打开工作台（含指派给我的问题与本周工时）
+	// 1. 验证浅色窗口控制按钮具备高对比度，且无边框自定义标题栏仅保留 Logo、常驻首标签与右侧搜索按钮
+	cfg := config(t.Context(), "", "", nil)
+	ctrlStyle := cfg.WindowControls()
+	ctrlLum := 0.2126*ctrlStyle.Foreground.Red + 0.7152*ctrlStyle.Foreground.Green + 0.0722*ctrlStyle.Foreground.Blue
+	if cfg.ClearColor.Red < 0.9 || ctrlLum >= 0.5 {
+		t.Fatalf("window controls lack contrast against light titlebar: clear=%+v fg=%+v", cfg.ClearColor, ctrlStyle.Foreground)
+	}
+
 	expect("指派给我的问题")
 	expect("本周工时")
 	expect("7 h")
-	expect("版本同步评审")
-	for _, btn := range []string{"Minimize", "Maximize", "Close"} {
-		if _, err := w.Locate(btn); err != nil {
-			t.Fatalf("missing custom titlebar window control %q: %v", btn, err)
+	for _, tx := range w.Snapshot().Texts {
+		if tx.Value == "RedDesk" {
+			t.Fatalf("top-left titlebar should only show logo, got text %q", tx.Value)
+		}
+		if tx.Value == "版本同步评审" {
+			t.Fatalf("week time widget should stay compact by default without showing entry details")
 		}
 	}
-	if userHit, err := w.Locate("用户菜单"); err != nil {
-		t.Fatalf("missing 用户菜单 hit: %v", err)
-	} else if kind := w.PressAt(userHit.Bounds.X-20, userHit.Bounds.Y+userHit.Bounds.Height/2); kind != app.PressMove {
+	for _, btn := range []string{"Minimize", "Maximize", "Close", "搜索"} {
+		if _, err := w.Locate(btn); err != nil {
+			t.Fatalf("missing custom titlebar control %q: %v", btn, err)
+		}
+	}
+	if searchHit, err := w.Locate("搜索"); err != nil {
+		t.Fatalf("missing 搜索 hit: %v", err)
+	} else if kind := w.PressAt(searchHit.Bounds.X-20, searchHit.Bounds.Y+searchHit.Bounds.Height/2); kind != app.PressMove {
 		t.Fatalf("expected custom titlebar empty space to be draggable (PressMove), got %v", kind)
+	}
+
+	// 验证本周工时点击周几展开、再点击收起
+	weekdays := []string{"周一", "周二", "周三", "周四", "周五", "周六", "周日"}
+	todayLabel := weekdays[(int(time.Now().Weekday())+6)%7]
+	click(todayLabel)
+	expect("版本同步评审")
+	click(todayLabel)
+	for _, tx := range w.Snapshot().Texts {
+		if tx.Value == "版本同步评审" {
+			t.Fatalf("clicking %s again should collapse week time entry details", todayLabel)
+		}
 	}
 
 	// 2. 自定义模块增删与排序
@@ -95,12 +123,15 @@ func TestSearchCategoriesAndPresets(t *testing.T) {
 	click("问题  1")
 	expect("网络重连后进度未更新")
 
-	// 多选筛选 + 保存预设 + 钉到工作台 + 查询 + 跨重连持久化
+	// 多选筛选 + 已选显示 + 保存预设 + 钉到工作台 + 查询 + 跨重连持久化
 	click("筛选")
 	click("选择状态")
 	click("处理中")
 	click("新建")
 	click("完成")
+	expect("处理中、新建")
+	expect("状态：处理中 ×")
+	expect("状态：新建 ×")
 	click("保存预设")
 	click("预设名称")
 	check(w.Type("Today"))
@@ -111,7 +142,7 @@ func TestSearchCategoriesAndPresets(t *testing.T) {
 	click("查询 Today")
 	expect("网络重连后进度未更新")
 
-	click("工作台")
+	click("我的工作台")
 	expect("预设：Today")
 
 	// 头像菜单 -> 关于与更新 -> 断开连接与重连
@@ -153,15 +184,41 @@ func TestTabsLifecycleAndCleanup(t *testing.T) {
 	_, err := w.Driver().ShortcutChord(keymap.Primary, 'w')
 	check(err)
 	check(w.Frame())
-	// 关闭 #8031 后应回到 #8042 且顶栏不再有 #8031，而是出现最近关闭按钮
+	// 关闭 #8031 后应回到 #8042 且顶栏不再有 #8031，右侧出现最近关闭图标与计数 1
 	expect("父任务")
-	expect("最近关闭 1")
+	if _, err := w.Locate("最近关闭"); err != nil {
+		t.Fatalf("expected 最近关闭 button: %v", err)
+	}
+	expect("1")
 
-	// Ctrl+Shift+T 恢复最近关闭的 #8031
+	// Ctrl+Shift+T 恢复最近关闭的 #8031，并验证悬停可显示完整标题 Tooltip
 	_, err = w.Driver().ShortcutChord(keymap.Primary|gfx.ModifierShift, 't')
 	check(err)
 	check(w.Frame())
 	expect("验证快照清理逻辑")
+	const fullTitle8031 = "#8031 验证快照清理逻辑（并行备份与恢复场景中跨多个节点处理异常退出、任务取消和资源回收后的重试与状态刷新）"
+	var hit8031 gfx.Hit
+	for _, h := range w.Snapshot().Hits {
+		if h.Role == gfx.RoleTab && strings.HasPrefix(h.Label, "#8031") {
+			hit8031 = h
+			break
+		}
+	}
+	if hit8031.Bounds.Width == 0 {
+		t.Fatalf("missing #8031 tab hit")
+	}
+	check(w.Move(hit8031.Bounds.X+hit8031.Bounds.Width/3, hit8031.Bounds.Y+hit8031.Bounds.Height/2))
+	check(w.Driver().Advance(time.Second))
+	check(w.Frame())
+	var tipText string
+	for _, l := range w.Snapshot().Labels {
+		if l.Layer == v.TooltipLayer {
+			tipText += l.Value
+		}
+	}
+	if !strings.Contains(tipText, "跨多个节点处理异常退出") {
+		t.Fatalf("expected tab hover tooltip with full title, got %q (want substring from %q)", tipText, fullTitle8031)
+	}
 
 	// 固定 #8042 标签后，中键点击无法关闭
 	hit8042, err := w.Locate("#8042 网络重连后进度未更新")
@@ -177,7 +234,7 @@ func TestTabsLifecycleAndCleanup(t *testing.T) {
 	}
 
 	// 中键点击未固定的 #8031 可正常关闭
-	hit8031, err := w.Locate("#8031 验证快照清理逻辑（并行备份与恢复场景中跨多个节点处理异常退出、任务取消和资源回收后的重试与状态刷新）")
+	hit8031, err = w.Locate("#8031 验证快照清理逻辑（并行备份与恢复场景中跨多个节点处理异常退出、任务取消和资源回收后的重试与状态刷新）")
 	if err != nil {
 		// 标题按长度截断或以匹配前缀定位，使用 snapshot 查找含 #8031 的 tab hit
 		for _, h := range w.Snapshot().Hits {
@@ -197,15 +254,24 @@ func TestTabsLifecycleAndCleanup(t *testing.T) {
 		}
 	}
 
-	// 测试“清理全部未固定”
+	// 打开搜索标签页后测试“清理全部未固定”：搜索关闭但常驻首个“我的工作台”保持保留
+	click("搜索")
+	expect("尚未执行搜索")
 	hit8042, err = w.Locate("#8042 网络重连后进度未更新")
 	check(err)
 	check(w.RightClick(hit8042.Bounds.X+hit8042.Bounds.Width/2, hit8042.Bounds.Y+hit8042.Bounds.Height/2))
 	click("清理全部未固定")
+	var tabLabels []string
 	for _, h := range w.Snapshot().Hits {
-		if h.Role == gfx.RoleTab && h.Label == "我的工作台" {
-			t.Fatalf("unpinned dashboard tab should be closed by cleanup")
+		if h.Role == gfx.RoleTab {
+			tabLabels = append(tabLabels, h.Label)
+			if h.Label == "搜索" {
+				t.Fatalf("unpinned search tab should be closed by cleanup")
+			}
 		}
+	}
+	if len(tabLabels) == 0 || tabLabels[0] != "我的工作台" {
+		t.Fatalf("expected permanent dashboard tab first after cleanup, got %v", tabLabels)
 	}
 }
 

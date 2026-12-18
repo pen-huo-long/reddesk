@@ -44,6 +44,10 @@ jobs:
         run: |
           archive="dist/reddesk-$VERSION-linux-amd64.tar.gz"
           deb="dist/reddesk_${VERSION#v}_amd64.deb"
-          gh release create "$VERSION" --verify-tag --generate-notes \
+          notes_flag="--generate-notes"
+          if bash tools/changelog.sh "$VERSION" > /tmp/release-notes.md && [[ -s /tmp/release-notes.md ]]; then
+            notes_flag="--notes-file /tmp/release-notes.md"
+          fi
+          gh release create "$VERSION" --verify-tag --title "RedDesk $VERSION" $notes_flag \
             "$archive" "$archive.sha256" "$archive.sha256.sig" \
             "$deb" "$deb.sha256" "$deb.sha256.sig"
