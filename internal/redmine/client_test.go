@@ -178,6 +178,44 @@ func TestProjectOptionsAndRelatedFallback(t *testing.T) {
 	}
 }
 
+func TestTimeEntries(t *testing.T) {
+	c := server(t, func(w http.ResponseWriter, req *http.Request) {
+		q := req.URL.Query()
+		switch req.URL.Path {
+		case "/prefix/time_entries.json":
+			if q.Get("user_id") != "me" || q.Get("from") != "2026-12-14" || q.Get("to") != "2026-12-20" {
+				t.Errorf("unexpected time_entries query: %v", q)
+			}
+			if q.Get("offset") == "0" {
+				fmt.Fprint(w, `{"time_entries":[{"id":1,"project":{"id":1,"name":"示例项目"},"issue":{"id":8042},"activity":{"id":9,"name":"开发"},"hours":3.5,"comments":"修复重连","spent_on":"2026-12-15"}],"total_count":2}`)
+				return
+			}
+			fmt.Fprint(w, `{"time_entries":[{"id":2,"project":{"id":1,"name":"示例项目"},"activity":{"id":10,"name":"会议"},"hours":1.5,"comments":"评审","spent_on":"2026-12-16"}],"total_count":2}`)
+		case "/prefix/issues.json":
+			if q.Get("issue_id") != "8042" {
+				t.Errorf("unexpected issue_id: %q", q.Get("issue_id"))
+			}
+			fmt.Fprint(w, `{"issues":[{"id":8042,"subject":"网络重连后进度未更新"}]}`)
+		default:
+			w.WriteHeader(404)
+		}
+	})
+	entries, err := c.TimeEntries(t.Context(), "2026-12-14", "2026-12-20")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 2 || entries[0].Subject != "网络重连后进度未更新" || entries[0].Hours != 3.5 || entries[1].IssueID != 0 {
+		t.Fatalf("unexpected time entries: %+v", entries)
+	}
+
+	denied := server(t, func(w http.ResponseWriter, req *http.Request) {
+		w.WriteHeader(403)
+	})
+	if _, err := denied.TimeEntries(t.Context(), "2026-12-14", "2026-12-20"); !errors.Is(err, Status(403)) {
+		t.Fatalf("want 403 error, got %v", err)
+	}
+}
+
 func TestWiki(t *testing.T) {
 	c := server(t, func(w http.ResponseWriter, req *http.Request) {
 		switch req.URL.Path {

@@ -2,23 +2,45 @@ package workbench
 
 import (
 	"context"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	r "reddesk/internal/redmine"
+	"reddesk/internal/store"
 )
 
 type stub struct{}
 
-func (stub) Issue(_ context.Context, id int) (r.Issue, error) { return r.Issue{ID: id}, nil }
+func (stub) Issue(_ context.Context, id int) (r.Issue, error) {
+	return r.Issue{ID: id, Subject: "工单 " + strconv.Itoa(id)}, nil
+}
 
 func (stub) Wiki(context.Context, r.Row) (r.Wiki, error) { return r.Wiki{}, r.Status(403) }
 
 func (stub) ProjectOptions(context.Context, int) r.ProjectCatalog { return r.ProjectCatalog{} }
 
+func (stub) TimeEntries(context.Context, string, string) ([]r.TimeEntry, error) {
+	return []r.TimeEntry{
+		{ID: 1, IssueID: 8042, Subject: "重连", Hours: 3.5, SpentOn: "2026-12-18"},
+		{ID: 2, Hours: 1.5, Comments: "评审", SpentOn: "2026-12-18"},
+	}, nil
+}
+
+func (stub) ParseLink(raw string) (r.Row, bool) {
+	if strings.HasSuffix(raw, "/issues/8042") {
+		return r.Row{ID: 8042}, true
+	}
+	return r.Row{}, false
+}
+
 func (stub) Search(_ context.Context, q r.Query, offset int) (r.Page, error) {
 	if q.Text == "expired" {
 		return r.Page{}, r.Status(401)
+	}
+	if q.Wiki {
+		return r.Page{Rows: []r.Row{{Title: "手册", Kind: "Wiki", Wiki: "手册", Project: "1"}}, Next: 1, Total: 1}, nil
 	}
 	if offset == 0 {
 		return r.Page{Rows: []r.Row{{ID: 1, Title: q.Text}}, Next: 1, Total: 3, More: true}, nil
@@ -27,8 +49,9 @@ func (stub) Search(_ context.Context, q r.Query, offset int) (r.Page, error) {
 }
 
 func setup(t *testing.T) (*Model, func() func()) {
-	posts := make(chan func(), 8)
-	m := &Model{ctx: t.Context(), post: func(f func()) bool { posts <- f; return true }, client: stub{}}
+	posts := make(chan func(), 16)
+	m := New(t.Context(), func(f func()) bool { posts <- f; return true }, "", "", nil)
+	m.client = stub{}
 	return m, func() func() {
 		select {
 		case f := <-posts:
@@ -40,43 +63,101 @@ func setup(t *testing.T) (*Model, func() func()) {
 	}
 }
 
-func TestLateResults(t *testing.T) {
+func TestLateResultsAndDualBuckets(t *testing.T) {
 	m, take := setup(t)
-	m.Run(false)
-	old := take()
+	m.Query.Text = "first"
+	m.RunSearch("all", false)
+	oldIssue := take()
+	oldWiki := take()
+
 	m.Query.Text = "next"
-	m.Run(false)
+	m.RunSearch("all", false)
 	take()()
-	old()
-	if len(m.Rows) != 1 || m.Rows[0].Title != "next" {
-		t.Fatal("stale search")
-	}
-	m.Run(true)
 	take()()
-	if len(m.Rows) != 2 || m.More || m.Offset != 3 {
-		t.Fatal("duplicate page entry")
+	oldIssue()
+	oldWiki()
+
+	if len(m.IssueResults.Rows) != 1 || m.IssueResults.Rows[0].Title != "next" {
+		t.Fatalf("stale issue search: %+v", m.IssueResults.Rows)
 	}
-	m.SelectRow(m.Rows[0])
-	old = take()
-	m.SelectRow(m.Rows[1])
+	if len(m.WikiResults.Rows) != 1 || m.WikiResults.Rows[0].Wiki != "手册" {
+		t.Fatalf("missing wiki results: %+v", m.WikiResults.Rows)
+	}
+
+	m.RunSearch("issues", true)
 	take()()
-	old()
-	if m.Issue.ID != 2 {
-		t.Fatal("stale detail")
-	}
-	m.SelectRow(m.Rows[0])
-	old = take()
-	m.Disconnect("")
-	old()
-	if m.Issue.ID != 0 || m.client != nil || len(m.Rows) != 0 {
-		t.Fatal("data after logout")
+	if len(m.IssueResults.Rows) != 2 || m.IssueResults.More || m.IssueResults.Offset != 3 {
+		t.Fatalf("pagination failed: %+v", m.IssueResults)
 	}
 }
 
-func TestSessionExpiry(t *testing.T) {
+func TestTabsMRUPinAndReopen(t *testing.T) {
 	m, take := setup(t)
+	m.OpenDashboard()
+	m.OpenSearch()
+
+	t1 := m.OpenRow(r.Row{ID: 101, Title: "父任务"}, false)
+	take()()
+	if m.ActiveKey != t1.Key || t1.Title != "#101 工单 101" {
+		t.Fatalf("unexpected active tab: %s %+v", m.ActiveKey, t1)
+	}
+
+	// 从 #101 打开关联 #202，插入在其右侧；关闭 #202 应通过 MRU 回到 #101
+	t2 := m.OpenRow(r.Row{ID: 202, Title: "子任务"}, true)
+	take()()
+	if m.ActiveKey != t2.Key || len(m.Tabs) != 4 || m.Tabs[3].Key != t2.Key {
+		t.Fatalf("unexpected tab insertion: active=%s tabs=%v", m.ActiveKey, len(m.Tabs))
+	}
+	if !m.CloseTab(t2.Key, false) || m.ActiveKey != t1.Key {
+		t.Fatalf("closing child should return to parent via MRU, active=%s", m.ActiveKey)
+	}
+
+	// 固定保护 + 清理未固定 + 最近关闭恢复
+	m.TogglePin(t1.Key)
+	if !t1.Pinned || m.Tabs[0].Key != t1.Key {
+		t.Fatalf("pinned tab should move to front: %+v", m.Tabs[0])
+	}
+	if m.CloseTab(t1.Key, false) {
+		t.Fatal("pinned tab closed without force")
+	}
+	if closed := m.CloseAllUnpinned(); closed != 2 {
+		t.Fatalf("expected 2 unpinned tabs closed, got %d", closed)
+	}
+	if len(m.Tabs) != 1 || m.Tabs[0].Key != t1.Key {
+		t.Fatalf("unexpected remaining tabs: %+v", m.Tabs)
+	}
+	if len(m.ClosedTabs) == 0 {
+		t.Fatal("expected closed history")
+	}
+	reopened := m.ReopenClosed(0)
+	if reopened == nil || m.ActiveKey != reopened.Key {
+		t.Fatalf("reopen failed: %+v", reopened)
+	}
+}
+
+func TestDashboardWidgetsAndSessionExpiry(t *testing.T) {
+	m, take := setup(t)
+	m.Widgets = store.DefaultWidgets()
+	m.RefreshAllWidgets()
+	take()()
+	take()()
+	if ws := m.WidgetState("builtin:week_time"); len(ws.Entries) != 2 {
+		t.Fatalf("expected 2 week time entries, got %+v", ws.Entries)
+	}
+	if !m.AddWidget(store.Widget{ID: "builtin:authored", Kind: store.WidgetAuthored, Title: "我创建的问题"}) {
+		t.Fatal("failed to add widget")
+	}
+	take()()
+	if !m.MoveWidget("builtin:authored", -1) || m.Widgets[1].ID != "builtin:authored" {
+		t.Fatalf("move widget failed: %+v", m.Widgets)
+	}
+	if !m.RemoveWidget("builtin:authored") || len(m.Widgets) != 2 {
+		t.Fatalf("remove widget failed: %+v", m.Widgets)
+	}
+
 	m.Query.Text = "expired"
-	m.Run(false)
+	m.RunSearch("all", false)
+	take()()
 	take()()
 	if m.client != nil || m.Err == "" {
 		t.Fatal("expired session retained")
@@ -85,15 +166,14 @@ func TestSessionExpiry(t *testing.T) {
 
 func TestLocalFilter(t *testing.T) {
 	m, _ := setup(t)
-	m.Rows = []r.Row{{ID: 8042, Title: "重连后恢复任务", Project: "Core"}, {ID: 21, Title: "other"}}
+	m.IssueResults.Rows = []r.Row{{ID: 8042, Title: "重连后恢复任务", Project: "Core"}, {ID: 21, Title: "other"}}
 	for _, term := range []string{"#8042", "恢复", "core"} {
-		m.Local = term
-		if got := m.FilteredRows(); len(got) != 1 || got[0].ID != 8042 {
+		if got := m.IssueResults.FilteredRows(term); len(got) != 1 || got[0].ID != 8042 {
 			t.Fatal(term, got)
 		}
 	}
-	m.Rows = append(m.Rows, r.Row{ID: 10, Project: "Core"})
-	if len(m.FilteredRows()) != 2 {
+	m.IssueResults.Rows = append(m.IssueResults.Rows, r.Row{ID: 10, Project: "Core"})
+	if len(m.IssueResults.FilteredRows("core")) != 2 {
 		t.Fatal("forgot next page")
 	}
 }

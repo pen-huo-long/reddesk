@@ -1,0 +1,452 @@
+package ui
+
+import (
+	"fmt"
+	"math"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/vivaui/viva/gfx"
+	v "github.com/vivaui/viva/ui"
+
+	"reddesk/internal/buildinfo"
+	"reddesk/internal/ui/components"
+	"reddesk/internal/ui/theme"
+	"reddesk/internal/workbench"
+)
+
+var (
+	tabCloseIcon = gfx.Icon{ViewBox: 24, Stroke: 2.5, Cap: gfx.CapRound, Join: gfx.JoinRound, Commands: []gfx.PathCommand{
+		gfx.MoveTo(18, 6), gfx.LineTo(6, 18), gfx.MoveTo(6, 6), gfx.LineTo(18, 18),
+	}}
+	tabPinIcon = gfx.Icon{ViewBox: 24, Stroke: 2, Cap: gfx.CapRound, Join: gfx.JoinRound, Commands: []gfx.PathCommand{
+		gfx.MoveTo(12, 17), gfx.LineTo(12, 22),
+		gfx.MoveTo(9, 4), gfx.LineTo(15, 4),
+		gfx.LineTo(14, 10), gfx.LineTo(17, 13),
+		gfx.LineTo(7, 13), gfx.LineTo(10, 10), gfx.ClosePath(),
+	}}
+)
+
+const (
+	tabStripHeight = float32(34)
+	tabPadX        = float32(10)
+	tabGap         = float32(6)
+	tabCloseSize   = float32(16)
+	tabMaxWidth    = float32(220)
+	tabMinWidth    = float32(84)
+)
+
+type tabStripAction uint8
+
+const (
+	tabActionNone tabStripAction = iota
+	tabActionActivate
+	tabActionClose
+	tabActionContext
+)
+
+type tabStripEvent struct {
+	kind tabStripAction
+	key  string
+	rect gfx.Rect
+}
+
+type tabStrip struct {
+	tabs      []*workbench.Tab
+	activeKey string
+	seenKey   string
+	revealKey string
+	offset    float32
+	width     float32
+	hoverPart int
+	rects     []gfx.Rect
+	pending   tabStripEvent
+
+	handlers v.Handlers
+	drawFn   func(*v.DrawContext)
+	prepared bool
+}
+
+func newTabStrip() *tabStrip {
+	return &tabStrip{hoverPart: -1}
+}
+
+func (s *tabStrip) prepare() {
+	if s.prepared {
+		return
+	}
+	s.prepared = true
+	s.handlers.Pointer = s.pointer
+	s.handlers.Scroll = s.scroll
+	s.drawFn = s.draw
+}
+
+func (s *tabStrip) View(tabs []*workbench.Tab, activeKey string) v.Box {
+	s.prepare()
+	s.tabs = append(s.tabs[:0], tabs...)
+	s.activeKey = activeKey
+	if activeKey != s.seenKey {
+		s.seenKey = activeKey
+		s.revealKey = activeKey
+	}
+	return v.Control("标签页栏", &s.handlers).Height(tabStripHeight).Basis(0).Grow(1).Draw(s.drawFn)
+}
+
+func (s *tabStrip) takeEvent() tabStripEvent {
+	ev := s.pending
+	s.pending = tabStripEvent{}
+	return ev
+}
+
+func (s *tabStrip) tabWidth(canvas *gfx.Canvas, t *v.Theme, tab *workbench.Tab) float32 {
+	title := tab.Title
+	if title == "" {
+		title = tab.Key
+	}
+	w := canvas.TextWidthWeight(title, t.Metrics.FontSizeM, gfx.WeightMedium) + 2*tabPadX
+	if tab.Pinned {
+		w += 14 + tabGap
+	} else {
+		w += tabCloseSize + tabGap/2
+	}
+	w = min(max(w, tabMinWidth), tabMaxWidth)
+	return float32(math.Ceil(float64(w)))
+}
+
+func (s *tabStrip) layout(canvas *gfx.Canvas, t *v.Theme, origin gfx.Rect, fn func(i int, r gfx.Rect)) float32 {
+	x := float32(0)
+	for i, tab := range s.tabs {
+		w := s.tabWidth(canvas, t, tab)
+		if fn != nil {
+			fn(i, gfx.Rect{X: origin.X + x - s.offset, Y: origin.Y + 2, Width: w - 4, Height: origin.Height - 4})
+		}
+		x += w
+	}
+	return x
+}
+
+func (s *tabStrip) scroll(event gfx.ScrollEvent) gfx.EventResult {
+	delta := event.DeltaX
+	if math.Abs(float64(event.DeltaY)) > math.Abs(float64(event.DeltaX)) {
+		delta = event.DeltaY
+	}
+	if delta == 0 {
+		return gfx.EventResult{}
+	}
+	before := s.offset
+	s.offset = max(s.offset-delta, 0)
+	return gfx.EventResult{Handled: s.offset != before, Repaint: s.offset != before}
+}
+
+func (s *tabStrip) pointer(event gfx.PointerEvent) gfx.EventResult {
+	parts := s.handlers.Parts()
+	part, on := event.Target.In(parts)
+	switch event.Kind {
+	case gfx.PointerExit:
+		if s.hoverPart == -1 {
+			return gfx.EventResult{}
+		}
+		s.hoverPart = -1
+		return gfx.EventResult{Repaint: true}
+	case gfx.PointerMove:
+		hover := -1
+		if on {
+			hover = part
+		}
+		if hover == s.hoverPart {
+			return gfx.EventResult{}
+		}
+		s.hoverPart = hover
+		return gfx.EventResult{Repaint: true}
+	case gfx.PointerDown:
+		if !on {
+			return gfx.EventResult{}
+		}
+		i := part / 2
+		if i < 0 || i >= len(s.tabs) {
+			return gfx.EventResult{}
+		}
+		tab := s.tabs[i]
+		if part%2 == 1 {
+			if event.Button == gfx.PointerButtonPrimary && !tab.Pinned {
+				s.pending = tabStripEvent{kind: tabActionClose, key: tab.Key}
+				return gfx.EventResult{Handled: true, Repaint: true}
+			}
+			return gfx.EventResult{}
+		}
+		switch event.Button {
+		case gfx.PointerButtonPrimary:
+			s.revealKey = tab.Key
+			s.pending = tabStripEvent{kind: tabActionActivate, key: tab.Key}
+			return gfx.EventResult{Handled: true, Repaint: true, Focus: parts.At(2 * i)}
+		case gfx.PointerButtonMiddle:
+			if !tab.Pinned {
+				s.pending = tabStripEvent{kind: tabActionClose, key: tab.Key}
+				return gfx.EventResult{Handled: true, Repaint: true}
+			}
+		case gfx.PointerButtonSecondary:
+			var r gfx.Rect
+			if i < len(s.rects) {
+				r = s.rects[i]
+			}
+			s.pending = tabStripEvent{kind: tabActionContext, key: tab.Key, rect: r}
+			return gfx.EventResult{Handled: true, Repaint: true}
+		}
+	}
+	return gfx.EventResult{}
+}
+
+func (s *tabStrip) draw(d *v.DrawContext) {
+	canvas, th := d.Canvas, d.Theme
+	parts := s.handlers.Parts()
+	s.width = d.Rect.Width
+	total := s.layout(canvas, th, d.Rect, nil)
+	if s.revealKey != "" {
+		var left, right float32
+		x := float32(0)
+		for _, tab := range s.tabs {
+			w := s.tabWidth(canvas, th, tab)
+			if tab.Key == s.revealKey {
+				left, right = x, x+w
+				break
+			}
+			x += w
+		}
+		switch {
+		case left < s.offset:
+			s.offset = left
+		case right > s.offset+d.Rect.Width:
+			s.offset = right - d.Rect.Width
+		}
+		s.revealKey = ""
+	}
+	s.offset = float32(math.Round(float64(min(max(s.offset, 0), max(total-s.width, 0)))))
+	s.rects = s.rects[:0]
+
+	canvas.Clip(d.Rect)
+	defer canvas.Unclip()
+
+	endX := d.Rect.X
+	size := th.Metrics.FontSizeM
+	s.layout(canvas, th, d.Rect, func(i int, r gfx.Rect) {
+		tab := s.tabs[i]
+		s.rects = append(s.rects, r)
+		endX = max(endX, r.X+r.Width+4)
+		selected := tab.Key == s.activeKey
+		hovered := s.hoverPart == 2*i || s.hoverPart == 2*i+1
+
+		if selected {
+			canvas.Rounded(r, 7, theme.White)
+			canvas.RoundedBorder(r, 7, 1, th.Border, gfx.Color{})
+		} else if hovered {
+			canvas.Rounded(r, 7, theme.Blue)
+		}
+
+		ink := th.MutedForeground
+		if selected {
+			ink = theme.Accent
+		} else if hovered {
+			ink = th.Foreground
+		}
+
+		x := r.X + tabPadX
+		if tab.Pinned {
+			canvas.DrawIcon(tabPinIcon, gfx.Rect{X: x, Y: r.Y + (r.Height-13)/2, Width: 13, Height: 13}, theme.Accent)
+			x += 13 + tabGap
+		}
+
+		labelW := r.Width - (x - r.X) - tabPadX
+		if !tab.Pinned {
+			labelW -= tabCloseSize + tabGap/2
+		}
+		title := tab.Title
+		if title == "" {
+			title = tab.Key
+		}
+		weight := gfx.WeightMedium
+		if selected {
+			weight = gfx.WeightSemibold
+		}
+		canvas.Label(title, gfx.Rect{X: x, Y: r.Y, Width: max(labelW, 0), Height: r.Height}, gfx.TextStyle{
+			Size: size, Weight: weight, Color: ink,
+		})
+		canvas.HitWithOptions(parts.At(2*i), r, title, gfx.HitOptions{
+			Role:     gfx.RoleTab,
+			Selected: selected,
+		})
+
+		if !tab.Pinned {
+			btn := gfx.Rect{
+				X:      r.X + r.Width - tabPadX/2 - tabCloseSize,
+				Y:      r.Y + (r.Height-tabCloseSize)/2,
+				Width:  tabCloseSize,
+				Height: tabCloseSize,
+			}
+			if s.hoverPart == 2*i+1 {
+				canvas.Rounded(btn, 4, th.Hover)
+			}
+			canvas.DrawIcon(tabCloseIcon, gfx.Rect{X: btn.X + 3, Y: btn.Y + 3, Width: tabCloseSize - 6, Height: tabCloseSize - 6}, ink)
+			canvas.HitWithOptions(parts.At(2*i+1), btn, "关闭 "+title, gfx.HitOptions{
+				Role:        gfx.RoleButton,
+				Description: title,
+				SkipTab:     true,
+				SkipFocus:   true,
+			})
+		}
+	})
+	if right := d.Rect.X + d.Rect.Width; endX < right {
+		canvas.MoveRegion(gfx.Rect{X: endX, Y: d.Rect.Y, Width: right - endX, Height: d.Rect.Height})
+	}
+}
+
+func userInitials(name string) string {
+	s := strings.TrimSpace(name)
+	if s == "" {
+		return "U"
+	}
+	r, _ := utf8.DecodeRuneInString(s)
+	if r <= unicode.MaxASCII && unicode.IsLetter(r) {
+		var ascii []rune
+		for _, ch := range s {
+			if unicode.IsLetter(ch) && ch <= unicode.MaxASCII {
+				ascii = append(ascii, unicode.ToUpper(ch))
+				if len(ascii) == 2 {
+					break
+				}
+			}
+		}
+		if len(ascii) > 0 {
+			return string(ascii)
+		}
+	}
+	return string(r)
+}
+
+func (m *model) titlebar() {
+	leading, trailing := v.TitlebarInsets()
+	padL := max(float32(14), leading+10)
+	padR := max(float32(14), trailing+10)
+
+	v.Row().FillWidth().Height(titlebarHeight).Background(theme.Faint).PadLeft(padL).PadRight(padR).Items(v.Center).Gap(8).MovesWindow().Children(func() {
+		v.Text(buildinfo.Title).FontSize(17).Bold().Color(theme.Accent)
+		if !m.Connected() {
+			v.Spacer()
+			return
+		}
+
+		active := m.ActiveTab()
+		if v.Button("工作台").Ghost().Clicked() {
+			m.updates.open = false
+			m.OpenDashboard()
+		}
+		if v.Button("搜索").Ghost().Clicked() {
+			m.updates.open = false
+			m.OpenSearch()
+		}
+
+		ev := m.strip.takeEvent()
+		switch ev.kind {
+		case tabActionActivate:
+			m.updates.open = false
+			m.ActivateTab(ev.key)
+		case tabActionClose:
+			m.closeTab(ev.key, false)
+		case tabActionContext:
+			m.tabCtxKey = ev.key
+			m.tabCtxRect = ev.rect
+			m.tabCtxMenu = true
+		}
+
+		active = m.ActiveTab()
+		activeKey := ""
+		if active != nil {
+			activeKey = active.Key
+		}
+		m.strip.View(m.Tabs, activeKey)
+
+		if len(m.ClosedTabs) > 0 {
+			recentBtn := components.SecondaryBox(fmt.Sprintf("最近关闭 %d", len(m.ClosedTabs)))
+			if recentBtn.Clicked() {
+				m.recentMenu = !m.recentMenu
+			}
+			v.Menu(recentBtn, &m.recentMenu, func(menu *v.MenuItems) {
+				menu.Align(v.End)
+				menu.Label("恢复最近关闭的标签")
+				menu.Separator()
+				limit := min(len(m.ClosedTabs), 10)
+				for i := range limit {
+					c := m.ClosedTabs[i]
+					if menu.Item(c.Title).Clicked() {
+						m.updates.open = false
+						m.ReopenClosed(i)
+					}
+				}
+				menu.Separator()
+				if menu.Item("清空关闭历史").Destructive().Clicked() {
+					m.ClearClosedTabs()
+				}
+			})
+		}
+
+		avatar := v.ButtonBase("用户菜单").Size(28, 28).Radius(14).Background(theme.Accent).Children(func() {
+			v.Text(userInitials(m.Username)).Color(theme.White).Bold().FontSize(12)
+		})
+		if avatar.Clicked() {
+			m.userMenu = !m.userMenu
+		}
+		v.Menu(avatar, &m.userMenu, func(menu *v.MenuItems) {
+			menu.Align(v.End)
+			label := strings.TrimSpace(m.Username)
+			if label == "" {
+				label = "当前用户"
+			}
+			menu.Label(label + " · 预览版")
+			menu.Separator()
+			if menu.Item("关于与更新").Clicked() {
+				m.updates.open = true
+			}
+			menu.Separator()
+			if menu.Item("断开连接").Destructive().Clicked() {
+				m.Logout("")
+			}
+		})
+	})
+
+	if ctxTab := m.findTabByKey(m.tabCtxKey); ctxTab != nil {
+		v.MenuAt(&m.tabCtxMenu, m.tabCtxRect, func(menu *v.MenuItems) {
+			pinLabel := "固定标签"
+			if ctxTab.Pinned {
+				pinLabel = "取消固定"
+			}
+			if menu.Item(pinLabel).Clicked() {
+				m.TogglePin(ctxTab.Key)
+			}
+			if menu.Item("关闭当前").Clicked() {
+				m.closeTab(ctxTab.Key, true)
+			}
+			menu.Separator()
+			if menu.Item("关闭其他未固定").Clicked() {
+				m.CloseOtherUnpinned(ctxTab.Key)
+				m.pruneViews()
+			}
+			if menu.Item("关闭右侧未固定").Clicked() {
+				m.CloseRightUnpinned(ctxTab.Key)
+				m.pruneViews()
+			}
+			if menu.Item("清理全部未固定").Destructive().Clicked() {
+				m.CloseAllUnpinned()
+				m.pruneViews()
+			}
+		})
+	}
+}
+
+func (m *model) findTabByKey(key string) *workbench.Tab {
+	for _, t := range m.Tabs {
+		if t.Key == key {
+			return t
+		}
+	}
+	return nil
+}

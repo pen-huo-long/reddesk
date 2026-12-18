@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -10,6 +11,7 @@ import (
 	r "reddesk/internal/redmine"
 	"reddesk/internal/ui/components"
 	"reddesk/internal/ui/theme"
+	"reddesk/internal/workbench"
 )
 
 func date(s string) string {
@@ -95,156 +97,172 @@ func relationLabel(kind string) string {
 	}
 }
 
-func (m *model) content() {
-	if m.read.ctx != m.DetailContext {
-		m.read = reading{ctx: m.DetailContext, docs: make(map[string]*richDocument), previews: make(map[int]*preview), slots: make(chan struct{}, 2)}
+func nonempty(ss ...string) []string {
+	return slices.DeleteFunc(ss, func(s string) bool { return s == "" })
+}
+
+func (m *model) contentView(tab *workbench.Tab) {
+	if tab == nil {
+		return
 	}
-	components.Row(func() {
-		breadcrumb := "Redmine"
-		if x := m.Issue; x.ID != 0 {
-			breadcrumb = fmt.Sprintf("%s    /    %s    #%d", x.Project.Name, x.Tracker.Name, x.ID)
-			if x.Private {
-				breadcrumb += "    私有"
+	state := m.viewState(tab.Key)
+	if state.read.ctx != tab.DetailContext {
+		state.read = reading{ctx: tab.DetailContext, docs: make(map[string]*richDocument), previews: make(map[int]*preview), slots: make(chan struct{}, 2)}
+	}
+	v.Column().Fill().PadX(28).PadY(16).Gap(13).Children(func() {
+		components.Row(func() {
+			breadcrumb := "Redmine"
+			if x := tab.Issue; x.ID != 0 {
+				breadcrumb = fmt.Sprintf("%s    /    %s    #%d", x.Project.Name, x.Tracker.Name, x.ID)
+				if x.Private {
+					breadcrumb += "    私有"
+				}
+			} else if tab.Kind == workbench.TabIssue && tab.Row.ID > 0 {
+				breadcrumb = fmt.Sprintf("#%d", tab.Row.ID)
 			}
-		}
-		if m.Wiki.Title != "" {
-			breadcrumb = "Wiki    /    " + m.Selected
-		}
-		v.Text(breadcrumb).Color(theme.Accent).Bold().Ellipsis().Grow(1)
-		if target := m.WebURL(); target != "" {
-			if components.Secondary("浏览器打开") {
-				m.openExternal(target)
+			if tab.Wiki.Title != "" {
+				breadcrumb = "Wiki    /    " + tab.Row.Project + " / " + tab.Wiki.Title
+			} else if tab.Kind == workbench.TabWiki {
+				breadcrumb = "Wiki    /    " + tab.Row.Project + " / " + tab.Row.Wiki
 			}
-		}
-		v.Checkbox(&m.raw, "原文")
-		toggle := "专注阅读"
-		if m.focus {
-			toggle = "显示列表"
-		}
-		if components.Secondary(toggle) {
-			m.focus = !m.focus
-		}
-	})
-	if m.Loading {
-		components.Small("正在读取详情…")
-		return
-	}
-	if m.DetailErr != "" {
-		v.Wrap(m.DetailErr).FillWidth().Color(theme.Warn)
-		if components.Secondary("重新加载") {
-			m.Selected = ""
-			m.focus = false
-			m.panel = ""
-		}
-		return
-	}
-	x := &m.Issue
-	if x.ID == 0 && m.Wiki.Title == "" {
-		components.Small("选择左侧结果查看详情")
-		return
-	}
-	if w := m.Wiki; w.Title != "" {
-		v.TextSelectionArea(&m.headerSelection).FillWidth().Gap(6).Children(func() {
-			v.Wrap(w.Title).FontSize(23).Bold().FillWidth()
-			components.Small(fmt.Sprintf("版本 %d    ·    %s    ·    %s", w.Version, w.Author.Name, date(w.Updated)))
+			v.Text(breadcrumb).Color(theme.Accent).Bold().Ellipsis().Grow(1)
+			if v.Button("刷新").Ghost().Disabled(tab.Loading).Clicked() {
+				m.ReloadTab(tab.Key)
+			}
+			if target := m.TabWebURL(tab); target != "" {
+				if components.Secondary("浏览器打开") {
+					m.openExternal(target)
+				}
+			}
+			v.Checkbox(&state.raw, "原文")
 		})
-		v.Divider()
-		v.Key(m.Selected)
-		v.Scroll().Basis(0).Grow(1).FillWidth().AlwaysScrollbars().PadRight(12).Children(func() {
-			v.TextSelectionArea(&m.selection).FillWidth().Children(func() {
-				m.rich("Wiki", w.Text, w.Attachments)
-				for _, a := range w.Attachments {
-					body(a.Filename)
-					m.media(a)
+		if m.Message != "" {
+			components.Row(func() {
+				v.Wrap(m.Message).Grow(1).Color(theme.Accent)
+				if v.Button("×").Ghost().Clicked() {
+					m.Message = ""
 				}
 			})
-		})
-		return
-	}
-	v.TextSelectionArea(&m.headerSelection).FillWidth().PadRight(12).Gap(10).Children(func() {
-		v.Paragraph(x.Subject, 3).FontSize(22).Bold().FillWidth()
-		components.Small(fmt.Sprintf("%s    创建于 %s    ·    更新于 %s", x.Author.Name, date(x.Created), date(x.Updated)))
-		v.Column().FillWidth().Background(theme.Faint).Radius(9).Pad(14).Gap(10).Children(func() {
-			pair("状态", x.Status.Name, "指派给", x.Assignee.Name)
-			pair("优先级", x.Priority.Name, "目标版本", x.Version.Name)
-			pair("完成度", fmt.Sprintf("%d%%", x.Progress), "已用 / 预估", hours(x.Spent)+" / "+hours(x.Estimate))
-		})
-	})
-
-	commentCount := 0
-	for _, j := range x.Journals {
-		if strings.TrimSpace(j.Notes) != "" {
-			commentCount++
 		}
-	}
-	activityCount := commentCount
-	if m.showActivity {
-		activityCount = len(x.Journals)
-	}
-	tabs := []string{"详情", "评论", "关联", "附件"}
-	counts := map[string]int{"评论": activityCount, "关联": len(x.Children) + len(x.Relations), "附件": len(x.Attachments)}
-	if x.Parent.ID != 0 {
-		counts["关联"]++
-	}
-	old := m.tab
-	v.Tabs(&m.tab, tabs, func(t string) string {
-		if n := counts[t]; n > 0 {
-			return fmt.Sprintf("%s  %d", t, n)
+		if tab.Loading {
+			components.Small("正在读取详情…")
+			return
 		}
-		return t
-	}).FillWidth()
-	if old != m.tab {
-		m.selection = v.TextSelectionState{}
-	}
-	if m.tab == "评论" {
-		components.Row(func() {
-			v.TextField(&m.notes, "查找评论", "在评论、作者或动态中查找").Grow(1)
-			v.Checkbox(&m.showActivity, fmt.Sprintf("展开动态 (%d)", len(x.Journals)))
-		})
-	}
-	v.Key(m.Selected + "/" + m.tab)
-	v.Scroll().Basis(0).Grow(1).FillWidth().AlwaysScrollbars().PadRight(12).Children(func() {
-		v.TextSelectionArea(&m.selection).FillWidth().Gap(12).Children(func() {
-			switch m.tab {
-			case "评论":
-				m.history(x)
-			case "附件":
-				if len(x.Attachments) == 0 {
-					components.Small("没有可见附件")
-				}
-				for _, a := range x.Attachments {
-					body(a.Filename)
-					m.media(a)
-					components.Small(fmt.Sprintf("%d 字节    %s    %s", a.Filesize, a.Author.Name, date(a.Created)))
-					if a.Description != "" {
-						body(a.Description)
-					}
-					v.Divider()
-				}
-			case "关联":
-				m.relationsTab(x)
-			default:
-				components.Title("描述")
-				m.rich("描述", x.Description, x.Attachments)
-				v.Divider()
-				components.Title("任务属性")
-				v.Column().FillWidth().Background(theme.Faint).Radius(9).Pad(14).Gap(10).Children(func() {
-					pair("开始日期", x.Start, "截止日期", x.Due)
-					pair("类别", x.Category.Name, "关闭于", date(x.Closed))
-					pair("含子项已用", hours(x.TotalSpent), "含子项预估", hours(x.TotalEstimate))
-					attr("关注者", names(x.Watchers))
-					if len(x.Allowed) > 0 {
-						attr("允许的状态", names(x.Allowed))
+		if tab.Err != "" {
+			v.Wrap(tab.Err).FillWidth().Color(theme.Warn)
+			if components.Secondary("重新加载") {
+				m.ReloadTab(tab.Key)
+			}
+			return
+		}
+		x := &tab.Issue
+		if x.ID == 0 && tab.Wiki.Title == "" {
+			components.Small("未能载入详情")
+			return
+		}
+		if w := tab.Wiki; w.Title != "" {
+			v.TextSelectionArea(&state.headerSelection).FillWidth().Gap(6).Children(func() {
+				v.Wrap(w.Title).FontSize(23).Bold().FillWidth()
+				components.Small(fmt.Sprintf("版本 %d    ·    %s    ·    %s", w.Version, w.Author.Name, date(w.Updated)))
+			})
+			v.Divider()
+			v.Key(tab.Key)
+			v.Scroll().Basis(0).Grow(1).FillWidth().AlwaysScrollbars().PadRight(12).Children(func() {
+				v.TextSelectionArea(&state.selection).FillWidth().Children(func() {
+					m.rich(state, "Wiki", w.Text, w.Attachments)
+					for _, a := range w.Attachments {
+						body(a.Filename)
+						m.media(state, a)
 					}
 				})
-				if len(x.Fields) > 0 {
+			})
+			return
+		}
+		v.TextSelectionArea(&state.headerSelection).FillWidth().PadRight(12).Gap(10).Children(func() {
+			v.Paragraph(x.Subject, 3).FontSize(22).Bold().FillWidth()
+			components.Small(fmt.Sprintf("%s    创建于 %s    ·    更新于 %s", x.Author.Name, date(x.Created), date(x.Updated)))
+			v.Column().FillWidth().Background(theme.Faint).Radius(9).Pad(14).Gap(10).Children(func() {
+				pair("状态", x.Status.Name, "指派给", x.Assignee.Name)
+				pair("优先级", x.Priority.Name, "目标版本", x.Version.Name)
+				pair("完成度", fmt.Sprintf("%d%%", x.Progress), "已用 / 预估", hours(x.Spent)+" / "+hours(x.Estimate))
+			})
+		})
+
+		commentCount := 0
+		for _, j := range x.Journals {
+			if strings.TrimSpace(j.Notes) != "" {
+				commentCount++
+			}
+		}
+		activityCount := commentCount
+		if state.showActivity {
+			activityCount = len(x.Journals)
+		}
+		tabs := []string{"详情", "评论", "关联", "附件"}
+		counts := map[string]int{"评论": activityCount, "关联": len(x.Children) + len(x.Relations), "附件": len(x.Attachments)}
+		if x.Parent.ID != 0 {
+			counts["关联"]++
+		}
+		old := state.tab
+		v.Tabs(&state.tab, tabs, func(t string) string {
+			if n := counts[t]; n > 0 {
+				return fmt.Sprintf("%s  %d", t, n)
+			}
+			return t
+		}).FillWidth()
+		if old != state.tab {
+			state.selection = v.TextSelectionState{}
+		}
+		if state.tab == "评论" {
+			components.Row(func() {
+				v.TextField(&state.notes, "查找评论", "在评论、作者或动态中查找").Grow(1)
+				v.Checkbox(&state.showActivity, fmt.Sprintf("展开动态 (%d)", len(x.Journals)))
+			})
+		}
+		v.Key(tab.Key + "/" + state.tab)
+		v.Scroll().Basis(0).Grow(1).FillWidth().AlwaysScrollbars().PadRight(12).Children(func() {
+			v.TextSelectionArea(&state.selection).FillWidth().Gap(12).Children(func() {
+				switch state.tab {
+				case "评论":
+					m.history(state, x)
+				case "附件":
+					if len(x.Attachments) == 0 {
+						components.Small("没有可见附件")
+					}
+					for _, a := range x.Attachments {
+						body(a.Filename)
+						m.media(state, a)
+						components.Small(fmt.Sprintf("%d 字节    %s    %s", a.Filesize, a.Author.Name, date(a.Created)))
+						if a.Description != "" {
+							body(a.Description)
+						}
+						v.Divider()
+					}
+				case "关联":
+					m.relationsTab(x)
+				default:
+					components.Title("描述")
+					m.rich(state, "描述", x.Description, x.Attachments)
 					v.Divider()
-					components.Title("自定义字段")
-					for _, field := range x.Fields {
-						attr(field.Name, field.Value)
+					components.Title("任务属性")
+					v.Column().FillWidth().Background(theme.Faint).Radius(9).Pad(14).Gap(10).Children(func() {
+						pair("开始日期", x.Start, "截止日期", x.Due)
+						pair("类别", x.Category.Name, "关闭于", date(x.Closed))
+						pair("含子项已用", hours(x.TotalSpent), "含子项预估", hours(x.TotalEstimate))
+						attr("关注者", names(x.Watchers))
+						if len(x.Allowed) > 0 {
+							attr("允许的状态", names(x.Allowed))
+						}
+					})
+					if len(x.Fields) > 0 {
+						v.Divider()
+						components.Title("自定义字段")
+						for _, field := range x.Fields {
+							attr(field.Name, field.Value)
+						}
 					}
 				}
-			}
+			})
 		})
 	})
 }
@@ -302,10 +320,7 @@ func (m *model) relatedRow(label string, id int, subject, status string) {
 	}
 	v.Row().FillWidth().Items(v.Center).Gap(10).Children(func() {
 		if components.Secondary(fmt.Sprintf("%s  #%d", label, id)) {
-			m.Query = r.Query{Text: fmt.Sprintf("#%d", id)}
-			m.focus = false
-			m.panel = ""
-			m.Run(false)
+			m.OpenRow(r.Row{ID: id, Title: subject}, true)
 		}
 		v.Wrap(title).Basis(0).Grow(1).Bold()
 		if status != "" {
@@ -314,12 +329,12 @@ func (m *model) relatedRow(label string, id int, subject, status string) {
 	})
 }
 
-func (m *model) history(x *r.Issue) {
+func (m *model) history(state *tabViewState, x *r.Issue) {
 	shown := 0
 	for i := len(x.Journals) - 1; i >= 0; i-- {
 		j := x.Journals[i]
 		hasNote := strings.TrimSpace(j.Notes) != ""
-		if !m.showActivity && !hasNote {
+		if !state.showActivity && !hasNote {
 			continue
 		}
 		var changes []string
@@ -337,10 +352,10 @@ func (m *model) history(x *r.Issue) {
 		}
 		text := strings.Join(changes, "\n")
 		haystack := j.User.Name + " " + j.Notes
-		if m.showActivity {
+		if state.showActivity {
 			haystack += " " + text
 		}
-		if !strings.Contains(strings.ToLower(haystack), strings.ToLower(m.notes)) {
+		if !strings.Contains(strings.ToLower(haystack), strings.ToLower(state.notes)) {
 			continue
 		}
 		shown++
@@ -349,16 +364,16 @@ func (m *model) history(x *r.Issue) {
 			label += "   ·   私有备注"
 		}
 		v.Wrap(label).Bold().Color(theme.Accent).FillWidth()
-		if m.showActivity && text != "" {
+		if state.showActivity && text != "" {
 			v.Wrap(text).Muted().FillWidth()
 		}
 		if j.Notes != "" {
-			m.rich(fmt.Sprintf("评论 %d", i), j.Notes, x.Attachments)
+			m.rich(state, fmt.Sprintf("评论 %d", i), j.Notes, x.Attachments)
 		}
 		v.Divider()
 	}
 	if shown == 0 {
-		if m.showActivity {
+		if state.showActivity {
 			components.Small("没有匹配的动态记录")
 		} else {
 			components.Small("暂无评论（可勾选“展开动态”查看变更记录）")

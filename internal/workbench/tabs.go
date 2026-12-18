@@ -1,0 +1,415 @@
+package workbench
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+
+	r "reddesk/internal/redmine"
+)
+
+type TabKind uint8
+
+const (
+	TabDashboard TabKind = iota
+	TabSearch
+	TabIssue
+	TabWiki
+)
+
+type Tab struct {
+	Key           string
+	Kind          TabKind
+	Title         string
+	Pinned        bool
+	Row           r.Row
+	Issue         r.Issue
+	Wiki          r.Wiki
+	Loading       bool
+	Err           string
+	DetailContext context.Context
+	detail        task
+}
+
+type ClosedTab struct {
+	Key    string
+	Kind   TabKind
+	Title  string
+	Row    r.Row
+	Pinned bool
+}
+
+const (
+	DashboardKey = "dashboard"
+	SearchKey    = "search"
+	maxClosed    = 20
+)
+
+func TabKeyForRow(row r.Row) string {
+	if row.Wiki != "" {
+		return "wiki:" + row.Project + "/" + row.Wiki
+	}
+	return fmt.Sprintf("issue:%d", row.ID)
+}
+
+func titleForRow(row r.Row) string {
+	if row.Wiki != "" {
+		if row.Title != "" {
+			return row.Title
+		}
+		return row.Wiki
+	}
+	if row.Title != "" {
+		return fmt.Sprintf("#%d %s", row.ID, row.Title)
+	}
+	return fmt.Sprintf("#%d", row.ID)
+}
+
+func (m *Model) findTab(key string) *Tab {
+	for _, t := range m.Tabs {
+		if t.Key == key {
+			return t
+		}
+	}
+	return nil
+}
+
+func (m *Model) ActiveTab() *Tab {
+	if t := m.findTab(m.ActiveKey); t != nil {
+		return t
+	}
+	if len(m.Tabs) > 0 {
+		m.ActiveKey = m.Tabs[0].Key
+		return m.Tabs[0]
+	}
+	return nil
+}
+
+func (m *Model) ActivateTab(key string) {
+	if m.findTab(key) == nil {
+		return
+	}
+	m.ActiveKey = key
+	m.mru = slices.DeleteFunc(m.mru, func(k string) bool { return k == key })
+	m.mru = append(m.mru, key)
+}
+
+func (m *Model) insertTab(t *Tab, afterActive bool) {
+	m.ClosedTabs = slices.DeleteFunc(m.ClosedTabs, func(c ClosedTab) bool { return c.Key == t.Key })
+	pinnedEnd := 0
+	for pinnedEnd < len(m.Tabs) && m.Tabs[pinnedEnd].Pinned {
+		pinnedEnd++
+	}
+	pos := len(m.Tabs)
+	if afterActive {
+		for i, cur := range m.Tabs {
+			if cur.Key == m.ActiveKey {
+				pos = i + 1
+				break
+			}
+		}
+	}
+	if t.Pinned {
+		pos = pinnedEnd
+	} else if pos < pinnedEnd {
+		pos = pinnedEnd
+	}
+	m.Tabs = slices.Insert(m.Tabs, pos, t)
+	m.ActivateTab(t.Key)
+}
+
+func (m *Model) OpenDashboard() *Tab {
+	if t := m.findTab(DashboardKey); t != nil {
+		m.ActivateTab(DashboardKey)
+		return t
+	}
+	t := &Tab{Key: DashboardKey, Kind: TabDashboard, Title: "我的工作台"}
+	m.insertTab(t, false)
+	return t
+}
+
+func (m *Model) OpenSearch() *Tab {
+	if t := m.findTab(SearchKey); t != nil {
+		m.ActivateTab(SearchKey)
+		return t
+	}
+	t := &Tab{Key: SearchKey, Kind: TabSearch, Title: "搜索"}
+	m.insertTab(t, false)
+	return t
+}
+
+func (m *Model) OpenRow(row r.Row, afterActive bool) *Tab {
+	if row.ID <= 0 && row.Wiki == "" {
+		return nil
+	}
+	key := TabKeyForRow(row)
+	if t := m.findTab(key); t != nil {
+		m.ActivateTab(key)
+		return t
+	}
+	kind := TabIssue
+	if row.Wiki != "" {
+		kind = TabWiki
+	}
+	t := &Tab{
+		Key:   key,
+		Kind:  kind,
+		Title: titleForRow(row),
+		Row:   row,
+	}
+	m.insertTab(t, afterActive)
+	m.loadTab(t)
+	return t
+}
+
+func (m *Model) ReloadTab(key string) {
+	t := m.findTab(key)
+	if t == nil {
+		return
+	}
+	switch t.Kind {
+	case TabDashboard:
+		m.RefreshAllWidgets()
+	case TabSearch:
+		m.RunSearch("all", false)
+	case TabIssue, TabWiki:
+		m.loadTab(t)
+	}
+}
+
+func (m *Model) loadTab(t *Tab) {
+	c := m.client
+	if c == nil || (t.Kind != TabIssue && t.Kind != TabWiki) {
+		return
+	}
+	ctx, seq := t.detail.begin(m.ctx)
+	t.DetailContext = ctx
+	t.Loading = true
+	t.Err = ""
+	post := m.post
+	row := t.Row
+	go func() {
+		var issue r.Issue
+		var wiki r.Wiki
+		var err error
+		if t.Kind == TabWiki {
+			wiki, err = c.Wiki(ctx, row)
+		} else {
+			issue, err = c.Issue(ctx, row.ID)
+		}
+		post(func() {
+			if seq != t.detail.seq || m.findTab(t.Key) != t || m.client != c {
+				return
+			}
+			t.Loading = false
+			if err != nil {
+				if errors.Is(err, r.Status(401)) {
+					m.Logout(err.Error())
+					return
+				}
+				t.Err = err.Error()
+				return
+			}
+			t.Issue = issue
+			t.Wiki = wiki
+			if t.Kind == TabIssue && issue.ID > 0 {
+				t.Row.Title = issue.Subject
+				t.Row.Project = issue.Project.Name
+				t.Row.Kind = issue.Tracker.Name
+				t.Row.State = issue.Status.Name
+				t.Row.Owner = issue.Assignee.Name
+				t.Title = titleForRow(t.Row)
+			} else if t.Kind == TabWiki && wiki.Title != "" {
+				t.Row.Title = wiki.Title
+				t.Title = wiki.Title
+			}
+		})
+	}()
+}
+
+func (m *Model) TogglePin(key string) {
+	t := m.findTab(key)
+	if t == nil {
+		return
+	}
+	t.Pinned = !t.Pinned
+	var pinned, normal []*Tab
+	for _, item := range m.Tabs {
+		if item.Pinned {
+			pinned = append(pinned, item)
+		} else {
+			normal = append(normal, item)
+		}
+	}
+	m.Tabs = append(pinned, normal...)
+}
+
+func (m *Model) recordClosed(t *Tab) {
+	c := ClosedTab{
+		Key:    t.Key,
+		Kind:   t.Kind,
+		Title:  t.Title,
+		Row:    t.Row,
+		Pinned: t.Pinned,
+	}
+	m.ClosedTabs = slices.DeleteFunc(m.ClosedTabs, func(item ClosedTab) bool { return item.Key == t.Key })
+	m.ClosedTabs = append([]ClosedTab{c}, m.ClosedTabs...)
+	if len(m.ClosedTabs) > maxClosed {
+		m.ClosedTabs = m.ClosedTabs[:maxClosed]
+	}
+}
+
+func (m *Model) CloseTab(key string, force bool) bool {
+	idx := -1
+	for i, t := range m.Tabs {
+		if t.Key == key {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return false
+	}
+	t := m.Tabs[idx]
+	if t.Pinned && !force {
+		return false
+	}
+	t.detail.stop()
+	t.DetailContext = nil
+	m.recordClosed(t)
+	m.Tabs = slices.Delete(m.Tabs, idx, idx+1)
+	m.mru = slices.DeleteFunc(m.mru, func(k string) bool { return k == key })
+
+	if m.ActiveKey == key {
+		nextKey := ""
+		for i := len(m.mru) - 1; i >= 0; i-- {
+			if m.findTab(m.mru[i]) != nil {
+				nextKey = m.mru[i]
+				break
+			}
+		}
+		if nextKey == "" {
+			if idx < len(m.Tabs) {
+				nextKey = m.Tabs[idx].Key
+			} else if len(m.Tabs) > 0 {
+				nextKey = m.Tabs[len(m.Tabs)-1].Key
+			}
+		}
+		m.ActiveKey = nextKey
+	}
+	if len(m.Tabs) == 0 {
+		m.OpenDashboard()
+	}
+	return true
+}
+
+func (m *Model) CloseOtherUnpinned(keepKey string) int {
+	var toClose []string
+	for _, t := range m.Tabs {
+		if t.Key != keepKey && !t.Pinned {
+			toClose = append(toClose, t.Key)
+		}
+	}
+	closed := 0
+	for _, k := range toClose {
+		if m.CloseTab(k, false) {
+			closed++
+		}
+	}
+	if m.findTab(keepKey) != nil {
+		m.ActivateTab(keepKey)
+	}
+	return closed
+}
+
+func (m *Model) CloseRightUnpinned(key string) int {
+	idx := -1
+	for i, t := range m.Tabs {
+		if t.Key == key {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 || idx+1 >= len(m.Tabs) {
+		return 0
+	}
+	var toClose []string
+	for _, t := range m.Tabs[idx+1:] {
+		if !t.Pinned {
+			toClose = append(toClose, t.Key)
+		}
+	}
+	closed := 0
+	for _, k := range toClose {
+		if m.CloseTab(k, false) {
+			closed++
+		}
+	}
+	return closed
+}
+
+func (m *Model) CloseAllUnpinned() int {
+	var toClose []string
+	for _, t := range m.Tabs {
+		if !t.Pinned {
+			toClose = append(toClose, t.Key)
+		}
+	}
+	closed := 0
+	for _, k := range toClose {
+		if m.CloseTab(k, false) {
+			closed++
+		}
+	}
+	return closed
+}
+
+func (m *Model) ReopenClosed(index int) *Tab {
+	if index < 0 || index >= len(m.ClosedTabs) {
+		return nil
+	}
+	c := m.ClosedTabs[index]
+	m.ClosedTabs = slices.Delete(m.ClosedTabs, index, index+1)
+	switch c.Kind {
+	case TabDashboard:
+		return m.OpenDashboard()
+	case TabSearch:
+		return m.OpenSearch()
+	case TabIssue, TabWiki:
+		t := m.OpenRow(c.Row, false)
+		if t != nil && c.Pinned && !t.Pinned {
+			m.TogglePin(t.Key)
+		}
+		return t
+	default:
+		return nil
+	}
+}
+
+func (m *Model) ClearClosedTabs() {
+	m.ClosedTabs = nil
+}
+
+func (m *Model) TabWebURL(t *Tab) string {
+	if t == nil {
+		return ""
+	}
+	c := m.MediaClient()
+	if c == nil {
+		return ""
+	}
+	switch t.Kind {
+	case TabIssue:
+		return c.WebURL(r.Row{ID: t.Row.ID})
+	case TabWiki:
+		row := t.Row
+		if strings.TrimSpace(row.Wiki) == "" && t.Wiki.Title != "" {
+			row.Wiki = t.Wiki.Title
+		}
+		return c.WebURL(row)
+	default:
+		return ""
+	}
+}

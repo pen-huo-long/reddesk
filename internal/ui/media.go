@@ -82,28 +82,28 @@ func video(ctx context.Context, name string, data []byte, play bool) ([]byte, er
 	return cmd.Output()
 }
 
-func (m *model) previewFor(a r.Attachment) *preview {
-	if p := m.read.previews[a.ID]; p != nil {
+func (m *model) previewFor(state *tabViewState, a r.Attachment) *preview {
+	if p := state.read.previews[a.ID]; p != nil {
 		return p
 	}
 	p := &preview{}
-	m.read.previews[a.ID] = p
-	if a.Kind() == "image" && len(m.read.previews) <= 24 {
-		m.loadMedia(a, p, false)
+	state.read.previews[a.ID] = p
+	if a.Kind() == "image" && len(state.read.previews) <= 24 {
+		m.loadMedia(state, a, p, false)
 	}
 	return p
 }
 
-func (m *model) loadMedia(a r.Attachment, p *preview, play bool) {
-	ctx, client, post, slots := m.read.ctx, m.MediaClient(), m.updates.post, m.read.slots
+func (m *model) loadMedia(state *tabViewState, a r.Attachment, p *preview, play bool) {
+	ctx, client, post, slots := state.read.ctx, m.MediaClient(), m.updates.post, state.read.slots
 	if ctx == nil || client == nil || p.busy {
 		return
 	}
 	if a.Kind() == "video" {
-		if old := m.read.previews[m.read.videoID]; old != nil && old != p {
+		if old := state.read.previews[state.read.videoID]; old != nil && old != p {
 			old.video = nil
 		}
-		m.read.videoID = a.ID
+		state.read.videoID = a.ID
 	}
 	p.busy = true
 	cached := p.video
@@ -146,7 +146,7 @@ func (m *model) loadMedia(a r.Attachment, p *preview, play bool) {
 				return
 			}
 			p.message = ""
-			if a.Kind() == "video" && m.read.videoID == a.ID {
+			if a.Kind() == "video" && state.read.videoID == a.ID {
 				p.video = data
 			}
 			if !play {
@@ -155,7 +155,7 @@ func (m *model) loadMedia(a r.Attachment, p *preview, play bool) {
 					b.Version = 1
 				}
 				p.bitmap = b
-				for _, d := range m.read.docs {
+				for _, d := range state.read.docs {
 					d.Relayout()
 				}
 			}
@@ -163,11 +163,11 @@ func (m *model) loadMedia(a r.Attachment, p *preview, play bool) {
 	}()
 }
 
-func (m *model) media(a r.Attachment) {
+func (m *model) media(state *tabViewState, a r.Attachment) {
 	if a.Kind() == "" || a.ID <= 0 {
 		return
 	}
-	p := m.previewFor(a)
+	p := m.previewFor(state, a)
 	if b := p.bitmap; b.Width > 0 {
 		scale := max(1, float32(b.Width)/440, float32(b.Height)/340)
 		v.Image(b).Size(float32(b.Width)/scale, float32(b.Height)/scale).Shrink(0)
@@ -181,9 +181,9 @@ func (m *model) media(a r.Attachment) {
 	}
 	if p.bitmap.Width == 0 {
 		if components.Secondary("加载预览") {
-			m.loadMedia(a, p, false)
+			m.loadMedia(state, a, p, false)
 		}
 	} else if a.Kind() == "video" && components.Secondary("播放视频") {
-		m.loadMedia(a, p, true)
+		m.loadMedia(state, a, p, true)
 	}
 }

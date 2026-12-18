@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"reddesk/internal/redmine"
 )
@@ -91,7 +92,9 @@ func (x record) json() object {
 			{"id": 3, "user": ref(2, people[1]), "notes": "补充测试日志与现场截图供复核。", "created_on": "2026-12-17T14:20:00Z"},
 			{"id": 4, "user": ref(1, people[0]), "notes": "压测环境已连续运行 4 小时，断点续传恢复正常，待合并后提交验证。", "created_on": "2026-12-18T01:05:00Z"},
 			{"id": 5, "user": ref(2, people[1]), "notes": "请顺便核对多节点并发断开时的资源释放状态，确认无残留句柄。", "created_on": "2026-12-18T01:40:00Z"},
-			{"id": 6, "user": ref(2, people[1]), "notes": "请在演示环境验证。\n\n!{width: 334px}.clipboard-202612021115-udogd.png!", "created_on": "2026-12-18T02:20:00Z"},
+			{"id": 6, "user": ref(1, people[0]), "notes": "已核对连接池与后台定时器回收情况，重连 20 次后句柄数保持稳定。", "created_on": "2026-12-18T01:55:00Z"},
+			{"id": 7, "user": ref(2, people[1]), "notes": "已确认缓存清理逻辑在窗口关闭与账号切换时均会触发，无遗留状态。", "created_on": "2026-12-18T02:05:00Z"},
+			{"id": 8, "user": ref(2, people[1]), "notes": "请在演示环境验证。\n\n!{width: 334px}.clipboard-202612021115-udogd.png!", "created_on": "2026-12-18T02:20:00Z"},
 		}
 	}
 	return d
@@ -216,6 +219,26 @@ func serve(w http.ResponseWriter, req *http.Request) {
 		write(object{"issue_categories": refs("网络", "存储")})
 	case "projects/1/memberships.json":
 		write(object{"memberships": []object{{"user": ref(1, people[0])}, {"user": ref(2, people[1])}}})
+	case "time_entries.json":
+		now := time.Now()
+		weekday := (int(now.Weekday()) + 6) % 7
+		monday := now.AddDate(0, 0, -weekday)
+		monStr := monday.Format("2006-01-02")
+		todayStr := now.Format("2006-01-02")
+		from, to := q.Get("from"), q.Get("to")
+		all := []object{
+			{"id": 101, "project": ref(1, projects[0]), "issue": object{"id": 8042}, "user": ref(1, people[0]), "activity": ref(1, "开发"), "hours": 3.5, "comments": "排查重连进度同步", "spent_on": monStr},
+			{"id": 102, "project": ref(1, projects[0]), "issue": object{"id": 8029}, "user": ref(1, people[0]), "activity": ref(2, "测试"), "hours": 2.0, "comments": "补充校验用例", "spent_on": todayStr},
+			{"id": 103, "project": ref(2, projects[1]), "user": ref(1, people[0]), "activity": ref(3, "沟通"), "hours": 1.5, "comments": "版本同步评审", "spent_on": todayStr},
+		}
+		var matched []object
+		for _, item := range all {
+			d, _ := item["spent_on"].(string)
+			if (from == "" || d >= from) && (to == "" || d <= to) {
+				matched = append(matched, item)
+			}
+		}
+		write(object{"time_entries": matched, "total_count": len(matched), "offset": 0, "limit": 100})
 	case "projects/1/wiki/index.json":
 		write(object{"wiki_pages": []object{{"title": wikiTitle}}})
 	case "projects/1/wiki/" + wikiTitle + ".json":

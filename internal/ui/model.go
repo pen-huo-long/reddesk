@@ -15,25 +15,45 @@ import (
 	"reddesk/internal/workbench"
 )
 
+const titlebarHeight float32 = 42
+
 type filterOpens struct {
 	project, status, tracker, priority, version, category, assignee, author bool
 }
 
+type tabViewState struct {
+	read            reading
+	tab             string
+	notes           string
+	showActivity    bool
+	raw             bool
+	selection       v.TextSelectionState
+	headerSelection v.TextSelectionState
+}
+
 type model struct {
 	*workbench.Model
-	read                        reading
-	raw, userMenu, showActivity bool
-	updates                     *updates
-	restore, auto, focus        bool
-	editing, deleting           int
-	presetName, panel, tab      string
-	notes, filterSearch         string
-	filterOpens                 filterOpens
-	listVersion                 uint64
-	split                       v.SplitterState
-	list                        v.ListState
-	selection                   v.TextSelectionState
-	headerSelection             v.TextSelectionState
+	updates       *updates
+	restore, auto bool
+	strip         *tabStrip
+	views         map[string]*tabViewState
+	recentMenu    bool
+	userMenu      bool
+	tabCtxMenu    bool
+	tabCtxRect    gfx.Rect
+	tabCtxKey     string
+	customizeOpen bool
+	searchCat     string
+	searchPanel   string
+	presetName    string
+	editing       int
+	deleting      int
+	filterSearch  string
+	filterOpens   filterOpens
+	issueListVer  uint64
+	wikiListVer   uint64
+	issueList     v.ListState
+	wikiList      v.ListState
 }
 
 func Run(base, key string, fixture *r.Client) error {
@@ -45,15 +65,56 @@ func Run(base, key string, fixture *r.Client) error {
 
 func config(ctx context.Context, base, key string, fixture *r.Client) app.Config {
 	delivery := &app.Delivery{}
-	m := &model{Model: workbench.New(ctx, delivery.Post, base, key, fixture), auto: key != "" || fixture != nil}
+	m := &model{
+		Model:     workbench.New(ctx, delivery.Post, base, key, fixture),
+		auto:      key != "" || fixture != nil,
+		strip:     newTabStrip(),
+		views:     make(map[string]*tabViewState),
+		searchCat: "issues",
+	}
 	if base == "" && key == "" && fixture == nil {
 		m.restore = true
 	}
 	m.updates = &updates{ctx: ctx, post: delivery.Post}
-	m.split.Pos = 370
 	theme := gfx.LightTheme()
 	page := v.NewPage(v.PageConfig{View: m.page, Theme: &theme})
-	return desktop.Configure(page, app.Config{Title: buildinfo.Title, Width: 1280, Height: 850, MinWidth: 960, MinHeight: 640, Delivery: delivery})
+	return desktop.Configure(page, app.Config{
+		Title:          buildinfo.Title,
+		Width:          1280,
+		Height:         850,
+		MinWidth:       960,
+		MinHeight:      640,
+		WindowMode:     app.WindowCustomTitlebar,
+		TitlebarHeight: titlebarHeight,
+		Delivery:       delivery,
+	})
+}
+
+func (m *model) viewState(key string) *tabViewState {
+	st := m.views[key]
+	if st == nil {
+		st = &tabViewState{tab: "详情"}
+		m.views[key] = st
+	}
+	return st
+}
+
+func (m *model) pruneViews() {
+	alive := make(map[string]bool, len(m.Tabs))
+	for _, t := range m.Tabs {
+		alive[t.Key] = true
+	}
+	for k := range m.views {
+		if !alive[k] {
+			delete(m.views, k)
+		}
+	}
+}
+
+func (m *model) closeTab(key string, force bool) {
+	if m.CloseTab(key, force) {
+		m.pruneViews()
+	}
 }
 
 func (m *model) save(items []store.Preset) {

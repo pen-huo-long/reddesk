@@ -210,10 +210,10 @@ type reading struct {
 	videoID  int
 }
 
-func (m *model) clearOtherSelections(keep *richDocument) {
-	m.selection = v.TextSelectionState{}
-	m.headerSelection = v.TextSelectionState{}
-	for _, d := range m.read.docs {
+func (m *model) clearOtherSelections(state *tabViewState, keep *richDocument) {
+	state.selection = v.TextSelectionState{}
+	state.headerSelection = v.TextSelectionState{}
+	for _, d := range state.read.docs {
 		if d != keep {
 			d.clearSelection()
 		}
@@ -225,29 +225,26 @@ func (m *model) activateLink(dest string) {
 		return
 	}
 	if c := m.MediaClient(); c != nil {
-		if _, ok := c.ParseLink(dest); ok {
-			m.Query = r.Query{Text: dest}
-			m.panel = ""
-			m.focus = false
-			m.Run(false)
+		if row, ok := c.ParseLink(dest); ok {
+			m.OpenRow(row, true)
 			return
 		}
 	}
 	m.openExternal(dest)
 }
 
-func (m *model) rich(id, src string, attachments []r.Attachment) {
-	if m.raw || src == "" {
+func (m *model) rich(state *tabViewState, id, src string, attachments []r.Attachment) {
+	if state.raw || src == "" {
 		body(src)
 		return
 	}
-	doc := m.read.docs[id]
+	doc := state.read.docs[id]
 	if doc == nil {
 		doc = &richDocument{State: md.State{Source: markup(src), Style: md.Style{Size: 15, LineHeight: 23}}, images: make(map[int]bool)}
 		doc.Style.Image = func(dest string) (gfx.Bitmap, bool) {
 			if a, ok := inlineImage(dest, m.Base, attachments); ok {
 				doc.images[a.ID] = true
-				p := m.previewFor(a)
+				p := m.previewFor(state, a)
 				return p.bitmap, p.bitmap.Width > 0
 			}
 			return gfx.Bitmap{}, false
@@ -277,7 +274,7 @@ func (m *model) rich(id, src string, attachments []r.Attachment) {
 				if event.Button != gfx.PointerButtonPrimary {
 					return gfx.EventResult{}
 				}
-				m.clearOtherSelections(doc)
+				m.clearOtherSelections(state, doc)
 				doc.downLink, doc.downOnLink = doc.LinkIndex(event.Target)
 				doc.moved = false
 				doc.press = gfx.Point{X: event.X, Y: event.Y}
@@ -326,7 +323,7 @@ func (m *model) rich(id, src string, attachments []r.Attachment) {
 			}
 			return gfx.EventResult{}
 		}
-		m.read.docs[id] = doc
+		state.read.docs[id] = doc
 	}
 	h := max(float32(24), doc.Height())
 	imageCount := len(doc.images)
@@ -353,15 +350,15 @@ func (m *model) rich(id, src string, attachments []r.Attachment) {
 	if id != "Wiki" {
 		for _, a := range attachments {
 			if doc.images[a.ID] {
-				p := m.read.previews[a.ID]
+				p := state.read.previews[a.ID]
 				if p != nil && !p.busy && p.bitmap.Width == 0 {
 					body(a.Filename)
-					m.media(a)
+					m.media(state, a)
 				}
 			}
 			if a.Kind() == "video" && a.Filename != "" && (strings.Contains(src, a.Filename) || strings.Contains(src, url.PathEscape(a.Filename))) {
 				body(a.Filename)
-				m.media(a)
+				m.media(state, a)
 			}
 		}
 	}

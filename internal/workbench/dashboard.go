@@ -1,0 +1,197 @@
+package workbench
+
+import (
+	"errors"
+	"slices"
+	"time"
+
+	r "reddesk/internal/redmine"
+	"reddesk/internal/store"
+)
+
+type WidgetData struct {
+	task
+	Busy             bool
+	Err              string
+	Rows             []r.Row
+	Total            int
+	Entries          []r.TimeEntry
+	WeekFrom, WeekTo string
+}
+
+func CurrentWeekRange(now time.Time) (from, to string) {
+	weekday := (int(now.Weekday()) + 6) % 7
+	monday := now.AddDate(0, 0, -weekday)
+	sunday := monday.AddDate(0, 0, 6)
+	return monday.Format("2006-01-02"), sunday.Format("2006-01-02")
+}
+
+func (m *Model) WidgetState(id string) *WidgetData {
+	ws := m.WidgetStates[id]
+	if ws == nil {
+		ws = &WidgetData{}
+		m.WidgetStates[id] = ws
+	}
+	return ws
+}
+
+func (m *Model) RefreshAllWidgets() {
+	for _, w := range m.Widgets {
+		m.RefreshWidget(w.ID)
+	}
+}
+
+func (m *Model) RefreshWidget(id string) {
+	c := m.client
+	if c == nil {
+		return
+	}
+	var widget *store.Widget
+	for i := range m.Widgets {
+		if m.Widgets[i].ID == id {
+			widget = &m.Widgets[i]
+			break
+		}
+	}
+	if widget == nil {
+		return
+	}
+	ws := m.WidgetState(id)
+	ctx, seq := ws.task.begin(m.ctx)
+	post := m.post
+	ws.Busy = true
+	ws.Err = ""
+
+	if widget.Kind == store.WidgetWeekTime {
+		from, to := CurrentWeekRange(time.Now())
+		ws.WeekFrom, ws.WeekTo = from, to
+		go func() {
+			entries, err := c.TimeEntries(ctx, from, to)
+			post(func() {
+				if seq != ws.task.seq || m.client != c {
+					return
+				}
+				ws.Busy = false
+				if err != nil {
+					if errors.Is(err, r.Status(401)) {
+						m.Logout(err.Error())
+						return
+					}
+					if errors.Is(err, r.Status(403)) || errors.Is(err, r.Status(404)) {
+						ws.Err = "当前实例未启用工时或无查看权限"
+						return
+					}
+					ws.Err = err.Error()
+					return
+				}
+				ws.Entries = entries
+			})
+		}()
+		return
+	}
+
+	var q r.Query
+	switch widget.Kind {
+	case store.WidgetAssigned:
+		q = r.TodoQuery()
+	case store.WidgetAuthored:
+		q = r.Query{Authored: true, Statuses: []int{-1}}
+	case store.WidgetWatched:
+		q = r.Query{Watched: true, Statuses: []int{-1}}
+	case store.WidgetPreset:
+		found := false
+		for _, p := range m.Presets {
+			if p.Name == widget.Preset {
+				q = p.Query.Clone()
+				found = true
+				break
+			}
+		}
+		if !found {
+			ws.Busy = false
+			ws.Err = "关联的预设已不存在"
+			return
+		}
+	default:
+		q = r.TodoQuery()
+	}
+
+	limit := widget.Limit
+	if limit <= 0 {
+		limit = 10
+	}
+	go func() {
+		p, err := c.Search(ctx, q, 0)
+		post(func() {
+			if seq != ws.task.seq || m.client != c {
+				return
+			}
+			ws.Busy = false
+			if err != nil {
+				if errors.Is(err, r.Status(401)) {
+					m.Logout(err.Error())
+					return
+				}
+				ws.Err = err.Error()
+				return
+			}
+			rows := p.Rows
+			if len(rows) > limit {
+				rows = rows[:limit]
+			}
+			ws.Rows = rows
+			ws.Total = p.Total
+		})
+	}()
+}
+
+func (m *Model) SaveWidgets(items []store.Widget) bool {
+	if m.workspaceFile != "" && m.workspaceFile.Save(items) != nil {
+		m.Message = "无法保存工作台配置，请检查配置目录"
+		return false
+	}
+	m.Widgets = slices.Clone(items)
+	return true
+}
+
+func (m *Model) AddWidget(w store.Widget) bool {
+	if w.ID == "" {
+		return false
+	}
+	if slices.ContainsFunc(m.Widgets, func(item store.Widget) bool { return item.ID == w.ID }) {
+		return false
+	}
+	next := append(slices.Clone(m.Widgets), w)
+	if !m.SaveWidgets(next) {
+		return false
+	}
+	m.RefreshWidget(w.ID)
+	return true
+}
+
+func (m *Model) RemoveWidget(id string) bool {
+	idx := slices.IndexFunc(m.Widgets, func(item store.Widget) bool { return item.ID == id })
+	if idx < 0 {
+		return false
+	}
+	if ws := m.WidgetStates[id]; ws != nil {
+		ws.task.stop()
+		delete(m.WidgetStates, id)
+	}
+	next := slices.Delete(slices.Clone(m.Widgets), idx, idx+1)
+	return m.SaveWidgets(next)
+}
+
+func (m *Model) MoveWidget(id string, delta int) bool {
+	idx := slices.IndexFunc(m.Widgets, func(item store.Widget) bool { return item.ID == id })
+	if idx < 0 {
+		return false
+	}
+	target := idx + delta
+	if target < 0 || target >= len(m.Widgets) {
+		return false
+	}
+	next := slices.Clone(m.Widgets)
+	next[idx], next[target] = next[target], next[idx]
+	return m.SaveWidgets(next)
+}

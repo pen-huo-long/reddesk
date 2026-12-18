@@ -1,4 +1,4 @@
-// Package workbench manages session, query and detail state independently of the UI.
+// Package workbench manages session, tabs, workspace widgets, and search state independently of the UI.
 package workbench
 
 import (
@@ -6,7 +6,6 @@ import (
 	"errors"
 	"strconv"
 	"strings"
-	"time"
 
 	r "reddesk/internal/redmine"
 	"reddesk/internal/store"
@@ -36,47 +35,100 @@ type reader interface {
 	Issue(context.Context, int) (r.Issue, error)
 	Wiki(context.Context, r.Row) (r.Wiki, error)
 	ProjectOptions(context.Context, int) r.ProjectCatalog
+	TimeEntries(context.Context, string, string) ([]r.TimeEntry, error)
+	ParseLink(string) (r.Row, bool)
+}
+
+type SearchBucket struct {
+	task
+	Rows          []r.Row
+	filtered      []r.Row
+	filteredCount int
+	filteredTerm  string
+	Total, Offset int
+	More, Busy    bool
+	Err           string
+	ListVersion   uint64
+}
+
+func (b *SearchBucket) reset() {
+	b.Rows = nil
+	b.filtered = nil
+	b.filteredCount = 0
+	b.filteredTerm = ""
+	b.Total = 0
+	b.Offset = 0
+	b.More = false
+	b.Err = ""
+	b.ListVersion++
+}
+
+// FilteredRows caches the loaded-page filter so rendering a frame does not rescan rows.
+func (b *SearchBucket) FilteredRows(local string) []r.Row {
+	if local == "" {
+		return b.Rows
+	}
+	if b.filteredTerm == local && b.filteredCount == len(b.Rows) {
+		return b.filtered
+	}
+	b.filteredTerm = local
+	b.filteredCount = len(b.Rows)
+	b.filtered = nil
+	term := strings.ToLower(strings.TrimSpace(local))
+	for _, x := range b.Rows {
+		text := strings.Join([]string{x.Title, x.Owner, x.State, x.Project, x.Kind}, " ")
+		if x.ID != 0 {
+			text += " #" + strconv.Itoa(x.ID)
+		}
+		if strings.Contains(strings.ToLower(text), term) {
+			b.filtered = append(b.filtered, x)
+		}
+	}
+	return b.filtered
 }
 
 // Model belongs to the window thread. Only post delivers worker results.
 type Model struct {
-	post                                postFunc
-	ctx                                 context.Context
-	connect, search, detail, projectOpt task
-	fixture                             *r.Client
-	client                              reader
-	Base, Key, Username, Err            string
-	Connecting, Remember                bool
-	saved                               bool
-	DetailContext                       context.Context
-	Catalog                             r.Catalog
-	CatalogDone                         bool
-	ProjectCatalog                      r.ProjectCatalog
-	ProjectCatalogID                    int
-	file                                store.File
-	Presets                             []store.Preset
-	Message                             string
-	Query, Applied                      r.Query
-	Rows                                []r.Row
-	filtered                            []r.Row
-	filteredCount                       int
-	filteredTerm                        string
-	Total, Offset                       int
-	More, Busy                          bool
-	SearchErr                           string
-	Selected                            string
-	SelectedRow                         r.Row
-	Issue                               r.Issue
-	Wiki                                r.Wiki
-	Loading                             bool
-	DetailErr, Local                    string
-	ListVersion                         uint64
+	post                     postFunc
+	ctx                      context.Context
+	connect, projectOpt      task
+	fixture                  *r.Client
+	client                   reader
+	Base, Key, Username, Err string
+	Connecting, Remember     bool
+	saved                    bool
+	Catalog                  r.Catalog
+	CatalogDone              bool
+	ProjectCatalog           r.ProjectCatalog
+	ProjectCatalogID         int
+	file                     store.File
+	workspaceFile            store.WorkspaceStore
+	Presets                  []store.Preset
+	Widgets                  []store.Widget
+	WidgetStates             map[string]*WidgetData
+	Message                  string
+	Query, Applied           r.Query
+	Local                    string
+	IssueResults             SearchBucket
+	WikiResults              SearchBucket
+	SearchRan                bool
+	Tabs                     []*Tab
+	ActiveKey                string
+	mru                      []string
+	ClosedTabs               []ClosedTab
 }
 
 type postFunc = func(func()) bool
 
 func New(ctx context.Context, post func(func()) bool, base, key string, fixture *r.Client) *Model {
-	return &Model{ctx: ctx, post: post, Base: base, Key: key, fixture: fixture}
+	return &Model{
+		ctx:          ctx,
+		post:         post,
+		Base:         base,
+		Key:          key,
+		fixture:      fixture,
+		WidgetStates: make(map[string]*WidgetData),
+	}
 }
 
 func (m *Model) Connected() bool { return m.client != nil }
@@ -84,12 +136,26 @@ func (m *Model) Mock() bool      { return m.fixture != nil }
 
 func (m *Model) Disconnect(msg string) {
 	m.connect.stop()
-	m.search.stop()
-	m.detail.stop()
 	m.projectOpt.stop()
+	m.IssueResults.stop()
+	m.WikiResults.stop()
+	for _, tab := range m.Tabs {
+		tab.detail.stop()
+	}
+	for _, ws := range m.WidgetStates {
+		ws.task.stop()
+	}
 	// Keep generation counters so even a late result for the same account is rejected.
-	*m = Model{ctx: m.ctx, post: m.post, Base: m.Base, Err: msg, fixture: m.fixture,
-		connect: m.connect, search: m.search, detail: m.detail, projectOpt: m.projectOpt, ListVersion: m.ListVersion + 1}
+	*m = Model{
+		ctx:          m.ctx,
+		post:         m.post,
+		Base:         m.Base,
+		Err:          msg,
+		fixture:      m.fixture,
+		connect:      m.connect,
+		projectOpt:   m.projectOpt,
+		WidgetStates: make(map[string]*WidgetData),
+	}
 }
 
 // RestoreSession is only used on interactive launches without injected credentials.
@@ -205,8 +271,20 @@ func (m *Model) login(restoring bool) {
 				m.Message = "预设读取失败，已暂停写入"
 			}
 
+			var wsErr error
+			m.workspaceFile, wsErr = store.WorkspaceFile(base, u.ID)
+			if wsErr == nil {
+				m.Widgets, wsErr = m.workspaceFile.Load()
+			}
+			if wsErr != nil {
+				m.workspaceFile = ""
+				m.Widgets = store.DefaultWidgets()
+			}
+
 			m.Query = r.Query{}
-			m.Run(false)
+			m.Applied = r.Query{}
+			m.OpenDashboard()
+			m.RefreshAllWidgets()
 		})
 		if err != nil {
 			return
@@ -221,135 +299,131 @@ func (m *Model) login(restoring bool) {
 	}()
 }
 
-func (m *Model) Run(next bool) {
+// RunSearch queries issue and/or wiki buckets depending on target ("all", "issues", "wiki").
+func (m *Model) RunSearch(target string, next bool) {
 	c := m.client
 	if c == nil {
 		return
 	}
-	ctx, seq := m.search.begin(m.ctx)
+	if !next {
+		q := m.Query.Clone()
+		m.Applied = q.Clone()
+		m.Local = ""
+		m.SearchRan = true
+
+		term := strings.TrimSpace(q.Text)
+		if isDirectTarget(c, term) {
+			m.runBucket(&m.IssueResults, q, false, true)
+			m.WikiResults.stop()
+			m.WikiResults.Busy = false
+			m.WikiResults.reset()
+			if strings.Contains(term, "://") {
+				if row, ok := c.ParseLink(term); ok && row.Wiki != "" {
+					m.IssueResults.stop()
+					m.IssueResults.Busy = false
+					m.IssueResults.reset()
+					m.WikiResults.Rows = []r.Row{row}
+					m.WikiResults.Total = 1
+					m.WikiResults.Offset = 1
+					m.OpenRow(row, false)
+					return
+				}
+			}
+			return
+		}
+
+		if target == "all" || target == "issues" {
+			iq := q.Clone()
+			iq.Wiki = false
+			m.runBucket(&m.IssueResults, iq, false, false)
+		}
+		if target == "all" || target == "wiki" {
+			if term != "" || (len(q.Projects) == 1 && q.Projects[0] > 0) {
+				wq := q.Clone()
+				wq.Wiki = true
+				m.runBucket(&m.WikiResults, wq, false, false)
+			} else {
+				m.WikiResults.stop()
+				m.WikiResults.Busy = false
+				m.WikiResults.reset()
+			}
+		}
+		return
+	}
+
+	switch target {
+	case "issues":
+		iq := m.Applied.Clone()
+		iq.Wiki = false
+		m.runBucket(&m.IssueResults, iq, true, false)
+	case "wiki":
+		wq := m.Applied.Clone()
+		wq.Wiki = true
+		m.runBucket(&m.WikiResults, wq, true, false)
+	}
+}
+
+func isDirectTarget(c reader, term string) bool {
+	if term == "" {
+		return false
+	}
+	if strings.Contains(term, "://") {
+		_, ok := c.ParseLink(term)
+		return ok
+	}
+	id, err := strconv.Atoi(strings.TrimPrefix(term, "#"))
+	return err == nil && id > 0
+}
+
+func (m *Model) runBucket(b *SearchBucket, q r.Query, next, openDirect bool) {
+	c := m.client
+	ctx, seq := b.begin(m.ctx)
 	post := m.post
 	off := 0
-	var q r.Query
 	if next {
-		off = m.Offset
-		q = m.Applied.Clone()
+		off = b.Offset
 	} else {
-		q = m.Query.Clone()
-		m.resetResults(q)
+		b.reset()
 	}
-	effective := q
-	if effective.IsDefaultTodo() {
-		effective = r.TodoQuery()
-	}
-	m.Busy = true
-	m.SearchErr = ""
+	b.Busy = true
+	b.Err = ""
 	go func() {
-		// Page through sparse full-text hits, without launching an unbounded scan.
-		p, err := c.Search(ctx, effective, off)
+		p, err := c.Search(ctx, q, off)
 		for tries := 1; err == nil && len(p.Rows) == 0 && p.More && tries < 3; tries++ {
-			p, err = c.Search(ctx, effective, p.Next)
+			p, err = c.Search(ctx, q, p.Next)
 		}
 		post(func() {
-			if seq != m.search.seq {
+			if seq != b.seq || m.client != c {
 				return
 			}
-			m.Busy = false
+			b.Busy = false
 			if err != nil {
 				if errors.Is(err, r.Status(401)) {
 					m.Logout(err.Error())
 					return
 				}
 				if errors.Is(err, r.Status(403)) {
-					m.Rows = nil
-					m.filtered = nil
-					m.filteredCount = 0
-					m.ClearDetail()
-					m.More = false
+					b.reset()
 				}
-				m.SearchErr = err.Error()
+				b.Err = err.Error()
 				return
 			}
-			seen := make(map[string]bool, len(m.Rows))
-			for _, x := range m.Rows {
+			seen := make(map[string]bool, len(b.Rows))
+			for _, x := range b.Rows {
 				seen[x.Key()] = true
 			}
 			for _, x := range p.Rows {
 				if !seen[x.Key()] {
-					m.Rows = append(m.Rows, x)
+					b.Rows = append(b.Rows, x)
 					seen[x.Key()] = true
 				}
 			}
-			m.Total = p.Total
-			m.Offset = p.Next
-			m.More = p.More
-		})
-	}()
-}
-
-func (m *Model) ClearDetail() {
-	m.detail.stop()
-	m.DetailContext = nil
-	m.Selected = ""
-	m.SelectedRow = r.Row{}
-	m.Issue = r.Issue{}
-	m.Wiki = r.Wiki{}
-	m.Loading = false
-	m.DetailErr = ""
-}
-
-func (m *Model) SelectRow(row r.Row) {
-	if row.Key() == m.Selected {
-		return
-	}
-	m.ClearDetail()
-	m.Selected = row.Key()
-	m.SelectedRow = row
-	m.Loading = true
-	c := m.client
-	ctx, seq := m.detail.begin(m.ctx)
-	m.DetailContext = ctx
-	post := m.post
-	go func() {
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(140 * time.Millisecond):
-		}
-		var issue r.Issue
-		var wiki r.Wiki
-		var err error
-		if row.Wiki != "" {
-			wiki, err = c.Wiki(ctx, row)
-		} else {
-			issue, err = c.Issue(ctx, row.ID)
-		}
-		post(func() {
-			if seq != m.detail.seq {
-				return
+			b.Total = p.Total
+			b.Offset = p.Next
+			b.More = p.More
+			if openDirect && len(p.Rows) == 1 {
+				m.OpenRow(p.Rows[0], false)
 			}
-			m.Loading = false
-			if err != nil {
-				if errors.Is(err, r.Status(401)) {
-					m.Logout(err.Error())
-					return
-				}
-				if errors.Is(err, r.Status(403)) || errors.Is(err, r.Status(404)) {
-					for i, x := range m.Rows {
-						if x.Key() == row.Key() {
-							m.Rows = append(m.Rows[:i], m.Rows[i+1:]...)
-							m.filtered = nil
-							m.filteredCount = 0
-							break
-						}
-					}
-					m.ListVersion++
-					m.Message = "已移除不可访问的工单或页面"
-				}
-				m.DetailErr = err.Error()
-				return
-			}
-			m.Issue = issue
-			m.Wiki = wiki
 		})
 	}()
 }
@@ -362,62 +436,6 @@ func (m *Model) Save(items []store.Preset) bool {
 	m.Presets = items
 	m.Message = "预设已保存"
 	return true
-}
-
-// Cache the loaded-page filter so rendering a frame does not rescan the Wiki index.
-func (m *Model) FilteredRows() []r.Row {
-	if m.Local == "" {
-		return m.Rows
-	}
-	if m.filteredTerm == m.Local && m.filteredCount == len(m.Rows) {
-		return m.filtered
-	}
-	m.filteredTerm = m.Local
-	m.filteredCount = len(m.Rows)
-	m.filtered = nil
-	term := strings.ToLower(strings.TrimSpace(m.Local))
-	for _, x := range m.Rows {
-		text := strings.Join([]string{x.Title, x.Owner, x.State, x.Project, x.Kind}, " ")
-		if x.ID != 0 {
-			text += " #" + strconv.Itoa(x.ID)
-		}
-		if strings.Contains(strings.ToLower(text), term) {
-			m.filtered = append(m.filtered, x)
-		}
-	}
-	return m.filtered
-}
-
-func (m *Model) resetResults(q r.Query) {
-	m.Applied = q.Clone()
-	m.Rows = nil
-	m.filtered = nil
-	m.filteredCount = 0
-	m.ListVersion++
-
-	m.Total = 0
-	m.Offset = 0
-	m.More = false
-	m.Local = ""
-	m.ClearDetail()
-	m.SearchErr = ""
-}
-
-func (m *Model) PrepareWiki() {
-	m.search.stop()
-	m.Busy = false
-	m.resetResults(m.Query)
-}
-
-func (m *Model) ShowingTodo() bool {
-	return m.Applied.IsDefaultTodo()
-}
-
-func (m *Model) WebURL() string {
-	if c := m.MediaClient(); c != nil {
-		return c.WebURL(m.SelectedRow)
-	}
-	return ""
 }
 
 func (m *Model) LoadProjectOptions(projectID int) {

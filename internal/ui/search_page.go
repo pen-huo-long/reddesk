@@ -1,0 +1,166 @@
+package ui
+
+import (
+	"fmt"
+	"strings"
+
+	v "github.com/vivaui/viva/ui"
+
+	r "reddesk/internal/redmine"
+	"reddesk/internal/ui/components"
+	"reddesk/internal/ui/theme"
+	"reddesk/internal/workbench"
+)
+
+func (m *model) searchView() {
+	v.Column().Fill().PadX(24).PadY(18).Gap(12).Children(func() {
+		components.Row(func() {
+			submitted := v.TextField(&m.Query.Text, "搜索", "关键词、#编号、工单或 Wiki 链接").Grow(1).Submitted()
+			if v.Button("搜索").Clicked() || submitted {
+				m.searchPanel = ""
+				m.filterOpens = filterOpens{}
+				m.RunSearch("all", false)
+			}
+			for _, p := range []string{"筛选", "预设"} {
+				if components.Secondary(p) {
+					if m.searchPanel == p {
+						m.searchPanel = ""
+					} else {
+						m.searchPanel = p
+					}
+					m.filterOpens = filterOpens{}
+					m.filterSearch = ""
+				}
+			}
+		})
+
+		if m.Message != "" {
+			components.Row(func() {
+				v.Wrap(m.Message).Grow(1).Color(theme.Accent)
+				if v.Button("×").Ghost().Clicked() {
+					m.Message = ""
+				}
+			})
+		}
+
+		switch m.searchPanel {
+		case "筛选":
+			m.filters()
+		case "预设":
+			m.saved()
+		}
+
+		components.Row(func() {
+			if m.SearchRan {
+				v.Paragraph(m.summary(m.Applied), 2).Grow(1).FontSize(13).Color(theme.Accent)
+			} else {
+				v.Text("输入关键词或设置筛选条件后点击“搜索”").Grow(1).FontSize(13).Muted()
+			}
+			v.TextField(&m.Local, "列表内过滤", "在已载入结果中过滤…").Width(240)
+		})
+
+		if m.searchCat != "wiki" {
+			m.searchCat = "issues"
+		}
+		v.Tabs(&m.searchCat, []string{"issues", "wiki"}, func(c string) string {
+			if c == "issues" {
+				if !m.SearchRan {
+					return "问题"
+				}
+				return fmt.Sprintf("问题  %d", max(m.IssueResults.Total, len(m.IssueResults.Rows)))
+			}
+			if !m.SearchRan {
+				return "Wiki"
+			}
+			return fmt.Sprintf("Wiki  %d", max(m.WikiResults.Total, len(m.WikiResults.Rows)))
+		}).FillWidth()
+
+		if m.searchCat == "wiki" {
+			m.searchBucketView("wiki", &m.WikiResults)
+		} else {
+			m.searchBucketView("issues", &m.IssueResults)
+		}
+	})
+}
+
+func (m *model) searchBucketView(target string, b *workbench.SearchBucket) {
+	if b.Err != "" {
+		components.Row(func() {
+			v.Wrap(b.Err).Grow(1).Color(theme.Warn)
+			if components.Secondary("重试") {
+				m.RunSearch(target, b.Offset > 0)
+			}
+		})
+	}
+	components.Row(func() {
+		if b.Busy {
+			components.Small("正在向服务器查询…")
+		} else if !m.SearchRan {
+			components.Small("尚未执行搜索")
+		} else {
+			components.Small(fmt.Sprintf("已载入 %d 项 · 已查 %d / %d", len(b.Rows), b.Offset, b.Total))
+		}
+		v.Spacer()
+		if m.SearchRan && v.Button("刷新").Ghost().Disabled(b.Busy).Clicked() {
+			m.Query = m.Applied.Clone()
+			m.RunSearch(target, false)
+		}
+	})
+
+	rows := b.FilteredRows(m.Local)
+	if m.Local != "" {
+		components.Small(fmt.Sprintf("本地匹配 %d / %d", len(rows), len(b.Rows)))
+	}
+
+	v.Scroll().Basis(0).Grow(1).FillWidth().AlwaysScrollbars().PadRight(12).Gap(8).Children(func() {
+		if len(rows) == 0 {
+			if m.SearchRan && !b.Busy && b.Err == "" {
+				if b.More {
+					components.Small("本页没有匹配项，继续加载可查看更多")
+				} else if target == "wiki" && strings.TrimSpace(m.Applied.Text) == "" && len(m.Applied.Projects) != 1 {
+					components.Small("输入 Wiki 关键词，或在筛选中选择单个项目浏览 Wiki 目录")
+				} else {
+					components.Small("没有匹配的结果")
+				}
+			}
+			return
+		}
+		for _, row := range rows {
+			v.Key(row.Key())
+			m.searchResultRow(row)
+		}
+		if b.More {
+			if v.Button("加载下一页").Outline().Disabled(b.Busy).FillWidth().Clicked() {
+				m.RunSearch(target, true)
+			}
+		}
+	})
+}
+
+func (m *model) searchResultRow(row r.Row) {
+	label := row.Title
+	if row.ID > 0 {
+		label = fmt.Sprintf("#%d %s", row.ID, row.Title)
+	}
+	btn := v.ButtonBase(label).FillWidth().Background(theme.Faint).Radius(8).Pad(12).Children(func() {
+		v.Column().FillWidth().Gap(4).Children(func() {
+			components.Row(func() {
+				tag := row.Kind
+				if row.ID > 0 {
+					tag += fmt.Sprintf("  #%d", row.ID)
+				}
+				v.Text(tag).FontSize(13).Bold().Color(theme.Accent)
+				v.Spacer()
+				components.Small(date(row.Updated))
+			})
+			v.Text(row.Title).FillWidth().Ellipsis().Bold()
+			meta := strings.Join(nonempty(row.State, row.Project, row.Owner), "   ·   ")
+			if meta != "" {
+				components.Small(meta)
+			}
+		})
+	})
+	if btn.Clicked() {
+		m.OpenRow(row, false)
+	}
+}

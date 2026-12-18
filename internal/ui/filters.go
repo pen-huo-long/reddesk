@@ -267,63 +267,71 @@ func (m *model) filters() {
 		q.Authors = nil
 	}
 
-	components.Title("筛选条件")
-	if q.Wiki {
-		components.Small("选择单个项目并留空关键词，可浏览 Wiki 目录")
-	}
-	if !m.CatalogDone {
-		components.Small("正在载入项目及字段…")
-	} else if m.Catalog.Partial {
-		components.Small("部分筛选项不可用")
-	}
-
-	v.Scroll().Basis(0).Grow(1).FillWidth().AlwaysScrollbars().PadRight(10).Gap(10).Children(func() {
-		m.multiPick(&m.filterOpens.project, "项目", &q.Projects, refOptions(m.Catalog.Projects), false)
-		if !q.Wiki {
-			m.multiPick(&m.filterOpens.status, "状态", &q.Statuses, refOptions(m.Catalog.Statuses, filterOption{ID: -1, Name: "未关闭"}, filterOption{ID: -2, Name: "已关闭"}), true)
-			m.multiPick(&m.filterOpens.tracker, "类型", &q.Trackers, refOptions(m.Catalog.Trackers), false)
-			m.multiPick(&m.filterOpens.priority, "优先级", &q.Priorities, refOptions(m.Catalog.Priorities), false)
-			if len(q.Projects) == 1 && m.ProjectCatalogID == q.Projects[0] {
-				if len(m.ProjectCatalog.Versions) > 0 {
-					m.multiPick(&m.filterOpens.version, "目标版本", &q.Versions, refOptions(m.ProjectCatalog.Versions), false)
-				}
-				if len(m.ProjectCatalog.Categories) > 0 {
-					m.multiPick(&m.filterOpens.category, "类别", &q.Categories, refOptions(m.ProjectCatalog.Categories), false)
-				}
-				if len(m.ProjectCatalog.Members) > 0 {
-					m.multiPick(&m.filterOpens.assignee, "指派给", &q.Assignees, refOptions(m.ProjectCatalog.Members), false)
-					m.multiPick(&m.filterOpens.author, "创建者", &q.Authors, refOptions(m.ProjectCatalog.Members), false)
-				}
+	v.Column().FillWidth().Background(theme.Faint).Radius(10).Pad(14).Gap(10).Children(func() {
+		components.Row(func() {
+			components.Title("筛选条件")
+			v.Spacer()
+			if !m.CatalogDone {
+				components.Small("正在载入项目及字段…")
+			} else if m.Catalog.Partial {
+				components.Small("部分筛选项不可用")
 			}
-			components.Row(func() {
-				v.Text("更新时间").Width(64).Shrink(0)
-				v.Select(&q.Updated, []string{"", "1d", "7d", "30d", "90d"}, updatedLabel).Basis(0).Grow(1)
-			})
-			components.Row(func() {
-				v.Text("排序").Width(64).Shrink(0)
-				v.Select(&q.Sort, []string{"", "created_on:desc,id:desc", "priority:desc,updated_on:desc", "due_date:asc,id:desc", "id:desc"}, sortLabel).Basis(0).Grow(1)
-			})
-			v.Checkbox(&q.Mine, "指派给我")
-			v.Checkbox(&q.Authored, "我创建的")
-			v.Checkbox(&q.Watched, "我关注的")
-		}
-		v.Checkbox(&q.Titles, "仅在标题中搜索")
-		components.Small("精确编号和链接直接打开，忽略其他条件")
-	})
+		})
 
-	components.Row(func() {
-		if v.Button("应用筛选").Clicked() {
-			m.filterOpens = filterOpens{}
-			m.panel = ""
-			m.Run(false)
-		}
-		if components.Secondary("重置") {
-			m.filterOpens = filterOpens{}
-			*q = r.Query{Wiki: q.Wiki}
-		}
-		if components.Secondary("保存预设") {
-			m.filterOpens = filterOpens{}
-			m.panel = "预设"
-		}
+		v.Scroll().MaxHeight(260).FillWidth().AlwaysScrollbars().PadRight(10).Gap(10).Children(func() {
+			v.Row().FillWidth().Gap(16).Children(func() {
+				v.Column().Basis(0).Grow(1).Gap(8).Children(func() {
+					m.multiPick(&m.filterOpens.project, "项目", &q.Projects, refOptions(m.Catalog.Projects), false)
+					m.multiPick(&m.filterOpens.status, "状态", &q.Statuses, refOptions(m.Catalog.Statuses, filterOption{ID: -1, Name: "未关闭"}, filterOption{ID: -2, Name: "已关闭"}), true)
+					m.multiPick(&m.filterOpens.tracker, "类型", &q.Trackers, refOptions(m.Catalog.Trackers), false)
+					m.multiPick(&m.filterOpens.priority, "优先级", &q.Priorities, refOptions(m.Catalog.Priorities), false)
+				})
+				v.Column().Basis(0).Grow(1).Gap(8).Children(func() {
+					components.Row(func() {
+						v.Text("更新时间").Width(64).Shrink(0)
+						v.Select(&q.Updated, []string{"", "1d", "7d", "30d", "90d"}, updatedLabel).Basis(0).Grow(1)
+					})
+					components.Row(func() {
+						v.Text("排序").Width(64).Shrink(0)
+						v.Select(&q.Sort, []string{"", "created_on:desc,id:desc", "priority:desc,updated_on:desc", "due_date:asc,id:desc", "id:desc"}, sortLabel).Basis(0).Grow(1)
+					})
+					if len(q.Projects) == 1 && m.ProjectCatalogID == q.Projects[0] {
+						if len(m.ProjectCatalog.Versions) > 0 {
+							m.multiPick(&m.filterOpens.version, "目标版本", &q.Versions, refOptions(m.ProjectCatalog.Versions), false)
+						}
+						if len(m.ProjectCatalog.Categories) > 0 {
+							m.multiPick(&m.filterOpens.category, "类别", &q.Categories, refOptions(m.ProjectCatalog.Categories), false)
+						}
+						if len(m.ProjectCatalog.Members) > 0 {
+							m.multiPick(&m.filterOpens.assignee, "指派给", &q.Assignees, refOptions(m.ProjectCatalog.Members), false)
+							m.multiPick(&m.filterOpens.author, "创建者", &q.Authors, refOptions(m.ProjectCatalog.Members), false)
+						}
+					}
+				})
+			})
+			v.Row().FillWidth().Gap(16).Children(func() {
+				v.Checkbox(&q.Mine, "指派给我")
+				v.Checkbox(&q.Authored, "我创建的")
+				v.Checkbox(&q.Watched, "我关注的")
+				v.Checkbox(&q.Titles, "仅在标题中搜索")
+			})
+			components.Small("精确编号和链接直接打开对应标签页，忽略其他条件")
+		})
+
+		components.Row(func() {
+			if v.Button("应用筛选").Clicked() {
+				m.filterOpens = filterOpens{}
+				m.searchPanel = ""
+				m.RunSearch("all", false)
+			}
+			if components.Secondary("重置") {
+				m.filterOpens = filterOpens{}
+				*q = r.Query{}
+			}
+			if components.Secondary("保存预设") {
+				m.filterOpens = filterOpens{}
+				m.searchPanel = "预设"
+			}
+		})
 	})
 }

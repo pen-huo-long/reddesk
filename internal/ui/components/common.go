@@ -9,3 +9,5 @@ func Small(s string) { v.Text(s).FontSize(13).Muted().Ellipsis() }
 func Title(s string) { v.Text(s).FontSize(17).Bold() }
 
 func Secondary(s string) bool { return v.Button(s).Outline().Clicked() }
+
+func SecondaryBox(s string) v.Box { return v.Button(s).Outline() }
