@@ -47,6 +47,7 @@ func Newer(tag, current string) bool {
 }
 
 type Release struct {
+	deb        bool
 	Tag        string `json:"tag_name"`
 	Notes      string `json:"body"`
 	Draft      bool   `json:"draft"`
@@ -58,7 +59,16 @@ type Release struct {
 	Size int64 `json:"-"`
 }
 
-func (r Release) archive() string { return "reddesk-" + r.Tag + "-linux-amd64.tar.gz" }
+func (r Release) archive() string {
+	if r.deb {
+		return "reddesk_" + strings.TrimPrefix(r.Tag, "v") + "_amd64.deb"
+	}
+	return "reddesk-" + r.Tag + "-linux-amd64.tar.gz"
+}
+
+func (r Release) checksum(data []byte) []byte {
+	return fmt.Appendf(nil, "%x  %s\n", sha256.Sum256(data), r.archive())
+}
 
 var client = &http.Client{Timeout: 2 * time.Minute, CheckRedirect: func(req *http.Request, via []*http.Request) error {
 	host := req.URL.Hostname()
@@ -108,18 +118,18 @@ func get(ctx context.Context, url string, limit int64, progress func(int64)) ([]
 	return buf.Bytes(), nil
 }
 
-func Latest(ctx context.Context) (Release, error) {
+func Latest(ctx context.Context, deb bool) (Release, error) {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	data, err := get(ctx, latest, 2<<20, nil)
 	if err != nil || data == nil {
 		return Release{}, err
 	}
-	return parseRelease(data)
+	return parseRelease(data, deb)
 }
 
-func parseRelease(data []byte) (Release, error) {
-	var r Release
+func parseRelease(data []byte, deb bool) (Release, error) {
+	r := Release{deb: deb}
 	if json.Unmarshal(data, &r) != nil || r.Draft || r.Prerelease || !versionPattern.MatchString(r.Tag) {
 		return Release{}, errors.New("无法识别正式版本")
 	}
@@ -149,27 +159,38 @@ func (r Release) Download(ctx context.Context, current string, progress func(int
 	if err != nil {
 		return nil, err
 	}
-	block, _ := pem.Decode(publicPEM)
-	if block == nil {
-		return nil, errors.New("缺少发布公钥")
-	}
-	key, err := x509.ParsePKIXPublicKey(block.Bytes)
-	pub, ok := key.(ed25519.PublicKey)
-	if err != nil || !ok || !ed25519.Verify(pub, sum, sig) {
-		return nil, errors.New("发布签名无效，已停止更新")
+	if err := verifySignature(sum, sig); err != nil {
+		return nil, err
 	}
 	data, err := get(ctx, url, r.Size, progress)
 	if err != nil {
 		return nil, err
 	}
-	return r.unpack(data, sum)
-}
-
-func (r Release) unpack(data, sum []byte) ([]byte, error) {
-	name := r.archive()
-	if int64(len(data)) != r.Size || string(sum) != fmt.Sprintf("%x  %s\n", sha256.Sum256(data), name) {
+	if int64(len(data)) != r.Size || !bytes.Equal(sum, r.checksum(data)) {
 		return nil, errors.New("版本或 SHA-256 校验失败")
 	}
+	if r.deb {
+		// The privileged helper receives a fixed-size signature followed by the signed package.
+		return append(sig, data...), nil
+	}
+	return r.unpack(data)
+}
+
+func verifySignature(sum, sig []byte) error {
+	block, _ := pem.Decode(publicPEM)
+	if block == nil {
+		return errors.New("缺少发布公钥")
+	}
+	key, err := x509.ParsePKIXPublicKey(block.Bytes)
+	pub, ok := key.(ed25519.PublicKey)
+	if err != nil || !ok || !ed25519.Verify(pub, sum, sig) {
+		return errors.New("发布签名无效，已停止更新")
+	}
+	return nil
+}
+
+func (r Release) unpack(data []byte) ([]byte, error) {
+	name := r.archive()
 	gz, err := gzip.NewReader(bytes.NewReader(data))
 	if err != nil {
 		return nil, err

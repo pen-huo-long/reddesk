@@ -10,12 +10,18 @@ import (
 	"time"
 )
 
-// Install replaces the running Linux executable only after a signed download.
+// Install delegates system packages to APT and replaces portable binaries in place.
 // The caller exits when the replacement has rendered its first page.
-func Install(binary []byte) error {
+func (r Release) Install(binary []byte) error {
 	path, err := os.Executable()
 	if err != nil {
 		return err
+	}
+	if r.deb != (path == systemPath) {
+		return errors.New("安装位置已变化，请重启后再试")
+	}
+	if r.deb {
+		return installDeb(r.Tag, binary)
 	}
 	self, err := os.Stat("/proc/self/exe")
 	if err != nil {

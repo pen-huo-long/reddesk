@@ -21,7 +21,8 @@ type updates struct {
 	settings                        updater.Settings
 	release                         updater.Release
 	status                          string
-	binary                          []byte
+	deb                             bool
+	payload                         []byte
 }
 
 func (u *updates) supported() bool {
@@ -37,6 +38,7 @@ func (u *updates) init() {
 	if !u.supported() {
 		return
 	}
+	u.deb = updater.SystemInstall()
 	u.settings = updater.Load()
 	if !u.settings.Manual && buildinfo.Version != "snapshot" {
 		u.check(false)
@@ -50,7 +52,7 @@ func (u *updates) check(manual bool) {
 	u.busy = true
 	u.status = "正在检查更新…"
 	go func() {
-		r, err := updater.Latest(u.ctx)
+		r, err := updater.Latest(u.ctx, u.deb)
 		u.post(func() {
 			u.busy = false
 			if err != nil {
@@ -58,7 +60,7 @@ func (u *updates) check(manual bool) {
 				return
 			}
 			u.release = r
-			u.binary = nil
+			u.payload = nil
 			switch {
 			case r.Tag == "":
 				u.status = "暂无已发布的正式版"
@@ -84,7 +86,7 @@ func (u *updates) download() {
 	u.busy = true
 	u.status = "正在验证发布签名…"
 	go func() {
-		binary, err := r.Download(u.ctx, buildinfo.Version, func(n int64) {
+		payload, err := r.Download(u.ctx, buildinfo.Version, func(n int64) {
 			u.post(func() { u.status = fmt.Sprintf("正在下载并校验… %d%%", 100*n/r.Size) })
 		})
 		u.post(func() {
@@ -93,8 +95,8 @@ func (u *updates) download() {
 				u.status = err.Error()
 				return
 			}
-			u.binary = binary
-			u.status = "签名与校验通过，重启后需重新登录"
+			u.payload = payload
+			u.status = "签名与校验通过，已记住的账号将在重启后自动连接"
 		})
 	}()
 }
@@ -103,9 +105,12 @@ func (u *updates) install() {
 	u.busy = true
 	u.installing = true
 	u.status = "正在启动新版…"
-	binary := u.binary
+	if u.deb {
+		u.status = "请在系统窗口授权，安装完成后将重启…"
+	}
+	r, payload := u.release, u.payload
 	go func() {
-		if err := updater.Install(binary); err != nil {
+		if err := r.Install(payload); err != nil {
 			u.post(func() { u.busy = false; u.installing = false; u.status = err.Error() })
 			return
 		}
@@ -133,6 +138,9 @@ func (u *updates) view() {
 			if !u.supported() {
 				components.Small("开发、模拟及不支持的平台已关闭在线更新")
 				return
+			}
+			if u.deb {
+				components.Small("系统安装 · 自动下载后仍需确认，管理员授权由系统处理")
 			}
 			before := u.settings
 			auto := !before.Manual
@@ -165,12 +173,18 @@ func (u *updates) view() {
 						u.open = false
 					}
 					v.Spacer()
-					if u.binary == nil {
+					if u.payload == nil {
 						if v.Button("下载更新").Clicked() {
 							u.download()
 						}
-					} else if v.Button("安装并重启").Clicked() {
-						u.install()
+					} else {
+						label := "安装并重启"
+						if u.deb {
+							label = "授权安装并重启"
+						}
+						if v.Button(label).Clicked() {
+							u.install()
+						}
 					}
 				}
 			})

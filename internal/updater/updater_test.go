@@ -32,7 +32,8 @@ type transport func(*http.Request) (*http.Response, error)
 
 func (f transport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
-func TestSignedUpdate(t *testing.T) {
+func testSigner(t *testing.T) ed25519.PrivateKey {
+	t.Helper()
 	pub, priv, err := ed25519.GenerateKey(nil)
 	if err != nil {
 		t.Fatal(err)
@@ -44,6 +45,11 @@ func TestSignedUpdate(t *testing.T) {
 	oldKey, oldTransport := publicPEM, client.Transport
 	t.Cleanup(func() { publicPEM = oldKey; client.Transport = oldTransport })
 	publicPEM = pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der})
+	return priv
+}
+
+func TestSignedUpdate(t *testing.T) {
+	priv := testSigner(t)
 	name := "reddesk-v1.2.3-linux-amd64"
 	var data bytes.Buffer
 	gz := gzip.NewWriter(&data)
@@ -68,7 +74,7 @@ func TestSignedUpdate(t *testing.T) {
 		}
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(b))}, nil
 	})
-	r, err := Latest(t.Context())
+	r, err := Latest(t.Context(), false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,7 +92,7 @@ func TestSignedUpdate(t *testing.T) {
 	if _, err = r.Download(t.Context(), "v1.2.4", nil); err == nil {
 		t.Fatal("downgrade")
 	}
-	if _, err = parseRelease([]byte(strings.Replace(string(files[latest]), "{", `{"draft":true,`, 1))); err == nil {
+	if _, err = parseRelease([]byte(strings.Replace(string(files[latest]), "{", `{"draft":true,`, 1)), false); err == nil {
 		t.Fatal("draft")
 	}
 }
