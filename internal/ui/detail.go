@@ -6,7 +6,6 @@ import (
 	"time"
 
 	v "github.com/vivaui/viva/ui"
-	md "github.com/vivaui/viva/ui/markdown"
 
 	r "reddesk/internal/redmine"
 	"reddesk/internal/ui/components"
@@ -70,7 +69,7 @@ func body(s string) { v.Wrap(value(s)).FillWidth() }
 
 func (m *model) content() {
 	if m.read.ctx != m.DetailContext {
-		m.read = reading{ctx: m.DetailContext, docs: make(map[string]*md.State), previews: make(map[int]*preview), slots: make(chan struct{}, 2)}
+		m.read = reading{ctx: m.DetailContext, docs: make(map[string]*richDocument), previews: make(map[int]*preview), slots: make(chan struct{}, 2)}
 	}
 	components.Row(func() {
 		breadcrumb := "Redmine"

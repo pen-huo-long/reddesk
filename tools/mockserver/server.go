@@ -67,7 +67,7 @@ func (x record) json() object {
 		"custom_fields": []object{{"name": "分支名称", "value": fmt.Sprintf("feature/demo-%d", x.id)}},
 		"journals":      []object{{"user": ref(2, people[1]), "notes": "请在演示环境验证。", "created_on": "2026-12-18T02:20:00Z"}}}
 	if x.id == 8042 {
-		d["description"] = "h2. 复现步骤\n" + x.description + "\n\n!progress.png!"
+		d["description"] = "h2. 复现步骤\n" + x.description + "\n\n!{width: 80%}progress.png(进度)!"
 		d["children"] = []object{{"id": 8031, "subject": issues[1].title}}
 		d["attachments"] = []object{{"id": 17, "filename": "progress.png"}, {"filename": "example.log", "filesize": 64, "author": ref(1, people[0])}}
 	}

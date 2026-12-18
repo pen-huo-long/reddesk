@@ -4,7 +4,9 @@ package ui
 
 import (
 	"testing"
+	"time"
 
+	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/headless"
 
@@ -118,8 +120,16 @@ func TestRichReading(t *testing.T) {
 		}
 	}
 	check(w.Expect("text", "任务属性", "within", "3000"))
+	check(w.WaitFor(func(snapshot app.Snapshot) bool {
+		for _, l := range snapshot.Labels {
+			if l.BitmapWidth == 280 && l.BitmapHeight == 12 {
+				return true
+			}
+		}
+		return false
+	}, 2*time.Second))
 	check(w.ClickLabel("原文"))
-	check(w.Expect("text", "!progress.png!", "within", "2000"))
+	check(w.Expect("text", "!{width: 80%}progress.png(进度)!", "within", "2000"))
 	check(w.ClickLabel("原文"))
 	check(w.ClickLabel("附件  2"))
 	check(w.Expect("text", "progress.png", "within", "2000"))
