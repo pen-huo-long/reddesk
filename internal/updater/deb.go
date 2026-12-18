@@ -4,14 +4,28 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"strings"
+	"unicode/utf8"
 )
 
 const systemPath = "/usr/bin/reddesk"
 const helperPath = "/usr/lib/reddesk/reddesk-update"
+const maxHelperErr = 4096
+
+type limitedBuffer struct {
+	buf bytes.Buffer
+}
+
+func (b *limitedBuffer) Write(p []byte) (int, error) {
+	if rem := maxHelperErr - b.buf.Len(); rem > 0 {
+		b.buf.Write(p[:min(len(p), rem)])
+	}
+	return len(p), nil
+}
 
 func SystemInstall() bool {
 	path, err := os.Executable()
@@ -19,12 +33,44 @@ func SystemInstall() bool {
 }
 
 func installDeb(tag string, payload []byte) error {
+	var stderr limitedBuffer
 	cmd := exec.Command("/usr/bin/pkexec", "--disable-internal-agent", helperPath, tag)
 	cmd.Stdin = bytes.NewReader(payload)
-	return finishDeb(tag, cmd.Run(), InstalledVersion, start)
+	cmd.Stderr = &stderr
+	return finishDebWithDetail(tag, cmd.Run(), stderr.buf.String(), InstalledVersion, start)
 }
 
 func finishDeb(tag string, err error, installed func() string, launch func(string) error) error {
+	return finishDebWithDetail(tag, err, "", installed, launch)
+}
+
+func summarizeAptError(raw string) string {
+	var lastErr, lastNonEmpty string
+	for _, line := range strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		lastNonEmpty = line
+		if strings.HasPrefix(line, "E:") {
+			lastErr = line
+		}
+	}
+	msg := lastErr
+	if msg == "" {
+		msg = lastNonEmpty
+	}
+	if len(msg) > 160 {
+		msg = msg[:160]
+		for len(msg) > 0 && !utf8.ValidString(msg) {
+			msg = msg[:len(msg)-1]
+		}
+		msg += "…"
+	}
+	return msg
+}
+
+func finishDebWithDetail(tag string, err error, stderr string, installed func() string, launch func(string) error) error {
 	if err != nil {
 		var exit *exec.ExitError
 		if errors.As(err, &exit) {
@@ -35,6 +81,9 @@ func finishDeb(tag string, err error, installed func() string, launch func(strin
 				return errors.New("系统未授权，请检查桌面授权服务")
 			case 2:
 				return errors.New("安装包复验失败或系统版本已变化，请重新检查更新")
+			}
+			if detail := summarizeAptError(stderr); detail != "" {
+				return fmt.Errorf("系统安装失败：%s（可关闭其他包管理器后重试或手动安装）", detail)
 			}
 			return errors.New("系统安装失败，请关闭其他包管理器后重试或手动安装")
 		}

@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -37,5 +38,59 @@ func TestPackageIdentity(t *testing.T) {
 		if matches(file, "v1.2.3") != tc.want {
 			t.Fatal(tc)
 		}
+	}
+}
+
+func TestAptArgs(t *testing.T) {
+	args := aptArgs("/var/tmp/reddesk-1/reddesk.deb", "/var/tmp/reddesk-1/sources.list", "/var/tmp/reddesk-1/sources.list.d", "/var/tmp/reddesk-1/lists")
+	if slices.Contains(args, "--no-download") {
+		t.Fatalf("--no-download must not be passed for local .deb: %v", args)
+	}
+	for _, want := range []string{
+		"Dir::Etc::sourcelist=/var/tmp/reddesk-1/sources.list",
+		"Dir::Etc::sourceparts=/var/tmp/reddesk-1/sources.list.d",
+		"Dir::State::lists=/var/tmp/reddesk-1/lists",
+		"Dpkg::Use-Pty=0",
+		"--only-upgrade",
+		"--no-remove",
+		"--no-install-recommends",
+		"--assume-yes",
+		"install",
+		"/var/tmp/reddesk-1/reddesk.deb",
+	} {
+		if !slices.Contains(args, want) {
+			t.Fatalf("missing %q in %v", want, args)
+		}
+	}
+}
+
+func TestPrepareOfflineAptSimulate(t *testing.T) {
+	if _, err := os.Stat("/usr/bin/apt-get"); err != nil {
+		t.Skip("apt-get unavailable")
+	}
+	if _, err := os.Stat("/usr/bin/dpkg-deb"); err != nil {
+		t.Skip("dpkg-deb unavailable")
+	}
+	dir := t.TempDir()
+	root := filepath.Join(dir, "root")
+	if err := os.MkdirAll(filepath.Join(root, "DEBIAN"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	control := "Package: reddesk-sim-test\nVersion: 1.0.0\nArchitecture: amd64\nDescription: fixture\nMaintainer: Test <test@example.invalid>\n"
+	if err := os.WriteFile(filepath.Join(root, "DEBIAN/control"), []byte(control), 0644); err != nil {
+		t.Fatal(err)
+	}
+	debPath := filepath.Join(dir, "fixture.deb")
+	if out, err := exec.Command("/usr/bin/dpkg-deb", "--build", root, debPath).CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	sourcesList, sourcesDir, listsDir, err := prepareOfflineApt(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := append([]string{"--simulate"}, aptArgs(debPath, sourcesList, sourcesDir, listsDir)...)
+	out, err := exec.Command("/usr/bin/apt-get", args...).CombinedOutput()
+	if err != nil {
+		t.Fatalf("apt-get --simulate failed: %v\n%s", err, out)
 	}
 }

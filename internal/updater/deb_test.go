@@ -95,3 +95,16 @@ func TestDebRestartRequiresSuccessfulUpgrade(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestDebErrorDetail(t *testing.T) {
+	err := exec.Command("/bin/sh", "-c", "exit 1").Run()
+	got := finishDebWithDetail("v1.2.3", err, "W: some warning\nE: Could not get lock /var/lib/dpkg/lock-frontend\n", func() string { return "v1.2.2" }, nil)
+	if got == nil || !strings.Contains(got.Error(), "系统安装失败") || !strings.Contains(got.Error(), "E: Could not get lock /var/lib/dpkg/lock-frontend") {
+		t.Fatalf("unexpected error: %v", got)
+	}
+	long := strings.Repeat("字", 80)
+	summary := summarizeAptError("E: " + long)
+	if !strings.HasSuffix(summary, "…") || len(summary) > 164 {
+		t.Fatalf("unexpected truncated summary (len=%d): %q", len(summary), summary)
+	}
+}
