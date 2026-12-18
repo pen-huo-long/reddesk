@@ -18,12 +18,13 @@ jobs:
           go-version-file: go.mod
       - run: go mod download
       - run: make check
-      - if: github.event_name == 'push'
-        run: make package
+      - run: make deb
       - uses: actions/upload-artifact@v4
         if: github.event_name == 'push'
         with:
           name: reddesk-linux-amd64-preview
-          path: dist/reddesk-snapshot-linux-amd64.tar.gz*
+          path: |
+            dist/reddesk-snapshot-linux-amd64.tar.gz*
+            dist/reddesk_0~snapshot_amd64.deb*
           if-no-files-found: error
           retention-days: 14

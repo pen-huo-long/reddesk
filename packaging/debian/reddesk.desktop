@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=RedDesk
+GenericName=Redmine Client
+GenericName[zh_CN]=Redmine 客户端
+Comment=Search Redmine issues and Wiki pages
+Comment[zh_CN]=搜索 Redmine 工单与 Wiki 页面
+Exec=reddesk
+Icon=reddesk
+Terminal=false
+Categories=Development;ProjectManagement;
+Keywords=Redmine;Issue;Wiki;Project;
+Keywords[zh_CN]=Redmine;工单;任务;项目;Wiki;
+StartupWMClass=reddesk

@@ -35,7 +35,7 @@ jobs:
           git update-ref "refs/tags/$VERSION" "$(git rev-parse FETCH_HEAD)"
       - run: go mod download
       - run: make check
-      - run: make package
+      - run: make deb
       - name: Verify local signature against rebuilt package
         run: bash tools/sign.sh verify
       - name: Publish signed release
@@ -43,4 +43,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           archive="dist/reddesk-$VERSION-linux-amd64.tar.gz"
-          gh release create "$VERSION" "$archive" "$archive.sha256" "$archive.sha256.sig" --verify-tag --generate-notes
+          deb="dist/reddesk_${VERSION#v}_amd64.deb"
+          gh release create "$VERSION" --verify-tag --generate-notes \
+            "$archive" "$archive.sha256" "$archive.sha256.sig" \
+            "$deb" "$deb.sha256" "$deb.sha256.sig"

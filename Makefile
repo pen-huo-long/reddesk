@@ -18,6 +18,7 @@ help:
 	@echo 'make head      build bin/reddesk-head for Viva automation'
 	@echo 'make check     run offline checks and build all profiles'
 	@echo 'make package   create Linux amd64 archive and checksum in dist/'
+	@echo 'make deb       build a Debian package with desktop entry and icon'
 	@echo 'make release-tag VERSION=vX.Y.Z SIGNING_KEY_FILE=...   create local signed release tag'
 
 build:
@@ -57,6 +58,9 @@ check: fmt-check boundary vet race test-dev headless build dev-build mock-build 
 package: boundary build
 	@bash tools/package.sh
 
-.PHONY: release-tag
-release-tag: package
+.PHONY: deb release-tag
+deb: package
+	@bash tools/deb.sh
+
+release-tag: deb
 	@bash tools/sign.sh tag
