@@ -45,7 +45,9 @@ type Model struct {
 	fixture                  *r.Client
 	client                   reader
 	Base, Key, Username, Err string
-	Connecting               bool
+	Connecting, Remember     bool
+	saved                    bool
+	DetailContext            context.Context
 	Catalog                  r.Catalog
 	CatalogDone              bool
 	file                     store.File
@@ -83,7 +85,54 @@ func (m *Model) Disconnect(msg string) {
 		connect: m.connect, search: m.search, detail: m.detail, ListVersion: m.ListVersion + 1}
 }
 
-func (m *Model) Login() {
+// RestoreSession is only used on interactive launches without injected credentials.
+func (m *Model) RestoreSession() {
+	m.Remember = true
+	m.Connecting = true
+	ctx, seq := m.connect.begin(m.ctx)
+	post := m.post
+	go func() {
+		s := store.Restore(ctx)
+		post(func() {
+			if seq != m.connect.seq {
+				return
+			}
+			m.Connecting = false
+			if s.Key != "" {
+				m.Base, m.Key, m.saved = s.Base, s.Key, true
+				m.login(true)
+			}
+		})
+	}()
+}
+
+func (m *Model) Logout(msg string) {
+	saved := m.saved
+	m.Disconnect(msg)
+	m.Remember = true
+	if !saved {
+		return
+	}
+	m.Connecting = true
+	ctx, seq := m.connect.begin(m.ctx)
+	post := m.post
+	go func() {
+		err := store.Forget(ctx)
+		post(func() {
+			if seq != m.connect.seq {
+				return
+			}
+			m.Connecting = false
+			if err != nil {
+				m.Err = "清除登录信息失败，请在系统密钥环中删除 RedDesk"
+			}
+		})
+	}()
+}
+
+func (m *Model) Login() { m.login(false) }
+
+func (m *Model) login(restoring bool) {
 	if m.Connecting {
 		return
 	}
@@ -96,6 +145,8 @@ func (m *Model) Login() {
 		m.Err = e.Error()
 		return
 	}
+	session := store.Session{Base: c.Base(), Key: strings.TrimSpace(m.Key)}
+	remember, saved := m.Remember && !m.Mock(), m.saved
 	m.Key = ""
 	m.Err = ""
 	m.Connecting = true
@@ -103,14 +154,30 @@ func (m *Model) Login() {
 	post := m.post
 	go func() {
 		u, err := c.Me(ctx)
+		var saveErr error
+		if err == nil && remember && !restoring {
+			saveErr = session.Save(ctx)
+		}
+		if err == nil && !remember && saved {
+			saveErr = store.Forget(ctx)
+		}
+		session.Key = ""
 		post(func() {
 			if m.connect.seq != seq {
 				return
 			}
 			m.Connecting = false
 			if err != nil {
+				if restoring && errors.Is(err, r.Status(401)) {
+					m.Logout(err.Error())
+					return
+				}
 				m.Err = err.Error()
 				return
+			}
+			m.saved = remember && saveErr == nil || saved && saveErr != nil
+			if saveErr != nil {
+				m.Message = "系统密钥环不可用，未能更新登录信息"
 			}
 			m.client = c
 			m.Username = strings.TrimSpace(u.Lastname + u.Firstname)
@@ -176,7 +243,7 @@ func (m *Model) Run(next bool) {
 			m.Busy = false
 			if err != nil {
 				if errors.Is(err, r.Status(401)) {
-					m.Disconnect(err.Error())
+					m.Logout(err.Error())
 					return
 				}
 				if errors.Is(err, r.Status(403)) {
@@ -208,6 +275,7 @@ func (m *Model) Run(next bool) {
 
 func (m *Model) ClearDetail() {
 	m.detail.stop()
+	m.DetailContext = nil
 	m.Selected = ""
 	m.Issue = r.Issue{}
 	m.Wiki = r.Wiki{}
@@ -224,6 +292,7 @@ func (m *Model) SelectRow(row r.Row) {
 	m.Loading = true
 	c := m.client
 	ctx, seq := m.detail.begin(m.ctx)
+	m.DetailContext = ctx
 	post := m.post
 	go func() {
 		select {
@@ -246,7 +315,7 @@ func (m *Model) SelectRow(row r.Row) {
 			m.Loading = false
 			if err != nil {
 				if errors.Is(err, r.Status(401)) {
-					m.Disconnect(err.Error())
+					m.Logout(err.Error())
 					return
 				}
 				if errors.Is(err, r.Status(403)) || errors.Is(err, r.Status(404)) {
@@ -323,4 +392,9 @@ func (m *Model) PrepareWiki() {
 	m.search.stop()
 	m.Busy = false
 	m.resetResults(m.Query)
+}
+
+func (m *Model) MediaClient() *r.Client {
+	c, _ := m.client.(*r.Client)
+	return c
 }

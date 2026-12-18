@@ -6,6 +6,7 @@ import (
 	"time"
 
 	v "github.com/vivaui/viva/ui"
+	md "github.com/vivaui/viva/ui/markdown"
 
 	r "reddesk/internal/redmine"
 	"reddesk/internal/ui/components"
@@ -68,6 +69,9 @@ func names(refs []r.Ref) string {
 func body(s string) { v.Wrap(value(s)).FillWidth() }
 
 func (m *model) content() {
+	if m.read.ctx != m.DetailContext {
+		m.read = reading{ctx: m.DetailContext, docs: make(map[string]*md.State), previews: make(map[int]*preview), slots: make(chan struct{}, 2)}
+	}
 	components.Row(func() {
 		breadcrumb := "Redmine"
 		if x := m.Issue; x.ID != 0 {
@@ -80,6 +84,7 @@ func (m *model) content() {
 			breadcrumb = "Wiki    /    " + m.Selected
 		}
 		v.Text(breadcrumb).Color(theme.Accent).Bold().Ellipsis().Grow(1)
+		v.Checkbox(&m.raw, "原文")
 		toggle := "专注阅读"
 		if m.focus {
 			toggle = "显示列表"
@@ -111,7 +116,15 @@ func (m *model) content() {
 		components.Small(fmt.Sprintf("版本 %d    ·    %s    ·    %s", w.Version, w.Author.Name, date(w.Updated)))
 		v.Divider()
 		v.Key(m.Selected)
-		v.Scroll().Fill().Children(func() { v.TextSelectionArea(&m.selection).FillWidth().Children(func() { body(w.Text) }) })
+		v.Scroll().Fill().Children(func() {
+			v.TextSelectionArea(&m.selection).FillWidth().Children(func() {
+				m.rich("Wiki", w.Text, w.Attachments)
+				for _, a := range w.Attachments {
+					body(a.Filename)
+					m.media(a)
+				}
+			})
+		})
 		return
 	}
 	v.Paragraph(x.Subject, 3).FontSize(22).Bold().FillWidth()
@@ -151,6 +164,7 @@ func (m *model) content() {
 				}
 				for _, a := range x.Attachments {
 					body(a.Filename)
+					m.media(a)
 					components.Small(fmt.Sprintf("%d 字节    %s    %s", a.Filesize, a.Author.Name, date(a.Created)))
 					if a.Description != "" {
 						body(a.Description)
@@ -179,7 +193,7 @@ func (m *model) content() {
 				}
 			default:
 				components.Title("描述")
-				body(x.Description)
+				m.rich("描述", x.Description, x.Attachments)
 				v.Divider()
 				components.Title("任务属性")
 				pair("开始日期", x.Start, "截止日期", x.Due)
@@ -244,7 +258,7 @@ func (m *model) history(x *r.Issue) {
 			v.Wrap(text).Muted().FillWidth()
 		}
 		if j.Notes != "" {
-			body(j.Notes)
+			m.rich(fmt.Sprintf("动态 %d", i), j.Notes, x.Attachments)
 		}
 		v.Divider()
 	}

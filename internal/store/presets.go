@@ -1,4 +1,4 @@
-// Package store keeps only user-defined queries, never credentials or responses.
+// Package store manages local queries and desktop keyring access.
 package store
 
 import (

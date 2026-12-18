@@ -30,7 +30,7 @@ Maintainer: RedDesk <75197029+pen-huo-long@users.noreply.github.com>
 Homepage: https://github.com/pen-huo-long/reddesk
 Installed-Size: $(find "$root/usr" -type f -printf "%s\n" | awk '{n+=int(($1+1023)/1024)} END{print n}')
 Depends: libc6, ca-certificates, libxcb1, libxcb-render0, libxcb-randr0, libxcb-shape0, libxcb-xfixes0, libxcb-sync1, libxcb-xinput0, libxcursor1, libfontconfig1, libcairo2, libpango-1.0-0, libpangocairo-1.0-0, libpangoft2-1.0-0, librsvg2-common, hicolor-icon-theme
-Recommends: fonts-noto-cjk
+Recommends: fonts-noto-cjk, ffmpeg, libsecret-tools
 Description: Desktop client for Redmine
  Browse issues and their history, search Wiki pages and save local filters.
 CONTROL

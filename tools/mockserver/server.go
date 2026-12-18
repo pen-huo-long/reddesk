@@ -6,6 +6,10 @@ package mockserver
 import (
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/color"
+	"image/draw"
+	"image/png"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -63,8 +67,9 @@ func (x record) json() object {
 		"custom_fields": []object{{"name": "分支名称", "value": fmt.Sprintf("feature/demo-%d", x.id)}},
 		"journals":      []object{{"user": ref(2, people[1]), "notes": "请在演示环境验证。", "created_on": "2026-12-18T02:20:00Z"}}}
 	if x.id == 8042 {
+		d["description"] = "h2. 复现步骤\n" + x.description + "\n\n!progress.png!"
 		d["children"] = []object{{"id": 8031, "subject": issues[1].title}}
-		d["attachments"] = []object{{"filename": "example.log", "filesize": 64, "author": ref(1, people[0])}}
+		d["attachments"] = []object{{"id": 17, "filename": "progress.png"}, {"filename": "example.log", "filesize": 64, "author": ref(1, people[0])}}
 	}
 	return d
 }
@@ -103,6 +108,12 @@ func serve(w http.ResponseWriter, req *http.Request) {
 	write := func(d object) { _ = json.NewEncoder(w).Encode(d) }
 	path := strings.TrimPrefix(req.URL.Path, "/demo/")
 	switch path {
+	case "attachments/download/17":
+		w.Header().Set("Content-Type", "image/png")
+		pic := image.NewRGBA(image.Rect(0, 0, 280, 12))
+		draw.Draw(pic, pic.Bounds(), image.NewUniform(color.RGBA{224, 230, 250, 255}), image.Point{}, draw.Src)
+		draw.Draw(pic, image.Rect(0, 0, 190, 12), image.NewUniform(color.RGBA{66, 84, 196, 255}), image.Point{}, draw.Src)
+		_ = png.Encode(w, pic)
 	case "users/current.json":
 		write(object{"user": object{"id": 1, "login": people[0]}})
 	case "projects.json":

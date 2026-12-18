@@ -108,3 +108,19 @@ func TestSidebarLayout(t *testing.T) {
 	check(w.Resize(1280, 850))
 	assertLayout(1280, 500)
 }
+
+func TestRichReading(t *testing.T) {
+	w := openMockWindow(t)
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err, w.Texts())
+		}
+	}
+	check(w.Expect("text", "任务属性", "within", "3000"))
+	check(w.ClickLabel("原文"))
+	check(w.Expect("text", "!progress.png!", "within", "2000"))
+	check(w.ClickLabel("原文"))
+	check(w.ClickLabel("附件  2"))
+	check(w.Expect("text", "progress.png", "within", "2000"))
+}

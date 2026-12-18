@@ -17,14 +17,16 @@ import (
 
 type model struct {
 	*workbench.Model
-	updates                       *updates
-	auto, narrowed, focus         bool
-	editing, deleting             int
-	presetName, panel, tab, notes string
-	listVersion                   uint64
-	split                         v.SplitterState
-	list                          v.ListState
-	selection                     v.TextSelectionState
+	read                           reading
+	raw                            bool
+	updates                        *updates
+	restore, auto, narrowed, focus bool
+	editing, deleting              int
+	presetName, panel, tab, notes  string
+	listVersion                    uint64
+	split                          v.SplitterState
+	list                           v.ListState
+	selection                      v.TextSelectionState
 }
 
 func Run(base, key string, fixture *r.Client) error {
@@ -37,6 +39,9 @@ func Run(base, key string, fixture *r.Client) error {
 func config(ctx context.Context, base, key string, fixture *r.Client) app.Config {
 	delivery := &app.Delivery{}
 	m := &model{Model: workbench.New(ctx, delivery.Post, base, key, fixture), auto: key != "" || fixture != nil}
+	if base == "" && key == "" && fixture == nil {
+		m.restore = true
+	}
 	m.updates = &updates{ctx: ctx, post: delivery.Post}
 	m.split.Pos = 370
 	theme := gfx.LightTheme()

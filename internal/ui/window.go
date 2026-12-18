@@ -20,6 +20,10 @@ func (m *model) page() {
 		m.updates.view()
 		return
 	}
+	if m.restore {
+		m.restore = false
+		m.Model.RestoreSession()
+	}
 	if m.auto {
 		m.auto = false
 		m.Login()
@@ -54,7 +58,7 @@ func (m *model) page() {
 				m.updates.open = true
 			}
 			if v.Button("断开").Ghost().Clicked() {
-				m.Disconnect("")
+				m.Logout("")
 			}
 		})
 		if !m.Connected() {
@@ -100,14 +104,15 @@ func (m *model) signIn() {
 			v.Text("实例地址")
 			v.TextField(&m.Base, "实例地址", "https://example.org/redmine").FillWidth()
 			v.Text("个人 API Key")
-			submit := v.TextField(&m.Key, "个人 API Key", "仅用于本次会话").Secure().FillWidth().Submitted()
+			submit := v.TextField(&m.Key, "个人 API Key", "请输入 API Key").Secure().FillWidth().Submitted()
+			v.Checkbox(&m.Remember, "记住登录信息（系统密钥环）")
 			if m.Err != "" {
 				v.Wrap(m.Err).FillWidth().Color(theme.Warn)
 			}
 			if v.Button("连接并查看我的待办").FillWidth().Clicked() || submit {
 				m.Login()
 			}
-			components.Small("只读访问 · 密钥不写入磁盘 · 预设按账号保存在本机")
+			components.Small("只读访问 · 断开时清除已保存的登录信息 · 预设按账号保存在本机")
 		})
 	})
 }

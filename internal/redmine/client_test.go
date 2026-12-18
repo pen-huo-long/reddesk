@@ -147,3 +147,28 @@ func TestDirectory(t *testing.T) {
 		t.Fatal(e, p)
 	}
 }
+
+func TestMedia(t *testing.T) {
+	c := server(t, func(w http.ResponseWriter, req *http.Request) {
+		switch req.URL.Path {
+		case "/prefix/attachments/download/7":
+			fmt.Fprint(w, "bytes")
+		case "/prefix/attachments/download/8":
+			http.Redirect(w, req, "/prefix/attachments/download/7", 302)
+		default:
+			t.Errorf("unexpected request %s", req.URL.Path)
+		}
+	})
+	a := Attachment{ID: 7, Filename: "screenshot.PNG"}
+	if b, e := c.Media(t.Context(), a); e != nil || string(b) != "bytes" {
+		t.Fatal(e)
+	}
+	a.ID = 8
+	if _, e := c.Media(t.Context(), a); !errors.Is(e, Status(302)) {
+		t.Fatal(e)
+	}
+	a.Filesize = 17 << 20
+	if _, e := c.Media(t.Context(), a); e == nil {
+		t.Fatal("oversized image accepted")
+	}
+}

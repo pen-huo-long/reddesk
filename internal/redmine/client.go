@@ -135,13 +135,8 @@ type Issue struct {
 			New            any `json:"new_value"`
 		}
 	}
-	Attachments []struct {
-		Filename, Description string
-		Filesize              int
-		Author                Ref
-		Created               string `json:"created_on"`
-	}
-	Changesets []struct{ Revision, Comments string }
+	Attachments []Attachment
+	Changesets  []struct{ Revision, Comments string }
 }
 
 type User struct {
@@ -168,6 +163,7 @@ func (c *Client) Issue(ctx context.Context, id int) (Issue, error) {
 }
 
 type Wiki struct {
+	Attachments []Attachment
 	Title, Text string
 	Version     int
 	Author      Ref
@@ -181,7 +177,7 @@ func (c *Client) Wiki(ctx context.Context, r Row) (Wiki, error) {
 	if r.Wiki == "" || r.Project == "" || strings.ContainsAny(r.Project, "/\\") || r.Project == ".." {
 		return Wiki{}, errors.New("无效 Wiki 路径")
 	}
-	e := c.get(ctx, "projects/"+url.PathEscape(r.Project)+"/wiki/"+url.PathEscape(r.Wiki)+".json", nil, &d)
+	e := c.get(ctx, "projects/"+url.PathEscape(r.Project)+"/wiki/"+url.PathEscape(r.Wiki)+".json", url.Values{"include": {"attachments"}}, &d)
 	if e == nil && d.Page.Title == "" {
 		e = errors.New("无法读取 Wiki 正文")
 	}
