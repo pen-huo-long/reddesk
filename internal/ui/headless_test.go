@@ -5,20 +5,27 @@ package ui
 import (
 	"testing"
 
+	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/headless"
 
 	"reddesk/tools/mockserver"
 )
 
-func TestHeadless(t *testing.T) {
+func openMockWindow(t *testing.T) *headless.Session {
+	t.Helper()
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	s := mockserver.Start()
-	defer s.Close()
+	t.Cleanup(s.Close)
 	window, err := headless.Open(config(t.Context(), "", "", s.Client), nil, headless.Options{ReferenceText: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer window.Close()
+	t.Cleanup(func() { window.Close() })
+	return window
+}
+
+func TestHeadless(t *testing.T) {
+	window := openMockWindow(t)
 	check := func(err error) {
 		t.Helper()
 		if err != nil {
@@ -47,4 +54,57 @@ func TestHeadless(t *testing.T) {
 	expect("任务属性")
 	click("预设")
 	expect("Today")
+}
+
+func TestSidebarLayout(t *testing.T) {
+	w := openMockWindow(t)
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	expect := func(label string) { t.Helper(); check(w.Expect("text", label, "within", "3000")) }
+	bounds := func(label string) gfx.Rect { t.Helper(); hit, err := w.Locate(label); check(err); return hit.Bounds }
+	drag := func(x float32) {
+		t.Helper()
+		bar := bounds("调整列表宽度")
+		y := bar.Y + 40
+		check(w.Press(bar.X+bar.Width/2, y))
+		check(w.Move(x, y))
+		check(w.Release(x, y))
+		check(w.Frame())
+	}
+	assertLayout := func(width, want float32) {
+		t.Helper()
+		bar := bounds("调整列表宽度")
+		if bar.X != want || width-bar.X-bar.Width < minDetailWidth {
+			t.Fatalf("window %.0f: splitter %+v, want sidebar %.0f", width, bar, want)
+		}
+		for _, label := range []string{"筛选", "预设"} {
+			b := bounds(label)
+			if b.X < 0 || b.X+b.Width > bar.X {
+				t.Fatalf("%s outside sidebar: %+v, splitter %+v", label, b, bar)
+			}
+		}
+	}
+	expect("任务属性")
+	check(w.Resize(960, 700))
+	drag(50)
+	assertLayout(960, minSidebarWidth)
+	// The child has a title wider than the whole window.
+	check(w.ClickLabel("关联  1"))
+	check(w.ClickLabel("子任务  #8031"))
+	expect("任务属性")
+	assertLayout(960, minSidebarWidth)
+	check(w.ClickLabel("专注阅读"))
+	check(w.ClickLabel("显示列表"))
+	assertLayout(960, minSidebarWidth)
+	check(w.Resize(1280, 850))
+	drag(504)
+	assertLayout(1280, 500)
+	check(w.Resize(960, 700))
+	assertLayout(960, 960-minDetailWidth-bounds("调整列表宽度").Width)
+	check(w.Resize(1280, 850))
+	assertLayout(1280, 500)
 }

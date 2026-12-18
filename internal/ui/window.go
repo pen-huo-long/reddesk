@@ -9,6 +9,11 @@ import (
 	"reddesk/internal/ui/theme"
 )
 
+const (
+	minSidebarWidth = 320
+	minDetailWidth  = 540
+)
+
 func (m *model) page() {
 	m.updates.init()
 	if m.updates.open {
@@ -58,10 +63,12 @@ func (m *model) page() {
 		v.Divider()
 		v.Row().Fill().Children(func() {
 			if !m.focus {
-				v.Column().Width(m.split.Pos).FillHeight().Background(theme.Faint).Pad(14).Gap(11).Children(m.sidebar)
-				v.Splitter(&m.split).Mins(320, 540).Label("调整列表宽度")
+				// The splitter owns the sidebar width. Long issue titles must wrap
+				// within the remaining space instead of shrinking the sidebar.
+				v.Column().Width(m.split.Pos).Shrink(0).FillHeight().Background(theme.Faint).Pad(14).Gap(11).Children(m.sidebar)
+				v.Splitter(&m.split).Mins(minSidebarWidth, minDetailWidth).Label("调整列表宽度")
 			}
-			v.Column().Grow(1).FillHeight().PadX(24).PadY(16).Gap(13).Children(m.content)
+			v.Column().Basis(0).Grow(1).FillHeight().PadX(24).PadY(16).Gap(13).Children(m.content)
 		})
 	})
 }
