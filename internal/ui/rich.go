@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"math"
 	"net/url"
 	"path"
 	"regexp"
@@ -16,39 +17,139 @@ import (
 
 var (
 	heading        = regexp.MustCompile(`^h([1-6])\. +`)
-	textileImage   = regexp.MustCompile(`(?i)!(?:[<>=]|\{[^{}!]*\}|\([^()!]*\)|\s)*((?:[^!\n]+\.(?:png|jpe?g|gif|mp4|mov|webm|mkv|avi|m4v)|[^!\s]*/attachments/(?:download/|thumbnail/)?[0-9]+)(?:\?[^!\s]*)?)(?:\([^!]*\))?\s*!`)
+	textileImage   = regexp.MustCompile(`(?i)!(?:(?:[<>=]|\{[^{}!]*\}|\([^()!]*\)|\[[^\[\]!]*\]|\s)+\.?\s*)?((?:[^!\n]+\.(?:png|jpe?g|gif|mp4|mov|webm|mkv|avi|m4v)|[^!\s]*/attachments/(?:download/|thumbnail/)?[0-9]+)(?:\?[^!\s]*)?)(?:\([^!]*\))?\s*!(?::https?://[^\s]+)?`)
 	attachmentPath = regexp.MustCompile(`(?:^|/)attachments/(?:download/|thumbnail/)?([0-9]+)(?:/[^/]*)?$`)
 	textileCode    = regexp.MustCompile(`@([^@\n]+)@`)
 	textileBold    = regexp.MustCompile(`(^|[[:space:]])\*([^*\n]+)\*([[:space:]]|$)`)
 	textileLink    = regexp.MustCompile(`"([^"]+)":(https?://[^[:space:]]+)`)
+
+	htmlPreOpen   = regexp.MustCompile(`(?is)^<pre(?:\s[^>]*)?>\s*(.*)$`)
+	htmlCodeOpen  = regexp.MustCompile(`(?is)^<code(?:\s+([^>]*))?>\s*(.*)$`)
+	htmlCodeClass = regexp.MustCompile(`(?i)\bclass\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))`)
+	htmlPreClose  = regexp.MustCompile(`(?is)(?:</code>\s*)?</pre>\s*$`)
+	htmlCodeClose = regexp.MustCompile(`(?is)</code>\s*$`)
 )
+
+func codeFence(lines []string) string {
+	for _, line := range lines {
+		if strings.Contains(line, "```") {
+			return "~~~~"
+		}
+	}
+	return "```"
+}
+
+func extractCodeLang(attrs string) string {
+	m := htmlCodeClass.FindStringSubmatch(attrs)
+	if m == nil {
+		return ""
+	}
+	raw := m[1]
+	if raw == "" {
+		raw = m[2]
+	}
+	if raw == "" {
+		raw = m[3]
+	}
+	for _, tok := range strings.Fields(raw) {
+		tok = strings.TrimPrefix(strings.ToLower(tok), "language-")
+		if tok == "" || tok == "syntaxhl" || tok == "code" {
+			continue
+		}
+		return tok
+	}
+	return ""
+}
+
+func formatCodeBlock(lang string, lines []string) []string {
+	fence := codeFence(lines)
+	out := make([]string, 0, len(lines)+2)
+	out = append(out, fence+lang)
+	out = append(out, lines...)
+	out = append(out, fence)
+	return out
+}
 
 // Translate common Redmine Textile blocks without touching fenced examples.
 func markup(src string) string {
 	lines := strings.Split(strings.ReplaceAll(src, "\r\n", "\n"), "\n")
+	out := make([]string, 0, len(lines))
 	fence := ""
+	inPre := false
+	preLang := ""
+	var preLines []string
+
+	flushPre := func() {
+		out = append(out, formatCodeBlock(preLang, preLines)...)
+		inPre = false
+		preLang = ""
+		preLines = nil
+	}
+
 	for i, line := range lines {
 		t := strings.TrimSpace(line)
+		if inPre {
+			if htmlPreClose.MatchString(t) {
+				rest := strings.TrimRight(htmlPreClose.ReplaceAllString(line, ""), " \t")
+				if strings.TrimSpace(rest) != "" {
+					preLines = append(preLines, rest)
+				}
+				flushPre()
+				continue
+			}
+			if len(preLines) == 0 && preLang == "" {
+				if cm := htmlCodeOpen.FindStringSubmatch(t); cm != nil {
+					preLang = extractCodeLang(cm[1])
+					rest := cm[2]
+					if htmlCodeClose.MatchString(rest) {
+						rest = strings.TrimSpace(htmlCodeClose.ReplaceAllString(rest, ""))
+					}
+					if rest != "" {
+						preLines = append(preLines, rest)
+					}
+					continue
+				}
+			}
+			if htmlCodeClose.MatchString(t) {
+				rest := strings.TrimRight(htmlCodeClose.ReplaceAllString(line, ""), " \t")
+				if strings.TrimSpace(rest) != "" {
+					preLines = append(preLines, rest)
+				}
+				continue
+			}
+			preLines = append(preLines, line)
+			continue
+		}
 		if fence != "" {
 			if t == fence {
-				if fence == "</pre>" {
-					lines[i] = "```"
-				}
 				fence = ""
 			}
+			out = append(out, line)
 			continue
 		}
 		if strings.HasPrefix(t, "```") || strings.HasPrefix(t, "~~~") {
 			fence = t[:3]
+			out = append(out, line)
 			continue
 		}
-		if t == "<pre>" {
-			lines[i] = "```"
-			fence = "</pre>"
-			continue
-		}
-		if strings.HasPrefix(t, "<pre>") && strings.HasSuffix(t, "</pre>") {
-			lines[i] = "```\n" + t[5:len(t)-6] + "\n```"
+		if pm := htmlPreOpen.FindStringSubmatch(t); pm != nil {
+			inPre = true
+			preLang = ""
+			preLines = nil
+			rest := pm[1]
+			if cm := htmlCodeOpen.FindStringSubmatch(rest); cm != nil {
+				preLang = extractCodeLang(cm[1])
+				rest = cm[2]
+			}
+			if htmlPreClose.MatchString(rest) {
+				rest = strings.TrimRight(htmlPreClose.ReplaceAllString(rest, ""), " \t")
+				if strings.TrimSpace(rest) != "" {
+					preLines = append(preLines, rest)
+				}
+				flushPre()
+			} else if strings.TrimSpace(rest) != "" {
+				preLines = append(preLines, rest)
+			}
 			continue
 		}
 		if h := heading.FindStringSubmatch(line); h != nil {
@@ -70,14 +171,35 @@ func markup(src string) string {
 		})
 		line = textileLink.ReplaceAllString(line, "[$1]($2)")
 		line = textileCode.ReplaceAllString(line, "`$1`")
-		lines[i] = textileBold.ReplaceAllString(line, "$1**$2**$3")
+		out = append(out, textileBold.ReplaceAllString(line, "$1**$2**$3"))
 	}
-	return strings.Join(lines, "\n")
+	if inPre {
+		flushPre()
+	}
+	return strings.Join(out, "\n")
 }
 
 type richDocument struct {
 	md.State
-	images map[int]bool
+	images     map[int]bool
+	sel        v.TextSelection
+	controlID  gfx.ID
+	menuOpen   bool
+	menuAt     gfx.Rect
+	downOnLink bool
+	downLink   int
+	moved      bool
+	press      gfx.Point
+}
+
+func (d *richDocument) clearSelection() {
+	d.sel.Clear()
+	d.Selection = v.TextRange{}
+}
+
+func (d *richDocument) selectAll() {
+	d.sel.SelectAll(1, func(int) int { return d.TextLen() })
+	d.Selection = d.sel.In(0)
 }
 
 type reading struct {
@@ -86,6 +208,32 @@ type reading struct {
 	previews map[int]*preview
 	slots    chan struct{}
 	videoID  int
+}
+
+func (m *model) clearOtherSelections(keep *richDocument) {
+	m.selection = v.TextSelectionState{}
+	m.headerSelection = v.TextSelectionState{}
+	for _, d := range m.read.docs {
+		if d != keep {
+			d.clearSelection()
+		}
+	}
+}
+
+func (m *model) activateLink(dest string) {
+	if dest == "" {
+		return
+	}
+	if c := m.MediaClient(); c != nil {
+		if _, ok := c.ParseLink(dest); ok {
+			m.Query = r.Query{Text: dest}
+			m.panel = ""
+			m.focus = false
+			m.Run(false)
+			return
+		}
+	}
+	m.openExternal(dest)
 }
 
 func (m *model) rich(id, src string, attachments []r.Attachment) {
@@ -104,13 +252,102 @@ func (m *model) rich(id, src string, attachments []r.Attachment) {
 			}
 			return gfx.Bitmap{}, false
 		}
+		at := func(pt gfx.Point) (v.TextPoint, bool) {
+			off, ok := doc.OffsetAt(pt)
+			if !ok {
+				return v.TextPoint{}, false
+			}
+			return v.TextPoint{Surface: 0, Offset: off}, true
+		}
+		textOf := func(int) string { return doc.PlainText() }
+		doc.Pointer = func(event gfx.PointerEvent) gfx.EventResult {
+			switch event.Kind {
+			case gfx.PointerDown:
+				focusID := doc.controlID
+				if focusID.IsZero() {
+					if _, isLink := doc.LinkIndex(event.Target); !isLink {
+						focusID = event.Target
+					}
+				}
+				if event.Button == gfx.PointerButtonSecondary {
+					doc.menuOpen = true
+					doc.menuAt = gfx.Rect{X: event.X, Y: event.Y, Width: 1, Height: 1}
+					return gfx.EventResult{Handled: true, Repaint: true, Focus: focusID}
+				}
+				if event.Button != gfx.PointerButtonPrimary {
+					return gfx.EventResult{}
+				}
+				m.clearOtherSelections(doc)
+				doc.downLink, doc.downOnLink = doc.LinkIndex(event.Target)
+				doc.moved = false
+				doc.press = gfx.Point{X: event.X, Y: event.Y}
+				res := doc.sel.PointerWithText(event, at, textOf)
+				doc.Selection = doc.sel.In(0)
+				return gfx.EventResult{Handled: true, Repaint: res.Changed || true, Focus: focusID}
+			case gfx.PointerMove:
+				if !doc.sel.Dragging() {
+					return gfx.EventResult{}
+				}
+				if math.Abs(float64(event.X-doc.press.X)) >= 3 || math.Abs(float64(event.Y-doc.press.Y)) >= 3 {
+					doc.moved = true
+				}
+				res := doc.sel.PointerWithText(event, at, textOf)
+				doc.Selection = doc.sel.In(0)
+				return gfx.EventResult{Handled: res.Handled, Repaint: res.Changed}
+			case gfx.PointerUp:
+				if !doc.sel.Dragging() {
+					return gfx.EventResult{}
+				}
+				res := doc.sel.PointerWithText(event, at, textOf)
+				doc.Selection = doc.sel.In(0)
+				if doc.downOnLink && !doc.moved && doc.sel.Empty() {
+					m.activateLink(doc.Link(doc.downLink))
+				}
+				doc.downOnLink = false
+				return gfx.EventResult{Handled: res.Handled, Repaint: res.Changed}
+			case gfx.PointerExit:
+				if !doc.sel.Dragging() {
+					return gfx.EventResult{}
+				}
+				res := doc.sel.PointerWithText(event, at, textOf)
+				doc.Selection = doc.sel.In(0)
+				doc.downOnLink = false
+				return gfx.EventResult{Handled: res.Handled, Repaint: res.Changed}
+			}
+			return gfx.EventResult{}
+		}
+		doc.Key = func(event gfx.KeyEvent) gfx.EventResult {
+			if event.Release {
+				return gfx.EventResult{}
+			}
+			if event.Key == gfx.KeyEscape && !doc.sel.Empty() {
+				doc.clearSelection()
+				return gfx.EventResult{Handled: true, Repaint: true}
+			}
+			return gfx.EventResult{}
+		}
 		m.read.docs[id] = doc
 	}
 	h := max(float32(24), doc.Height())
 	imageCount := len(doc.images)
-	md.View("富文本 "+id, &doc.State).FillWidth().Height(h).Shrink(0).DrawOver(func(d *v.DrawContext) {
+	box := md.View("富文本 "+id, &doc.State).FillWidth().Height(h).Shrink(0).DrawOver(func(d *v.DrawContext) {
+		doc.controlID = d.Node.ID
 		if max(float32(24), doc.Height()) != h || imageCount != len(doc.images) {
 			d.Frame.RequestRelayout()
+		}
+	})
+	if box.Shortcut(v.Primary, "c") && !doc.sel.Empty() {
+		_ = v.SetClipboardText(doc.SelectedText())
+	}
+	if box.Shortcut(v.Primary, "a") {
+		doc.selectAll()
+	}
+	v.MenuAt(&doc.menuOpen, doc.menuAt, func(menu *v.MenuItems) {
+		if menu.Item("复制").Keys(v.Primary, "c").Disabled(doc.sel.Empty()).Clicked() {
+			_ = v.SetClipboardText(doc.SelectedText())
+		}
+		if menu.Item("全选").Keys(v.Primary, "a").Disabled(doc.TextLen() == 0).Clicked() {
+			doc.selectAll()
 		}
 	})
 	if id != "Wiki" {
@@ -145,6 +382,7 @@ func inlineImage(dest, base string, attachments []r.Attachment) (r.Attachment, b
 		}
 	}
 	name := path.Base(u.Path)
+	trimmed := strings.TrimPrefix(name, ".")
 	id := 0
 	if match := attachmentPath.FindStringSubmatch(u.Path); match != nil {
 		id, err = strconv.Atoi(match[1])
@@ -157,7 +395,7 @@ func inlineImage(dest, base string, attachments []r.Attachment) (r.Attachment, b
 		if a.ID <= 0 || a.Kind() != "image" {
 			continue
 		}
-		if id == a.ID || (id == 0 && strings.EqualFold(name, a.Filename)) {
+		if id == a.ID || (id == 0 && (strings.EqualFold(name, a.Filename) || (trimmed != name && strings.EqualFold(trimmed, a.Filename)))) {
 			return a, true
 		}
 	}

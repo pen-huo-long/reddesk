@@ -2,17 +2,123 @@ package redmine
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 type Query struct {
-	Text                               string
-	Project, Status, Tracker, Priority int // Status -1 means open, -2 means closed.
-	Mine, Wiki, Titles                 bool
+	Text       string
+	Projects   []int
+	Statuses   []int // -1 表示未关闭，-2 表示已关闭，>0 表示具体状态 ID
+	Trackers   []int
+	Priorities []int
+	Assignees  []int
+	Authors    []int
+	Versions   []int
+	Categories []int
+	Updated    string // "", "1d", "7d", "30d", "90d"
+	Sort       string // "", "created_on:desc,id:desc", "priority:desc,updated_on:desc", "due_date:asc,id:desc", "id:desc"
+	Mine       bool   // 指派给我
+	Authored   bool   // 我创建的
+	Watched    bool   // 我关注的
+	Wiki       bool
+	Titles     bool
+}
+
+// TodoQuery 返回默认的“我的待办”查询条件。
+func TodoQuery() Query {
+	return Query{Mine: true, Statuses: []int{-1}}
+}
+
+// Clone 深拷贝 Query 及其切片字段。
+func (q Query) Clone() Query {
+	q.Projects = slices.Clone(q.Projects)
+	q.Statuses = slices.Clone(q.Statuses)
+	q.Trackers = slices.Clone(q.Trackers)
+	q.Priorities = slices.Clone(q.Priorities)
+	q.Assignees = slices.Clone(q.Assignees)
+	q.Authors = slices.Clone(q.Authors)
+	q.Versions = slices.Clone(q.Versions)
+	q.Categories = slices.Clone(q.Categories)
+	return q
+}
+
+// Equal 比较两个 Query 的全部字段是否一致。
+func (q Query) Equal(other Query) bool {
+	return q.Text == other.Text &&
+		q.Updated == other.Updated &&
+		q.Sort == other.Sort &&
+		q.Mine == other.Mine &&
+		q.Authored == other.Authored &&
+		q.Watched == other.Watched &&
+		q.Wiki == other.Wiki &&
+		q.Titles == other.Titles &&
+		slices.Equal(q.Projects, other.Projects) &&
+		slices.Equal(q.Statuses, other.Statuses) &&
+		slices.Equal(q.Trackers, other.Trackers) &&
+		slices.Equal(q.Priorities, other.Priorities) &&
+		slices.Equal(q.Assignees, other.Assignees) &&
+		slices.Equal(q.Authors, other.Authors) &&
+		slices.Equal(q.Versions, other.Versions) &&
+		slices.Equal(q.Categories, other.Categories)
+}
+
+// HasFilters 判断除 Text 和 Wiki 外是否设置了任意筛选、排序或搜索范围条件。
+func (q Query) HasFilters() bool {
+	return len(q.Projects) > 0 ||
+		len(q.Statuses) > 0 ||
+		len(q.Trackers) > 0 ||
+		len(q.Priorities) > 0 ||
+		len(q.Assignees) > 0 ||
+		len(q.Authors) > 0 ||
+		len(q.Versions) > 0 ||
+		len(q.Categories) > 0 ||
+		q.Updated != "" ||
+		q.Sort != "" ||
+		q.Mine ||
+		q.Authored ||
+		q.Watched ||
+		q.Titles
+}
+
+// IsDefaultTodo 判断是否处于未加任何关键词与筛选的默认待办状态。
+func (q Query) IsDefaultTodo() bool {
+	return !q.Wiki && strings.TrimSpace(q.Text) == "" && !q.HasFilters()
+}
+
+// UnmarshalJSON 兼容旧版预设文件中的单值筛选字段。
+func (q *Query) UnmarshalJSON(data []byte) error {
+	type alias Query
+	var aux struct {
+		alias
+		Project  int `json:"Project"`
+		Status   int `json:"Status"`
+		Tracker  int `json:"Tracker"`
+		Priority int `json:"Priority"`
+	}
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	*q = Query(aux.alias)
+	if len(q.Projects) == 0 && aux.Project != 0 {
+		q.Projects = []int{aux.Project}
+	}
+	if len(q.Statuses) == 0 && aux.Status != 0 {
+		q.Statuses = []int{aux.Status}
+	}
+	if len(q.Trackers) == 0 && aux.Tracker != 0 {
+		q.Trackers = []int{aux.Tracker}
+	}
+	if len(q.Priorities) == 0 && aux.Priority != 0 {
+		q.Priorities = []int{aux.Priority}
+	}
+	return nil
 }
 
 type Row struct {
@@ -49,6 +155,10 @@ func (m pageMeta) page(off, n int) (Page, error) {
 	return Page{Next: off + n, Total: m.Total, More: off+n < m.Total}, nil
 }
 
+func (c *Client) ParseLink(raw string) (Row, bool) {
+	return c.parseLink(raw)
+}
+
 func (c *Client) parseLink(raw string) (Row, bool) {
 	u, e := url.Parse(raw)
 	if e != nil || u.User != nil || u.Host != "" && !strings.EqualFold(u.Host, c.base.Host) || u.Scheme != "" && u.Scheme != "https" {
@@ -74,21 +184,165 @@ func (c *Client) parseLink(raw string) (Row, bool) {
 	return Row{}, false
 }
 
-func (q Query) params(offset int) url.Values {
-	v := url.Values{"offset": {strconv.Itoa(offset)}, "limit": {"50"}, "sort": {"updated_on:desc,id:desc"}, "status_id": {"*"}}
-	switch q.Status {
-	case -1:
-		v.Set("status_id", "open")
-	case -2:
-		v.Set("status_id", "closed")
+func sinceDate(updated string, now time.Time) string {
+	days := 0
+	switch updated {
+	case "1d":
+		days = 1
+	case "7d":
+		days = 7
+	case "30d":
+		days = 30
+	case "90d":
+		days = 90
+	default:
+		return ""
 	}
-	for k, id := range map[string]int{"project_id": q.Project, "tracker_id": q.Tracker, "priority_id": q.Priority, "status_id": q.Status} {
-		if id > 0 {
-			v.Set(k, strconv.Itoa(id))
+	return now.AddDate(0, 0, -days).Format("2006-01-02")
+}
+
+func (q Query) useMultiFilter() bool {
+	return len(q.Projects) > 1 ||
+		len(q.Statuses) > 1 ||
+		len(q.Trackers) > 1 ||
+		len(q.Priorities) > 1 ||
+		len(q.Assignees) > 1 ||
+		len(q.Authors) > 1 ||
+		len(q.Versions) > 1 ||
+		len(q.Categories) > 1 ||
+		(q.Mine && len(q.Assignees) > 0) ||
+		(q.Authored && len(q.Authors) > 0)
+}
+
+func addFilterValues(v url.Values, field, op string, vals ...string) {
+	v.Add("f[]", field)
+	v.Set("op["+field+"]", op)
+	for _, val := range vals {
+		v.Add("v["+field+"][]", val)
+	}
+}
+
+func intStrings(ids []int, positiveOnly bool) []string {
+	var out []string
+	for _, id := range ids {
+		if positiveOnly && id <= 0 {
+			continue
+		}
+		if !positiveOnly && id == 0 {
+			continue
+		}
+		out = append(out, strconv.Itoa(id))
+	}
+	return out
+}
+
+func (q Query) params(offset int) url.Values {
+	sort := "updated_on:desc,id:desc"
+	if q.Sort != "" {
+		sort = q.Sort
+	}
+	v := url.Values{
+		"offset": {strconv.Itoa(offset)},
+		"limit":  {"50"},
+		"sort":   {sort},
+	}
+	since := sinceDate(q.Updated, time.Now())
+
+	if !q.useMultiFilter() {
+		v.Set("status_id", "*")
+		if len(q.Statuses) == 1 {
+			switch q.Statuses[0] {
+			case -1:
+				v.Set("status_id", "open")
+			case -2:
+				v.Set("status_id", "closed")
+			default:
+				if q.Statuses[0] > 0 {
+					v.Set("status_id", strconv.Itoa(q.Statuses[0]))
+				}
+			}
+		}
+		for k, ids := range map[string][]int{
+			"project_id":       q.Projects,
+			"tracker_id":       q.Trackers,
+			"priority_id":      q.Priorities,
+			"fixed_version_id": q.Versions,
+			"category_id":      q.Categories,
+		} {
+			if len(ids) == 1 && ids[0] > 0 {
+				v.Set(k, strconv.Itoa(ids[0]))
+			}
+		}
+		if q.Mine {
+			v.Set("assigned_to_id", "me")
+		} else if len(q.Assignees) == 1 && q.Assignees[0] > 0 {
+			v.Set("assigned_to_id", strconv.Itoa(q.Assignees[0]))
+		}
+		if q.Authored {
+			v.Set("author_id", "me")
+		} else if len(q.Authors) == 1 && q.Authors[0] > 0 {
+			v.Set("author_id", strconv.Itoa(q.Authors[0]))
+		}
+		if q.Watched {
+			v.Set("watcher_id", "me")
+		}
+		if since != "" {
+			v.Set("updated_on", ">="+since)
+		}
+		return v
+	}
+
+	v.Set("set_filter", "1")
+	if len(q.Statuses) == 0 {
+		addFilterValues(v, "status_id", "*")
+	} else if len(q.Statuses) == 1 && q.Statuses[0] == -1 {
+		addFilterValues(v, "status_id", "o")
+	} else if len(q.Statuses) == 1 && q.Statuses[0] == -2 {
+		addFilterValues(v, "status_id", "c")
+	} else if vals := intStrings(q.Statuses, true); len(vals) > 0 {
+		addFilterValues(v, "status_id", "=", vals...)
+	} else {
+		addFilterValues(v, "status_id", "*")
+	}
+
+	for _, pair := range []struct {
+		field string
+		ids   []int
+	}{
+		{"project_id", q.Projects},
+		{"tracker_id", q.Trackers},
+		{"priority_id", q.Priorities},
+		{"fixed_version_id", q.Versions},
+		{"category_id", q.Categories},
+	} {
+		if vals := intStrings(pair.ids, true); len(vals) > 0 {
+			addFilterValues(v, pair.field, "=", vals...)
 		}
 	}
+
+	var assignees []string
 	if q.Mine {
-		v.Set("assigned_to_id", "me")
+		assignees = append(assignees, "me")
+	}
+	assignees = append(assignees, intStrings(q.Assignees, true)...)
+	if len(assignees) > 0 {
+		addFilterValues(v, "assigned_to_id", "=", assignees...)
+	}
+
+	var authors []string
+	if q.Authored {
+		authors = append(authors, "me")
+	}
+	authors = append(authors, intStrings(q.Authors, true)...)
+	if len(authors) > 0 {
+		addFilterValues(v, "author_id", "=", authors...)
+	}
+
+	if q.Watched {
+		addFilterValues(v, "watcher_id", "=", "me")
+	}
+	if since != "" {
+		addFilterValues(v, "updated_on", ">=", since)
 	}
 	return v
 }
@@ -114,16 +368,16 @@ func (c *Client) Search(ctx context.Context, q Query, offset int) (Page, error) 
 	}
 	if term == "" {
 		if q.Wiki {
-			if q.Project == 0 {
-				return Page{}, errors.New("请输入 Wiki 关键词，或在筛选中选择项目浏览目录")
+			if len(q.Projects) != 1 || q.Projects[0] <= 0 {
+				return Page{}, errors.New("请输入 Wiki 关键词，或在筛选中选择单个项目浏览目录")
 			}
-			return c.wikiIndex(ctx, q.Project)
+			return c.wikiIndex(ctx, q.Projects[0])
 		}
 		return c.issues(ctx, q.params(offset), offset)
 	}
 	path := "search.json"
-	if q.Project > 0 {
-		path = fmt.Sprintf("projects/%d/search.json", q.Project)
+	if len(q.Projects) == 1 && q.Projects[0] > 0 {
+		path = fmt.Sprintf("projects/%d/search.json", q.Projects[0])
 	}
 	v := url.Values{"q": {term}, "offset": {strconv.Itoa(offset)}, "limit": {"30"}, "all_words": {"1"}}
 	if q.Wiki {

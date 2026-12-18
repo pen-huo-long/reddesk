@@ -14,10 +14,13 @@ func TestTextileAttachment(t *testing.T) {
 		{ID: 17, Filename: "Progress.png"},
 		{ID: 18, Filename: "Progress.png"},
 		{ID: 19, Filename: "图 片#1(2).jpg"},
+		{ID: 20, Filename: "clipboard-202612021115-udogd.png"},
 	}
 	for src, want := range map[string]int{
 		"!Progress.png!":                                                      18,
 		"!{width: 80%}progress.png(进度)!":                                      18,
+		"!{width: 334px}.clipboard-202612021115-udogd.png!":                   20,
+		"!.clipboard-202612021115-udogd.png!":                                 20,
 		"!>(right){width:400px}Progress.png!":                                 18,
 		"!attachment:Progress.png!":                                           18,
 		"!图 片#1(2).jpg!":                                                      19,

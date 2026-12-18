@@ -14,6 +14,8 @@ func (stub) Issue(_ context.Context, id int) (r.Issue, error) { return r.Issue{I
 
 func (stub) Wiki(context.Context, r.Row) (r.Wiki, error) { return r.Wiki{}, r.Status(403) }
 
+func (stub) ProjectOptions(context.Context, int) r.ProjectCatalog { return r.ProjectCatalog{} }
+
 func (stub) Search(_ context.Context, q r.Query, offset int) (r.Page, error) {
 	if q.Text == "expired" {
 		return r.Page{}, r.Status(401)

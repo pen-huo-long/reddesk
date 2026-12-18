@@ -15,18 +15,25 @@ import (
 	"reddesk/internal/workbench"
 )
 
+type filterOpens struct {
+	project, status, tracker, priority, version, category, assignee, author bool
+}
+
 type model struct {
 	*workbench.Model
-	read                           reading
-	raw                            bool
-	updates                        *updates
-	restore, auto, narrowed, focus bool
-	editing, deleting              int
-	presetName, panel, tab, notes  string
-	listVersion                    uint64
-	split                          v.SplitterState
-	list                           v.ListState
-	selection                      v.TextSelectionState
+	read                        reading
+	raw, userMenu, showActivity bool
+	updates                     *updates
+	restore, auto, focus        bool
+	editing, deleting           int
+	presetName, panel, tab      string
+	notes, filterSearch         string
+	filterOpens                 filterOpens
+	listVersion                 uint64
+	split                       v.SplitterState
+	list                        v.ListState
+	selection                   v.TextSelectionState
+	headerSelection             v.TextSelectionState
 }
 
 func Run(base, key string, fixture *r.Client) error {

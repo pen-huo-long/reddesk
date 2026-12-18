@@ -15,7 +15,7 @@ func TestIsolation(t *testing.T) {
 	if a == b || a == c {
 		t.Fatal("account collision")
 	}
-	wanted := []Preset{{"我的任务", redmine.Query{Text: "测试", Mine: true, Status: -1}}}
+	wanted := []Preset{{"我的任务", redmine.Query{Text: "测试", Mine: true, Statuses: []int{-1}}}}
 	if err := a.Save(wanted); err != nil {
 		t.Fatal(err)
 	}
@@ -24,7 +24,7 @@ func TestIsolation(t *testing.T) {
 		t.Fatal("permissions", err)
 	}
 	got, err := a.Load()
-	if err != nil || !slices.Equal(got, wanted) {
+	if err != nil || !slices.EqualFunc(got, wanted, func(x, y Preset) bool { return x.Name == y.Name && x.Query.Equal(y.Query) }) {
 		t.Fatal(got, err)
 	}
 	if got, err = b.Load(); err != nil || len(got) > 0 {

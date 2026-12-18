@@ -25,8 +25,9 @@ func (m *model) sidebar() {
 		}
 		v.Choice(&mode, []string{"工单", "Wiki"}, nil)
 		if (mode == "Wiki") != m.Query.Wiki {
-			m.Query = r.Query{Text: m.Query.Text, Project: m.Query.Project, Wiki: mode == "Wiki", Titles: m.Query.Titles}
-			if m.Query.Wiki && m.Query.Text == "" && m.Query.Project == 0 {
+			m.Query = r.Query{Text: m.Query.Text, Projects: slices.Clone(m.Query.Projects), Wiki: mode == "Wiki", Titles: m.Query.Titles}
+			m.filterOpens = filterOpens{}
+			if m.Query.Wiki && strings.TrimSpace(m.Query.Text) == "" && len(m.Query.Projects) != 1 {
 				m.panel = "筛选"
 				m.PrepareWiki()
 				return
@@ -41,6 +42,8 @@ func (m *model) sidebar() {
 					m.panel = ""
 				} else {
 					m.panel = p
+					m.filterOpens = filterOpens{}
+					m.filterSearch = ""
 				}
 			}
 		}
@@ -61,10 +64,25 @@ func (m *model) sidebar() {
 		m.saved()
 		return
 	}
-	if m.Query != m.Applied {
-		v.Wrap("回车执行搜索 · 勾选保留筛选可缩小范围").FillWidth().Color(theme.Warn)
+	if !m.Query.Equal(m.Applied) {
+		v.Wrap("回车执行搜索（自动保留当前筛选）").FillWidth().Color(theme.Warn)
 	}
-	v.Paragraph(m.summary(m.Applied), 3).FillWidth().FontSize(13).Color(theme.Accent)
+	if m.ShowingTodo() {
+		components.Row(func() {
+			v.Text("我的待办").FontSize(14).Bold().Color(theme.Accent)
+			components.Small("指派给我 · 未关闭")
+			v.Spacer()
+		})
+	} else {
+		components.Row(func() {
+			v.Paragraph(m.summary(m.Applied), 3).Grow(1).FontSize(13).Color(theme.Accent)
+			if v.Button("返回待办").Ghost().Clicked() {
+				m.Query = r.Query{}
+				m.panel = ""
+				m.Run(false)
+			}
+		})
+	}
 	if m.SearchErr != "" {
 		v.Wrap(m.SearchErr).FillWidth().Color(theme.Warn)
 		if components.Secondary("重试") {
@@ -79,7 +97,7 @@ func (m *model) sidebar() {
 		}
 		v.Spacer()
 		if v.Button("刷新").Ghost().Disabled(m.Busy).Clicked() {
-			m.Query = m.Applied
+			m.Query = m.Applied.Clone()
 			m.Run(false)
 		}
 	})
@@ -125,7 +143,7 @@ func (m *model) sidebar() {
 				v.Text(x.Title).FillWidth().Ellipsis().Bold()
 				components.Small(strings.Join(nonempty(x.State, x.Project, x.Owner), "   ·   "))
 			})
-		}).Fill()
+		}).Scrollbars().Fill()
 		i := m.list.Selected()
 		if i < 0 || i >= len(rows) {
 			i = 0
@@ -133,7 +151,9 @@ func (m *model) sidebar() {
 		if m.Selected != rows[i].Key() {
 			m.tab = "详情"
 			m.notes = ""
+			m.showActivity = false
 			m.selection = v.TextSelectionState{}
+			m.headerSelection = v.TextSelectionState{}
 			m.SelectRow(rows[i])
 		}
 	}

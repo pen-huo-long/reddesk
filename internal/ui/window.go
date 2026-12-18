@@ -1,10 +1,13 @@
 package ui
 
 import (
+	"strings"
+	"unicode"
+	"unicode/utf8"
+
 	v "github.com/vivaui/viva/ui"
 
 	"reddesk/internal/buildinfo"
-	r "reddesk/internal/redmine"
 	"reddesk/internal/ui/components"
 	"reddesk/internal/ui/theme"
 )
@@ -13,6 +16,29 @@ const (
 	minSidebarWidth = 320
 	minDetailWidth  = 540
 )
+
+func userInitials(name string) string {
+	s := strings.TrimSpace(name)
+	if s == "" {
+		return "U"
+	}
+	r, _ := utf8.DecodeRuneInString(s)
+	if r <= unicode.MaxASCII && unicode.IsLetter(r) {
+		var ascii []rune
+		for _, ch := range s {
+			if unicode.IsLetter(ch) && ch <= unicode.MaxASCII {
+				ascii = append(ascii, unicode.ToUpper(ch))
+				if len(ascii) == 2 {
+					break
+				}
+			}
+		}
+		if len(ascii) > 0 {
+			return string(ascii)
+		}
+	}
+	return string(r)
+}
 
 func (m *model) page() {
 	m.updates.init()
@@ -37,29 +63,33 @@ func (m *model) page() {
 		v.Row().FillWidth().PadX(18).Height(64).Items(v.Center).Gap(14).Children(func() {
 			v.Text(buildinfo.Title).FontSize(23).Bold().Color(theme.Accent)
 			submitted := v.TextField(&m.Query.Text, "搜索", "关键词、#编号、工单或 Wiki 链接").Grow(1).Submitted()
-			v.Checkbox(&m.narrowed, "保留筛选")
 			if v.Button("搜索").Clicked() || submitted {
-				if !m.narrowed {
-					m.Query = r.Query{Text: m.Query.Text, Wiki: m.Query.Wiki}
+				m.panel = ""
+				m.focus = false
+				m.Run(false)
+			}
+			avatar := v.ButtonBase("用户菜单").Size(36, 36).Radius(18).Background(theme.Accent).Children(func() {
+				v.Text(userInitials(m.Username)).Color(theme.White).Bold().FontSize(14)
+			})
+			if avatar.Clicked() {
+				m.userMenu = !m.userMenu
+			}
+			v.Menu(avatar, &m.userMenu, func(menu *v.MenuItems) {
+				menu.Align(v.End)
+				label := strings.TrimSpace(m.Username)
+				if label == "" {
+					label = "当前用户"
 				}
-				m.panel = ""
-				m.focus = false
-				m.Run(false)
-			}
-			if components.Secondary("我的待办") {
-				m.narrowed = false
-				m.Query = r.Query{Mine: true, Status: -1}
-				m.panel = ""
-				m.focus = false
-				m.Run(false)
-			}
-			components.Small(m.Username + " · 只读")
-			if v.Button("关于").Ghost().Clicked() {
-				m.updates.open = true
-			}
-			if v.Button("断开").Ghost().Clicked() {
-				m.Logout("")
-			}
+				menu.Label(label + " · 只读")
+				menu.Separator()
+				if menu.Item("关于与更新").Clicked() {
+					m.updates.open = true
+				}
+				menu.Separator()
+				if menu.Item("断开连接").Destructive().Clicked() {
+					m.Logout("")
+				}
+			})
 		})
 		if !m.Connected() {
 			return

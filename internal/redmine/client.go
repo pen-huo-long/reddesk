@@ -98,9 +98,20 @@ type Ref struct {
 	Value   any
 }
 
+type Relation struct {
+	From    int    `json:"issue_id"`
+	To      int    `json:"issue_to_id"`
+	Kind    string `json:"relation_type"`
+	Subject string `json:"-"`
+	Status  string `json:"-"`
+	Tracker string `json:"-"`
+}
+
 type Issue struct {
 	ID                                                           int
 	Project, Tracker, Status, Priority, Author, Category, Parent Ref
+	ParentStatus                                                 string `json:"-"`
+	ParentTracker                                                string `json:"-"`
 	Subject, Description                                         string
 	Assignee                                                     Ref      `json:"assigned_to"`
 	Version                                                      Ref      `json:"fixed_version"`
@@ -118,12 +129,8 @@ type Issue struct {
 	Fields                                                       []Ref    `json:"custom_fields"`
 	Watchers, Children                                           []Ref
 	Allowed                                                      []Ref `json:"allowed_statuses"`
-	Relations                                                    []struct {
-		From int    `json:"issue_id"`
-		To   int    `json:"issue_to_id"`
-		Kind string `json:"relation_type"`
-	}
-	Journals []struct {
+	Relations                                                    []Relation
+	Journals                                                     []struct {
 		ID      int
 		User    Ref
 		Created string `json:"created_on"`
@@ -159,7 +166,77 @@ func (c *Client) Issue(ctx context.Context, id int) (Issue, error) {
 	if e == nil && d.Issue.ID != id {
 		e = errors.New("详情编号不匹配")
 	}
+	if e == nil {
+		c.fillRelated(ctx, &d.Issue)
+	}
 	return d.Issue, e
+}
+
+func (c *Client) fillRelated(ctx context.Context, issue *Issue) {
+	seen := make(map[int]bool)
+	var ids []int
+	add := func(id int) {
+		if id > 0 && id != issue.ID && !seen[id] {
+			seen[id] = true
+			ids = append(ids, id)
+		}
+	}
+	if issue.Parent.ID > 0 && issue.Parent.Subject == "" {
+		add(issue.Parent.ID)
+	}
+	for _, rel := range issue.Relations {
+		other := rel.To
+		if other == issue.ID {
+			other = rel.From
+		}
+		add(other)
+	}
+	if len(ids) == 0 {
+		return
+	}
+
+	byID := make(map[int]Issue, len(ids))
+	for start := 0; start < len(ids); start += 50 {
+		end := min(start+50, len(ids))
+		parts := make([]string, 0, end-start)
+		for _, id := range ids[start:end] {
+			parts = append(parts, strconv.Itoa(id))
+		}
+		var d struct {
+			Issues []Issue
+		}
+		if e := c.get(ctx, "issues.json", url.Values{
+			"issue_id":  {strings.Join(parts, ",")},
+			"status_id": {"*"},
+			"limit":     {"100"},
+		}, &d); e != nil {
+			continue
+		}
+		for _, item := range d.Issues {
+			if item.ID > 0 {
+				byID[item.ID] = item
+			}
+		}
+	}
+
+	if item, ok := byID[issue.Parent.ID]; ok {
+		if issue.Parent.Subject == "" {
+			issue.Parent.Subject = item.Subject
+		}
+		issue.ParentStatus = item.Status.Name
+		issue.ParentTracker = item.Tracker.Name
+	}
+	for i := range issue.Relations {
+		other := issue.Relations[i].To
+		if other == issue.ID {
+			other = issue.Relations[i].From
+		}
+		if item, ok := byID[other]; ok {
+			issue.Relations[i].Subject = item.Subject
+			issue.Relations[i].Status = item.Status.Name
+			issue.Relations[i].Tracker = item.Tracker.Name
+		}
+	}
 }
 
 type Wiki struct {
@@ -214,4 +291,57 @@ func (c *Client) Catalog(ctx context.Context) Catalog {
 		}
 	}
 	return a
+}
+
+type ProjectCatalog struct {
+	Versions   []Ref
+	Categories []Ref
+	Members    []Ref
+}
+
+func (c *Client) ProjectOptions(ctx context.Context, projectID int) ProjectCatalog {
+	var out ProjectCatalog
+	if projectID <= 0 {
+		return out
+	}
+	var vd struct {
+		Versions []Ref `json:"versions"`
+	}
+	if c.get(ctx, fmt.Sprintf("projects/%d/versions.json", projectID), nil, &vd) == nil {
+		out.Versions = vd.Versions
+	}
+	var cd struct {
+		Categories []Ref `json:"issue_categories"`
+	}
+	if c.get(ctx, fmt.Sprintf("projects/%d/issue_categories.json", projectID), nil, &cd) == nil {
+		out.Categories = cd.Categories
+	}
+	var md struct {
+		Memberships []struct {
+			User Ref `json:"user"`
+		} `json:"memberships"`
+	}
+	if c.get(ctx, fmt.Sprintf("projects/%d/memberships.json", projectID), url.Values{"limit": {"100"}}, &md) == nil {
+		seen := make(map[int]bool)
+		for _, m := range md.Memberships {
+			if m.User.ID > 0 && !seen[m.User.ID] {
+				seen[m.User.ID] = true
+				out.Members = append(out.Members, m.User)
+			}
+		}
+	}
+	return out
+}
+
+func (c *Client) WebURL(r Row) string {
+	if r.Wiki != "" {
+		if r.Project == "" || strings.ContainsAny(r.Project, "/\\") || r.Project == ".." {
+			return ""
+		}
+		return c.base.JoinPath("projects", r.Project, "wiki", r.Wiki).String()
+	}
+	if r.ID > 0 {
+		return c.base.JoinPath("issues", strconv.Itoa(r.ID)).String()
+	}
+	return ""
 }

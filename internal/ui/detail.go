@@ -45,15 +45,15 @@ func hours(x *float64) string {
 
 func attr(k string, x any) {
 	v.Row().FillWidth().Gap(10).Children(func() {
-		v.Wrap(k).Width(106).FontSize(13).Muted()
-		v.Wrap(value(x)).Grow(1)
+		v.Wrap(k).Width(106).Shrink(0).FontSize(13).Muted()
+		v.Wrap(value(x)).Basis(0).Grow(1)
 	})
 }
 
 func pair(k string, x any, l string, y any) {
 	v.Row().FillWidth().Gap(12).Children(func() {
-		v.Column().Grow(1).Children(func() { attr(k, x) })
-		v.Column().Grow(1).Children(func() { attr(l, y) })
+		v.Column().Basis(0).Grow(1).Children(func() { attr(k, x) })
+		v.Column().Basis(0).Grow(1).Children(func() { attr(l, y) })
 	})
 }
 
@@ -66,6 +66,34 @@ func names(refs []r.Ref) string {
 }
 
 func body(s string) { v.Wrap(value(s)).FillWidth() }
+
+func relationLabel(kind string) string {
+	switch kind {
+	case "relates":
+		return "相关"
+	case "duplicates":
+		return "重复"
+	case "duplicated":
+		return "被重复"
+	case "blocks":
+		return "阻塞"
+	case "blocked":
+		return "被阻塞"
+	case "precedes":
+		return "前置"
+	case "follows":
+		return "后续"
+	case "copied_to":
+		return "复制到"
+	case "copied_from":
+		return "复制自"
+	default:
+		if kind == "" {
+			return "相关"
+		}
+		return kind
+	}
+}
 
 func (m *model) content() {
 	if m.read.ctx != m.DetailContext {
@@ -83,6 +111,11 @@ func (m *model) content() {
 			breadcrumb = "Wiki    /    " + m.Selected
 		}
 		v.Text(breadcrumb).Color(theme.Accent).Bold().Ellipsis().Grow(1)
+		if target := m.WebURL(); target != "" {
+			if components.Secondary("浏览器打开") {
+				m.openExternal(target)
+			}
+		}
 		v.Checkbox(&m.raw, "原文")
 		toggle := "专注阅读"
 		if m.focus {
@@ -111,11 +144,13 @@ func (m *model) content() {
 		return
 	}
 	if w := m.Wiki; w.Title != "" {
-		v.Wrap(w.Title).FontSize(23).Bold().FillWidth()
-		components.Small(fmt.Sprintf("版本 %d    ·    %s    ·    %s", w.Version, w.Author.Name, date(w.Updated)))
+		v.TextSelectionArea(&m.headerSelection).FillWidth().Gap(6).Children(func() {
+			v.Wrap(w.Title).FontSize(23).Bold().FillWidth()
+			components.Small(fmt.Sprintf("版本 %d    ·    %s    ·    %s", w.Version, w.Author.Name, date(w.Updated)))
+		})
 		v.Divider()
 		v.Key(m.Selected)
-		v.Scroll().Fill().Children(func() {
+		v.Scroll().Basis(0).Grow(1).FillWidth().AlwaysScrollbars().PadRight(12).Children(func() {
 			v.TextSelectionArea(&m.selection).FillWidth().Children(func() {
 				m.rich("Wiki", w.Text, w.Attachments)
 				for _, a := range w.Attachments {
@@ -126,15 +161,28 @@ func (m *model) content() {
 		})
 		return
 	}
-	v.Paragraph(x.Subject, 3).FontSize(22).Bold().FillWidth()
-	components.Small(fmt.Sprintf("%s    创建于 %s    ·    更新于 %s", x.Author.Name, date(x.Created), date(x.Updated)))
-	v.Column().FillWidth().Background(theme.Faint).Radius(9).Pad(14).Gap(10).Children(func() {
-		pair("状态", x.Status.Name, "指派给", x.Assignee.Name)
-		pair("优先级", x.Priority.Name, "目标版本", x.Version.Name)
-		pair("完成度", fmt.Sprintf("%d%%", x.Progress), "已用 / 预估", hours(x.Spent)+" / "+hours(x.Estimate))
+	v.TextSelectionArea(&m.headerSelection).FillWidth().PadRight(12).Gap(10).Children(func() {
+		v.Paragraph(x.Subject, 3).FontSize(22).Bold().FillWidth()
+		components.Small(fmt.Sprintf("%s    创建于 %s    ·    更新于 %s", x.Author.Name, date(x.Created), date(x.Updated)))
+		v.Column().FillWidth().Background(theme.Faint).Radius(9).Pad(14).Gap(10).Children(func() {
+			pair("状态", x.Status.Name, "指派给", x.Assignee.Name)
+			pair("优先级", x.Priority.Name, "目标版本", x.Version.Name)
+			pair("完成度", fmt.Sprintf("%d%%", x.Progress), "已用 / 预估", hours(x.Spent)+" / "+hours(x.Estimate))
+		})
 	})
-	tabs := []string{"详情", "动态", "关联", "附件"}
-	counts := map[string]int{"动态": len(x.Journals), "关联": len(x.Children) + len(x.Relations), "附件": len(x.Attachments)}
+
+	commentCount := 0
+	for _, j := range x.Journals {
+		if strings.TrimSpace(j.Notes) != "" {
+			commentCount++
+		}
+	}
+	activityCount := commentCount
+	if m.showActivity {
+		activityCount = len(x.Journals)
+	}
+	tabs := []string{"详情", "评论", "关联", "附件"}
+	counts := map[string]int{"评论": activityCount, "关联": len(x.Children) + len(x.Relations), "附件": len(x.Attachments)}
 	if x.Parent.ID != 0 {
 		counts["关联"]++
 	}
@@ -148,14 +196,17 @@ func (m *model) content() {
 	if old != m.tab {
 		m.selection = v.TextSelectionState{}
 	}
-	if m.tab == "动态" {
-		v.TextField(&m.notes, "查找记录", "在评论、作者和字段变更中查找").FillWidth()
+	if m.tab == "评论" {
+		components.Row(func() {
+			v.TextField(&m.notes, "查找评论", "在评论、作者或动态中查找").Grow(1)
+			v.Checkbox(&m.showActivity, fmt.Sprintf("展开动态 (%d)", len(x.Journals)))
+		})
 	}
 	v.Key(m.Selected + "/" + m.tab)
-	v.Scroll().Fill().Children(func() {
+	v.Scroll().Basis(0).Grow(1).FillWidth().AlwaysScrollbars().PadRight(12).Children(func() {
 		v.TextSelectionArea(&m.selection).FillWidth().Gap(12).Children(func() {
 			switch m.tab {
-			case "动态":
+			case "评论":
 				m.history(x)
 			case "附件":
 				if len(x.Attachments) == 0 {
@@ -171,37 +222,21 @@ func (m *model) content() {
 					v.Divider()
 				}
 			case "关联":
-				if x.Parent.ID != 0 {
-					m.related("父任务", x.Parent.ID, "")
-				}
-				for _, child := range x.Children {
-					m.related("子任务", child.ID, child.Subject)
-				}
-				for _, rel := range x.Relations {
-					other := rel.To
-					if other == x.ID {
-						other = rel.From
-					}
-					m.related(rel.Kind, other, fmt.Sprintf("#%d → #%d", rel.From, rel.To))
-				}
-				if counts["关联"] == 0 {
-					components.Small("没有可见的关联任务")
-				}
-				for _, change := range x.Changesets {
-					body(change.Revision + "   " + change.Comments)
-				}
+				m.relationsTab(x)
 			default:
 				components.Title("描述")
 				m.rich("描述", x.Description, x.Attachments)
 				v.Divider()
 				components.Title("任务属性")
-				pair("开始日期", x.Start, "截止日期", x.Due)
-				pair("类别", x.Category.Name, "关闭于", date(x.Closed))
-				pair("含子项已用", hours(x.TotalSpent), "含子项预估", hours(x.TotalEstimate))
-				attr("关注者", names(x.Watchers))
-				if len(x.Allowed) > 0 {
-					attr("允许的状态", names(x.Allowed))
-				}
+				v.Column().FillWidth().Background(theme.Faint).Radius(9).Pad(14).Gap(10).Children(func() {
+					pair("开始日期", x.Start, "截止日期", x.Due)
+					pair("类别", x.Category.Name, "关闭于", date(x.Closed))
+					pair("含子项已用", hours(x.TotalSpent), "含子项预估", hours(x.TotalEstimate))
+					attr("关注者", names(x.Watchers))
+					if len(x.Allowed) > 0 {
+						attr("允许的状态", names(x.Allowed))
+					}
+				})
 				if len(x.Fields) > 0 {
 					v.Divider()
 					components.Title("自定义字段")
@@ -214,15 +249,68 @@ func (m *model) content() {
 	})
 }
 
-func (m *model) related(label string, id int, s string) {
-	components.Row(func() {
+func (m *model) relationsTab(x *r.Issue) {
+	v.Column().FillWidth().Background(theme.Faint).Radius(9).Pad(12).Gap(8).Children(func() {
+		components.Title("父任务")
+		if x.Parent.ID != 0 {
+			m.relatedRow("父任务", x.Parent.ID, x.Parent.Subject, x.ParentStatus)
+		} else {
+			components.Small("无父任务")
+		}
+	})
+
+	v.Column().FillWidth().Background(theme.Faint).Radius(9).Pad(12).Gap(8).Children(func() {
+		components.Title(fmt.Sprintf("子任务 (%d)", len(x.Children)))
+		if len(x.Children) == 0 {
+			components.Small("无子任务")
+		} else {
+			for _, child := range x.Children {
+				m.relatedRow("子任务", child.ID, child.Subject, "")
+			}
+		}
+	})
+
+	v.Column().FillWidth().Background(theme.Faint).Radius(9).Pad(12).Gap(8).Children(func() {
+		components.Title(fmt.Sprintf("相关任务 (%d)", len(x.Relations)))
+		if len(x.Relations) == 0 {
+			components.Small("无相关任务")
+		} else {
+			for _, rel := range x.Relations {
+				other := rel.To
+				if other == x.ID {
+					other = rel.From
+				}
+				m.relatedRow(relationLabel(rel.Kind), other, rel.Subject, rel.Status)
+			}
+		}
+	})
+
+	if len(x.Changesets) > 0 {
+		v.Column().FillWidth().Background(theme.Faint).Radius(9).Pad(12).Gap(8).Children(func() {
+			components.Title(fmt.Sprintf("关联提交 (%d)", len(x.Changesets)))
+			for _, change := range x.Changesets {
+				body(change.Revision + "   " + change.Comments)
+			}
+		})
+	}
+}
+
+func (m *model) relatedRow(label string, id int, subject, status string) {
+	title := strings.TrimSpace(subject)
+	if title == "" {
+		title = fmt.Sprintf("工单 #%d", id)
+	}
+	v.Row().FillWidth().Items(v.Center).Gap(10).Children(func() {
 		if components.Secondary(fmt.Sprintf("%s  #%d", label, id)) {
 			m.Query = r.Query{Text: fmt.Sprintf("#%d", id)}
 			m.focus = false
 			m.panel = ""
 			m.Run(false)
 		}
-		v.Wrap(s).Grow(1)
+		v.Wrap(title).Basis(0).Grow(1).Bold()
+		if status != "" {
+			components.Small(status)
+		}
 	})
 }
 
@@ -230,6 +318,10 @@ func (m *model) history(x *r.Issue) {
 	shown := 0
 	for i := len(x.Journals) - 1; i >= 0; i-- {
 		j := x.Journals[i]
+		hasNote := strings.TrimSpace(j.Notes) != ""
+		if !m.showActivity && !hasNote {
+			continue
+		}
 		var changes []string
 		for _, d := range j.Details {
 			label := d.Name
@@ -244,7 +336,11 @@ func (m *model) history(x *r.Issue) {
 			changes = append(changes, label+"   "+value(d.Old)+" → "+value(d.New))
 		}
 		text := strings.Join(changes, "\n")
-		if !strings.Contains(strings.ToLower(j.User.Name+" "+text+" "+j.Notes), strings.ToLower(m.notes)) {
+		haystack := j.User.Name + " " + j.Notes
+		if m.showActivity {
+			haystack += " " + text
+		}
+		if !strings.Contains(strings.ToLower(haystack), strings.ToLower(m.notes)) {
 			continue
 		}
 		shown++
@@ -253,15 +349,19 @@ func (m *model) history(x *r.Issue) {
 			label += "   ·   私有备注"
 		}
 		v.Wrap(label).Bold().Color(theme.Accent).FillWidth()
-		if text != "" {
+		if m.showActivity && text != "" {
 			v.Wrap(text).Muted().FillWidth()
 		}
 		if j.Notes != "" {
-			m.rich(fmt.Sprintf("动态 %d", i), j.Notes, x.Attachments)
+			m.rich(fmt.Sprintf("评论 %d", i), j.Notes, x.Attachments)
 		}
 		v.Divider()
 	}
 	if shown == 0 {
-		components.Small("没有匹配的记录")
+		if m.showActivity {
+			components.Small("没有匹配的动态记录")
+		} else {
+			components.Small("暂无评论（可勾选“展开动态”查看变更记录）")
+		}
 	}
 }

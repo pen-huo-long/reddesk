@@ -88,7 +88,7 @@ func (m *model) previewFor(a r.Attachment) *preview {
 	}
 	p := &preview{}
 	m.read.previews[a.ID] = p
-	if a.Kind() == "image" && len(m.read.previews) <= 8 {
+	if a.Kind() == "image" && len(m.read.previews) <= 24 {
 		m.loadMedia(a, p, false)
 	}
 	return p
@@ -150,6 +150,10 @@ func (m *model) loadMedia(a r.Attachment, p *preview, play bool) {
 				p.video = data
 			}
 			if !play {
+				if b.Width > 0 && a.ID > 0 {
+					b.ID = uint64(a.ID)
+					b.Version = 1
+				}
 				p.bitmap = b
 				for _, d := range m.read.docs {
 					d.Relayout()

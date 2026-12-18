@@ -18,8 +18,12 @@ func TestMarkup(t *testing.T) {
 		"!a b.png!":             "![a b.png](a%20b.png)",
 		"*粗体* @code@":           "**粗体** `code`",
 		"<pre>\nh1. 原文\n</pre>": "```\nh1. 原文\n```",
-		"```go\n!a.png!\n```":   "```go\n!a.png!\n```",
-		"![demo](img.png)":      "![demo](img.png)",
+		"<pre><code class=\"shell\">\necho ok\n</code></pre>":         "```shell\necho ok\n```",
+		"<pre><code class='text'>line 1</code></pre>":                 "```text\nline 1\n```",
+		"<pre>\n<code class=\"go\">\nfmt.Println(1)\n</code>\n</pre>": "```go\nfmt.Println(1)\n```",
+		"<pre><code>plain</code></pre>":                               "```\nplain\n```",
+		"```go\n!a.png!\n```":                                         "```go\n!a.png!\n```",
+		"![demo](img.png)":                                            "![demo](img.png)",
 	} {
 		if got := markup(src); got != want {
 			t.Errorf("%q -> %q, want %q", src, got, want)

@@ -9,7 +9,13 @@ import (
 
 	r "reddesk/internal/redmine"
 	"reddesk/internal/ui/components"
+	"reddesk/internal/ui/theme"
 )
+
+type filterOption struct {
+	ID   int
+	Name string
+}
 
 func refName(a []r.Ref, id int) string {
 	switch id {
@@ -28,45 +34,216 @@ func refName(a []r.Ref, id int) string {
 	return fmt.Sprintf("#%d", id)
 }
 
-func pick(label string, value *int, refs []r.Ref) {
-	ids := []int{0}
-	if label == "状态" {
-		ids = append(ids, -1, -2)
-	}
+func refOptions(refs []r.Ref, extra ...filterOption) []filterOption {
+	out := make([]filterOption, 0, len(extra)+len(refs))
+	out = append(out, extra...)
 	for _, x := range refs {
-		ids = append(ids, x.ID)
+		out = append(out, filterOption{ID: x.ID, Name: x.Name})
 	}
-	if !slices.Contains(ids, *value) {
-		ids = append(ids, *value)
+	return out
+}
+
+func selectedLabel(ids []int, opts []filterOption) string {
+	if len(ids) == 0 {
+		return "不限"
 	}
+	nameOf := func(id int) string {
+		for _, o := range opts {
+			if o.ID == id {
+				return o.Name
+			}
+		}
+		switch id {
+		case -1:
+			return "未关闭"
+		case -2:
+			return "已关闭"
+		default:
+			return fmt.Sprintf("#%d", id)
+		}
+	}
+	if len(ids) <= 2 {
+		parts := make([]string, 0, len(ids))
+		for _, id := range ids {
+			parts = append(parts, nameOf(id))
+		}
+		return strings.Join(parts, "、")
+	}
+	return fmt.Sprintf("已选 %d 项", len(ids))
+}
+
+func toggleFilterID(selected *[]int, id int, statusMode bool) {
+	if statusMode {
+		if id < 0 {
+			if slices.Contains(*selected, id) && len(*selected) == 1 {
+				*selected = nil
+			} else {
+				*selected = []int{id}
+			}
+			return
+		}
+		var next []int
+		removed := false
+		for _, cur := range *selected {
+			if cur < 0 {
+				continue
+			}
+			if cur == id {
+				removed = true
+				continue
+			}
+			next = append(next, cur)
+		}
+		if !removed {
+			next = append(next, id)
+		}
+		*selected = next
+		return
+	}
+	if idx := slices.Index(*selected, id); idx >= 0 {
+		*selected = slices.Delete(*selected, idx, idx+1)
+		return
+	}
+	*selected = append(*selected, id)
+}
+
+func (m *model) multiPick(open *bool, label string, selected *[]int, options []filterOption, statusMode bool) {
+	allOpts := slices.Clone(options)
+	for _, id := range *selected {
+		if !slices.ContainsFunc(allOpts, func(o filterOption) bool { return o.ID == id }) {
+			allOpts = append(allOpts, filterOption{ID: id, Name: refName(nil, id)})
+		}
+	}
+	var btn v.Box
 	components.Row(func() {
-		v.Text(label).Width(62)
-		v.Select(value, ids, func(i int) string { return refName(refs, i) }).Grow(1)
+		v.Text(label).Width(64).Shrink(0)
+		btn = v.Button(selectedLabel(*selected, allOpts)).Outline().Basis(0).Grow(1).Label("选择" + label)
+		if btn.Clicked() {
+			was := *open
+			m.filterOpens = filterOpens{}
+			*open = !was
+			m.filterSearch = ""
+		}
+	})
+	v.Popover(btn, open, v.PopoverSpec{MatchAnchorWidth: true, Width: 240, Align: v.Start}, func() {
+		if len(allOpts) > 6 {
+			v.TextField(&m.filterSearch, "过滤选项", "输入关键词…").FillWidth()
+		}
+		term := strings.ToLower(strings.TrimSpace(m.filterSearch))
+		v.Scroll().MaxHeight(220).FillWidth().AlwaysScrollbars().PadRight(8).Gap(2).Children(func() {
+			shown := 0
+			for _, opt := range allOpts {
+				if term != "" && !strings.Contains(strings.ToLower(opt.Name), term) {
+					continue
+				}
+				shown++
+				v.KeyInt(opt.ID)
+				checked := slices.Contains(*selected, opt.ID)
+				bg := theme.White
+				mark := "☐"
+				if checked {
+					bg = theme.Blue
+					mark = "☑"
+				}
+				row := v.ButtonBase(opt.Name).FillWidth().PadX(8).PadY(5).Radius(6).Background(bg).Children(func() {
+					v.Row().FillWidth().Items(v.Center).Gap(8).Children(func() {
+						v.Text(mark).Color(theme.Accent)
+						v.Text(opt.Name).Ellipsis().Grow(1)
+					})
+				})
+				if row.Clicked() {
+					toggleFilterID(selected, opt.ID, statusMode)
+				}
+			}
+			if shown == 0 {
+				components.Small("无匹配选项")
+			}
+		})
+		components.Row(func() {
+			if v.Button("清空").Ghost().Clicked() {
+				*selected = nil
+			}
+			v.Spacer()
+			if v.Button("完成").Clicked() {
+				*open = false
+			}
+		})
 	})
 }
 
+func updatedLabel(v string) string {
+	switch v {
+	case "1d":
+		return "最近 24 小时"
+	case "7d":
+		return "最近 7 天"
+	case "30d":
+		return "最近 30 天"
+	case "90d":
+		return "最近 90 天"
+	default:
+		return "不限"
+	}
+}
+
+func sortLabel(v string) string {
+	switch v {
+	case "created_on:desc,id:desc":
+		return "最近创建"
+	case "priority:desc,updated_on:desc":
+		return "优先级最高"
+	case "due_date:asc,id:desc":
+		return "截止日期最早"
+	case "id:desc":
+		return "编号最新"
+	default:
+		return "最近更新"
+	}
+}
+
 func (m *model) summary(q r.Query) string {
-	a := []string{}
+	if q.IsDefaultTodo() {
+		return "我的待办（指派给我 · 未关闭）"
+	}
+	var a []string
 	if q.Text != "" {
 		a = append(a, "“"+q.Text+"”")
 	}
-	if q.Project != 0 {
-		a = append(a, refName(m.Catalog.Projects, q.Project))
+	joinRefs := func(ids []int, refs []r.Ref) {
+		if len(ids) == 0 {
+			return
+		}
+		var names []string
+		for _, id := range ids {
+			names = append(names, refName(refs, id))
+		}
+		a = append(a, strings.Join(names, "/"))
 	}
+	joinRefs(q.Projects, m.Catalog.Projects)
 	if q.Wiki {
 		a = append(a, "Wiki")
 	} else {
 		if q.Mine {
 			a = append(a, "指派给我")
 		}
-		if q.Status != 0 {
-			a = append(a, refName(m.Catalog.Statuses, q.Status))
+		if q.Authored {
+			a = append(a, "我创建的")
 		}
-		if q.Tracker != 0 {
-			a = append(a, refName(m.Catalog.Trackers, q.Tracker))
+		if q.Watched {
+			a = append(a, "我关注的")
 		}
-		if q.Priority != 0 {
-			a = append(a, refName(m.Catalog.Priorities, q.Priority))
+		joinRefs(q.Statuses, m.Catalog.Statuses)
+		joinRefs(q.Trackers, m.Catalog.Trackers)
+		joinRefs(q.Priorities, m.Catalog.Priorities)
+		joinRefs(q.Versions, m.ProjectCatalog.Versions)
+		joinRefs(q.Categories, m.ProjectCatalog.Categories)
+		joinRefs(q.Assignees, m.ProjectCatalog.Members)
+		joinRefs(q.Authors, m.ProjectCatalog.Members)
+		if q.Updated != "" {
+			a = append(a, updatedLabel(q.Updated))
+		}
+		if q.Sort != "" {
+			a = append(a, sortLabel(q.Sort))
 		}
 	}
 	if q.Titles {
@@ -80,34 +257,72 @@ func (m *model) summary(q r.Query) string {
 
 func (m *model) filters() {
 	q := &m.Query
+	if len(q.Projects) == 1 && q.Projects[0] > 0 {
+		m.LoadProjectOptions(q.Projects[0])
+	} else {
+		m.LoadProjectOptions(0)
+		q.Versions = nil
+		q.Categories = nil
+		q.Assignees = nil
+		q.Authors = nil
+	}
+
 	components.Title("筛选条件")
 	if q.Wiki {
-		components.Small("选项目后留空关键词，可浏览 Wiki 目录")
+		components.Small("选择单个项目并留空关键词，可浏览 Wiki 目录")
 	}
 	if !m.CatalogDone {
 		components.Small("正在载入项目及字段…")
 	} else if m.Catalog.Partial {
 		components.Small("部分筛选项不可用")
 	}
-	pick("项目", &q.Project, m.Catalog.Projects)
-	if !q.Wiki {
-		pick("状态", &q.Status, m.Catalog.Statuses)
-		pick("类型", &q.Tracker, m.Catalog.Trackers)
-		pick("优先级", &q.Priority, m.Catalog.Priorities)
-		v.Checkbox(&q.Mine, "仅指派给我")
-	}
-	v.Checkbox(&q.Titles, "仅在标题中搜索")
-	components.Small("精确编号和链接直接打开，忽略其他条件")
+
+	v.Scroll().Basis(0).Grow(1).FillWidth().AlwaysScrollbars().PadRight(10).Gap(10).Children(func() {
+		m.multiPick(&m.filterOpens.project, "项目", &q.Projects, refOptions(m.Catalog.Projects), false)
+		if !q.Wiki {
+			m.multiPick(&m.filterOpens.status, "状态", &q.Statuses, refOptions(m.Catalog.Statuses, filterOption{ID: -1, Name: "未关闭"}, filterOption{ID: -2, Name: "已关闭"}), true)
+			m.multiPick(&m.filterOpens.tracker, "类型", &q.Trackers, refOptions(m.Catalog.Trackers), false)
+			m.multiPick(&m.filterOpens.priority, "优先级", &q.Priorities, refOptions(m.Catalog.Priorities), false)
+			if len(q.Projects) == 1 && m.ProjectCatalogID == q.Projects[0] {
+				if len(m.ProjectCatalog.Versions) > 0 {
+					m.multiPick(&m.filterOpens.version, "目标版本", &q.Versions, refOptions(m.ProjectCatalog.Versions), false)
+				}
+				if len(m.ProjectCatalog.Categories) > 0 {
+					m.multiPick(&m.filterOpens.category, "类别", &q.Categories, refOptions(m.ProjectCatalog.Categories), false)
+				}
+				if len(m.ProjectCatalog.Members) > 0 {
+					m.multiPick(&m.filterOpens.assignee, "指派给", &q.Assignees, refOptions(m.ProjectCatalog.Members), false)
+					m.multiPick(&m.filterOpens.author, "创建者", &q.Authors, refOptions(m.ProjectCatalog.Members), false)
+				}
+			}
+			components.Row(func() {
+				v.Text("更新时间").Width(64).Shrink(0)
+				v.Select(&q.Updated, []string{"", "1d", "7d", "30d", "90d"}, updatedLabel).Basis(0).Grow(1)
+			})
+			components.Row(func() {
+				v.Text("排序").Width(64).Shrink(0)
+				v.Select(&q.Sort, []string{"", "created_on:desc,id:desc", "priority:desc,updated_on:desc", "due_date:asc,id:desc", "id:desc"}, sortLabel).Basis(0).Grow(1)
+			})
+			v.Checkbox(&q.Mine, "指派给我")
+			v.Checkbox(&q.Authored, "我创建的")
+			v.Checkbox(&q.Watched, "我关注的")
+		}
+		v.Checkbox(&q.Titles, "仅在标题中搜索")
+		components.Small("精确编号和链接直接打开，忽略其他条件")
+	})
+
 	components.Row(func() {
 		if v.Button("应用筛选").Clicked() {
-			m.narrowed = true
+			m.filterOpens = filterOpens{}
 			m.panel = ""
 			m.Run(false)
 		}
 		if components.Secondary("重置") {
+			m.filterOpens = filterOpens{}
 			*q = r.Query{Wiki: q.Wiki}
 		}
 		if components.Secondary("保存预设") {
+			m.filterOpens = filterOpens{}
 			m.panel = "预设"
 		}
 	})

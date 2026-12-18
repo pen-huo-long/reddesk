@@ -2,6 +2,7 @@ package redmine
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -71,6 +72,10 @@ func TestSearchAndDetails(t *testing.T) {
 			}
 			fmt.Fprint(w, `{"offset":0,"total_count":10,"results":[{"url":"/prefix/prefix/issues/42","type":"_doc"},{"url":"/prefix/issues/43"}]}`)
 		case "/prefix/issues.json":
+			if q.Get("issue_id") == "10,20" {
+				fmt.Fprint(w, `{"issues":[{"id":10,"subject":"父任务标题","status":{"id":1,"name":"处理中"}},{"id":20,"subject":"相关任务标题","status":{"id":2,"name":"新建"}}],"offset":0,"total_count":2}`)
+				return
+			}
 			for k, v := range map[string]string{"issue_id": "42,43", "assigned_to_id": "me", "status_id": "open", "tracker_id": "4", "priority_id": "8", "project_id": "3"} {
 				if q.Get(k) != v {
 					t.Errorf("wrong %s", k)
@@ -78,13 +83,13 @@ func TestSearchAndDetails(t *testing.T) {
 			}
 			fmt.Fprint(w, `{"issues":[{"id":43,"subject":"标题"}],"offset":0,"total_count":1}`)
 		case "/prefix/issues/43.json":
-			fmt.Fprint(w, `{"issue":{"id":43,"journals":[{"notes":"说明","details":[{"old_value":"1","new_value":"2"}]}],"custom_fields":[{"value":["A","B"]}],"spent_hours":0}}`)
+			fmt.Fprint(w, `{"issue":{"id":43,"parent":{"id":10},"relations":[{"issue_id":43,"issue_to_id":20,"relation_type":"relates"}],"journals":[{"notes":"说明","details":[{"old_value":"1","new_value":"2"}]}],"custom_fields":[{"value":["A","B"]}],"spent_hours":0}}`)
 		default:
 			t.Error(req.URL.Path)
 			w.WriteHeader(404)
 		}
 	})
-	p, e := c.Search(t.Context(), Query{Project: 3, Text: "备份 测试", Titles: true, Mine: true, Tracker: 4, Status: -1, Priority: 8}, 0)
+	p, e := c.Search(t.Context(), Query{Projects: []int{3}, Text: "备份 测试", Titles: true, Mine: true, Trackers: []int{4}, Statuses: []int{-1}, Priorities: []int{8}}, 0)
 	if e != nil || len(p.Rows) != 1 || p.Rows[0].ID != 43 || p.Next != 2 || !p.More {
 		t.Fatal(p, e)
 	}
@@ -92,11 +97,84 @@ func TestSearchAndDetails(t *testing.T) {
 	if e != nil || d.Estimate != nil || d.Spent == nil || d.Journals[0].Notes != "说明" || len(d.Fields) != 1 {
 		t.Fatal(d, e)
 	}
+	if d.Parent.Subject != "父任务标题" || d.ParentStatus != "处理中" || len(d.Relations) != 1 || d.Relations[0].Subject != "相关任务标题" || d.Relations[0].Status != "新建" {
+		t.Fatalf("related titles not filled: parent=%+v relations=%+v", d.Parent, d.Relations)
+	}
 	for _, term := range []string{"43", "#43", c.Base() + "/issues/43#note-1"} {
 		p, e = c.Search(t.Context(), Query{Text: term}, 0)
 		if e != nil || p.Rows[0].ID != 43 {
 			t.Fatal(term, e)
 		}
+	}
+	if u := c.WebURL(Row{ID: 43}); u != c.Base()+"/issues/43" {
+		t.Fatalf("WebURL issue = %q", u)
+	}
+	if u := c.WebURL(Row{Project: "a", Wiki: "手册"}); u != c.Base()+"/projects/a/wiki/%E6%89%8B%E5%86%8C" {
+		t.Fatalf("WebURL wiki = %q", u)
+	}
+}
+
+func TestMultiFilterAndLegacyQuery(t *testing.T) {
+	q := Query{
+		Projects:   []int{1, 2},
+		Statuses:   []int{1, 3},
+		Trackers:   []int{2, 4},
+		Priorities: []int{5},
+		Assignees:  []int{7},
+		Mine:       true,
+		Authored:   true,
+		Watched:    true,
+		Updated:    "7d",
+		Sort:       "id:desc",
+	}
+	v := q.params(0)
+	if v.Get("set_filter") != "1" || v.Get("sort") != "id:desc" {
+		t.Fatalf("unexpected params: %v", v)
+	}
+	if got := strings.Join(v["v[status_id][]"], ","); got != "1,3" {
+		t.Fatalf("status_id values = %q", got)
+	}
+	if got := strings.Join(v["v[assigned_to_id][]"], ","); got != "me,7" {
+		t.Fatalf("assigned_to_id values = %q", got)
+	}
+	if v.Get("op[updated_on]") != ">=" || v.Get("v[watcher_id][]") != "me" {
+		t.Fatalf("unexpected extra params: %v", v)
+	}
+
+	var legacy Query
+	if err := json.Unmarshal([]byte(`{"Text":"abc","Project":3,"Status":-1,"Tracker":2,"Priority":4,"Mine":true}`), &legacy); err != nil {
+		t.Fatal(err)
+	}
+	if len(legacy.Projects) != 1 || legacy.Projects[0] != 3 || len(legacy.Statuses) != 1 || legacy.Statuses[0] != -1 ||
+		len(legacy.Trackers) != 1 || legacy.Trackers[0] != 2 || len(legacy.Priorities) != 1 || legacy.Priorities[0] != 4 || !legacy.Mine {
+		t.Fatalf("legacy query migration failed: %+v", legacy)
+	}
+}
+
+func TestProjectOptionsAndRelatedFallback(t *testing.T) {
+	c := server(t, func(w http.ResponseWriter, req *http.Request) {
+		switch req.URL.Path {
+		case "/prefix/issues/99.json":
+			fmt.Fprint(w, `{"issue":{"id":99,"parent":{"id":10},"relations":[{"issue_id":99,"issue_to_id":20,"relation_type":"blocks"}]}}`)
+		case "/prefix/issues.json":
+			w.WriteHeader(403)
+		case "/prefix/projects/1/versions.json":
+			fmt.Fprint(w, `{"versions":[{"id":5,"name":"v1.0"}]}`)
+		case "/prefix/projects/1/issue_categories.json":
+			w.WriteHeader(403)
+		case "/prefix/projects/1/memberships.json":
+			fmt.Fprint(w, `{"memberships":[{"user":{"id":1,"name":"林舟"}},{"user":{"id":1,"name":"林舟"}}]}`)
+		default:
+			w.WriteHeader(404)
+		}
+	})
+	d, err := c.Issue(t.Context(), 99)
+	if err != nil || d.ID != 99 {
+		t.Fatalf("issue should degrade gracefully on related error: %+v %v", d, err)
+	}
+	cat := c.ProjectOptions(t.Context(), 1)
+	if len(cat.Versions) != 1 || cat.Versions[0].Name != "v1.0" || len(cat.Categories) != 0 || len(cat.Members) != 1 || cat.Members[0].Name != "林舟" {
+		t.Fatalf("unexpected project catalog: %+v", cat)
 	}
 }
 
@@ -142,7 +220,7 @@ func TestDirectory(t *testing.T) {
 		}
 		fmt.Fprint(w, `{"wiki_pages":[{"title":"示例","version":1}]}`)
 	})
-	p, e := c.Search(t.Context(), Query{Project: 12, Wiki: true}, 0)
+	p, e := c.Search(t.Context(), Query{Projects: []int{12}, Wiki: true}, 0)
 	if e != nil || len(p.Rows) != 1 || p.Rows[0].Key() != "12/示例" {
 		t.Fatal(e, p)
 	}
