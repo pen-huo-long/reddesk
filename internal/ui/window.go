@@ -21,10 +21,12 @@ func (m *model) page() {
 		m.Login()
 	}
 
-	if m.Connected() && !m.updates.open {
+	if m.Connected() && !m.updates.modalOpen && !m.updates.settingsOpen {
 		if v.Shortcut(v.Primary, "w") {
-			if t := m.ActiveTab(); t != nil {
-				m.closeTab(t.Key, false)
+			if !m.IsSearchActive() {
+				if t := m.ActiveTab(); t != nil {
+					m.closeTab(t.Key, false)
+				}
 			}
 		}
 		if v.Shortcut(v.Primary|gfx.ModifierShift, "t") {
@@ -39,13 +41,21 @@ func (m *model) page() {
 		m.titlebar()
 		v.Divider()
 		v.Column().Basis(0).Grow(1).FillWidth().Children(func() {
-			if m.updates.open {
-				m.updates.view()
+			if m.updates.modalOpen {
+				m.updates.updateModalView()
+				return
+			}
+			if m.updates.settingsOpen {
+				m.updates.settingsView()
 				return
 			}
 			if !m.Connected() {
 				m.resetUIOnDisconnect()
 				m.signIn()
+				return
+			}
+			if m.IsSearchActive() {
+				m.searchView()
 				return
 			}
 			t := m.ActiveTab()
@@ -55,8 +65,6 @@ func (m *model) page() {
 			switch t.Kind {
 			case workbench.TabDashboard:
 				m.dashboardView()
-			case workbench.TabSearch:
-				m.searchView()
 			default:
 				m.contentView(t)
 			}
@@ -69,6 +77,7 @@ func (m *model) resetUIOnDisconnect() {
 		Model:     m.Model,
 		updates:   m.updates,
 		strip:     m.strip,
+		grid:      m.grid,
 		views:     make(map[string]*tabViewState),
 		searchCat: "issues",
 	}
@@ -81,8 +90,12 @@ func (m *model) signIn() {
 			components.Row(func() {
 				components.Title("连接 Redmine")
 				v.Spacer()
-				if v.Button("关于").Ghost().Clicked() {
-					m.updates.open = true
+				if components.Hand(v.Button("设置").Ghost()).Clicked() {
+					m.updates.modalOpen = false
+					m.updates.settingsOpen = true
+					if m.updates.settingsTab == "" {
+						m.updates.settingsTab = "updates"
+					}
 				}
 			})
 			if m.Connecting {
@@ -106,7 +119,7 @@ func (m *model) signIn() {
 			if m.Err != "" {
 				v.Wrap(m.Err).FillWidth().Color(theme.Warn)
 			}
-			if v.Button("连接并打开工作台").FillWidth().Clicked() || submit {
+			if components.Hand(v.Button("连接并打开工作台").FillWidth()).Clicked() || submit {
 				m.Login()
 			}
 			components.Small("当前版本为只读预览，后续将逐步完善完整功能 · 预设按账号保存在本机")

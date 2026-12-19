@@ -300,6 +300,19 @@ func (m *Model) login(restoring bool) {
 }
 
 // RunSearch queries issue and/or wiki buckets depending on target ("all", "issues", "wiki").
+func (m *Model) ClearSearch() {
+	m.IssueResults.stop()
+	m.WikiResults.stop()
+	m.IssueResults.Busy = false
+	m.WikiResults.Busy = false
+	m.IssueResults.reset()
+	m.WikiResults.reset()
+	m.Query = r.Query{}
+	m.Applied = r.Query{}
+	m.Local = ""
+	m.SearchRan = false
+}
+
 func (m *Model) RunSearch(target string, next bool) {
 	c := m.client
 	if c == nil {

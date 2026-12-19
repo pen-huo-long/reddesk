@@ -28,7 +28,7 @@ func (m *model) saved() {
 			if m.editing != 0 {
 				action = "改名"
 			}
-			if (v.Button(action).Disabled(name == "").Clicked() || submitted) && name != "" {
+			if (components.Hand(v.Button(action).Disabled(name == "")).Clicked() || submitted) && name != "" {
 				if slices.ContainsFunc(m.Presets, func(p store.Preset) bool { return p.Name == name }) {
 					m.Message = "名称已存在，请换一个名称"
 				} else if m.editing > 0 {
@@ -52,11 +52,11 @@ func (m *model) saved() {
 				v.KeyInt(i + 1)
 				v.Column().FillWidth().Background(theme.White).Radius(7).Pad(10).Gap(6).Children(func() {
 					components.Row(func() {
-						if v.Button(p.Name).Ghost().Clicked() {
+						if components.Hand(v.Button(p.Name).Ghost()).Clicked() {
 							m.applyPreset(p)
 						}
 						v.Spacer()
-						if v.Button("查询").Label("查询 " + p.Name).Clicked() {
+						if components.Hand(v.Button("查询").Label("查询 " + p.Name)).Clicked() {
 							m.applyPreset(p)
 						}
 						pinWidgetID := "preset:" + p.Name
@@ -65,7 +65,7 @@ func (m *model) saved() {
 						if pinnedToDash {
 							pinTxt = "已在工作台"
 						}
-						if v.Button(pinTxt).Outline().Disabled(pinnedToDash).Label("钉到工作台 " + p.Name).Clicked() {
+						if components.Hand(v.Button(pinTxt).Outline().Disabled(pinnedToDash).Label("钉到工作台 " + p.Name)).Clicked() {
 							if m.AddWidget(store.Widget{
 								ID:     pinWidgetID,
 								Kind:   store.WidgetPreset,

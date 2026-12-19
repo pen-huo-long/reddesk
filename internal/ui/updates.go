@@ -5,8 +5,11 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+	"strings"
 
+	"github.com/vivaui/viva/gfx"
 	v "github.com/vivaui/viva/ui"
+	md "github.com/vivaui/viva/ui/markdown"
 
 	"reddesk/internal/buildinfo"
 	"reddesk/internal/ui/components"
@@ -15,18 +18,41 @@ import (
 )
 
 type updates struct {
-	ctx                             context.Context
-	post                            func(func()) bool
-	open, busy, installing, started bool
-	settings                        updater.Settings
-	release                         updater.Release
-	status                          string
-	deb                             bool
-	payload                         []byte
+	ctx                       context.Context
+	post                      func(func()) bool
+	settingsOpen              bool
+	settingsTab               string
+	modalOpen                 bool
+	busy, installing, started bool
+	settings                  updater.Settings
+	release                   updater.Release
+	status                    string
+	deb                       bool
+	payload                   []byte
+	changelogDoc              md.State
+	changelogTag              string
+	fetchLatest               func(context.Context, bool) (updater.Release, error)
+	currentVersion            string
+	allowInMock               bool
 }
 
 func (u *updates) supported() bool {
 	return buildinfo.Profile == "reddesk" && runtime.GOOS == "linux" && runtime.GOARCH == "amd64"
+}
+
+func (u *updates) version() string {
+	if u.currentVersion != "" {
+		return u.currentVersion
+	}
+	return buildinfo.Version
+}
+
+func (u *updates) hasUpdate() bool {
+	return u.release.Tag != "" && updater.Newer(u.release.Tag, u.version())
+}
+
+func (u *updates) showBadge() bool {
+	return u.hasUpdate() && u.release.Tag != u.settings.Skip
 }
 
 func (u *updates) init() {
@@ -34,13 +60,18 @@ func (u *updates) init() {
 		return
 	}
 	u.started = true
+	if u.settingsTab == "" {
+		u.settingsTab = "updates"
+	}
 	updater.Ready()
-	if !u.supported() {
+	if !u.supported() && !u.allowInMock {
 		return
 	}
-	u.deb = updater.SystemInstall()
+	if u.supported() {
+		u.deb = updater.SystemInstall()
+	}
 	u.settings = updater.Load()
-	if !u.settings.Manual && buildinfo.Version != "snapshot" {
+	if !u.settings.Manual && u.version() != "snapshot" {
 		u.check(false)
 	}
 }
@@ -51,8 +82,13 @@ func (u *updates) check(manual bool) {
 	}
 	u.busy = true
 	u.status = "正在检查更新…"
+	fetcher := u.fetchLatest
+	if fetcher == nil {
+		fetcher = updater.Latest
+	}
+	ver := u.version()
 	go func() {
-		r, err := updater.Latest(u.ctx, u.deb)
+		r, err := fetcher(u.ctx, u.deb)
 		u.post(func() {
 			u.busy = false
 			if err != nil {
@@ -64,15 +100,14 @@ func (u *updates) check(manual bool) {
 			switch {
 			case r.Tag == "":
 				u.status = "暂无已发布的正式版"
-			case buildinfo.Version == "snapshot":
+			case ver == "snapshot":
 				u.status = "本地构建请手动下载正式版"
-			case !updater.Newer(r.Tag, buildinfo.Version):
+			case !updater.Newer(r.Tag, ver):
 				u.status = "当前已是最新版本"
 			case !manual && r.Tag == u.settings.Skip:
-				u.status = "已跳过此版本"
+				u.status = "已跳过此版本 " + r.Tag
 			default:
-				u.open = true
-				u.status = "发现新版本"
+				u.status = "发现新版本 " + r.Tag
 				if u.settings.AutoDownload {
 					u.download()
 				}
@@ -83,10 +118,11 @@ func (u *updates) check(manual bool) {
 
 func (u *updates) download() {
 	r := u.release
+	ver := u.version()
 	u.busy = true
 	u.status = "正在验证发布签名…"
 	go func() {
-		payload, err := r.Download(u.ctx, buildinfo.Version, func(n int64) {
+		payload, err := r.Download(u.ctx, ver, func(n int64) {
 			u.post(func() { u.status = fmt.Sprintf("正在下载并校验… %d%%", 100*n/r.Size) })
 		})
 		u.post(func() {
@@ -124,78 +160,196 @@ func (u *updates) save() {
 	}
 }
 
-func (u *updates) view() {
+func (u *updates) changelogView(notes string) {
+	if strings.TrimSpace(notes) == "" {
+		components.Small("本次发布未附带更新说明")
+		return
+	}
+	if u.changelogTag != u.release.Tag || u.changelogDoc.Source != notes {
+		u.changelogTag = u.release.Tag
+		u.changelogDoc.Source = notes
+		u.changelogDoc.Style = md.Style{Size: 14, LineHeight: 22}
+		u.changelogDoc.Relayout()
+	}
+	v.Scroll().MaxHeight(340).FillWidth().AlwaysScrollbars().Background(theme.Faint).Radius(8).Pad(12).Children(func() {
+		h := max(float32(48), u.changelogDoc.Height())
+		box := md.View("更新日志", &u.changelogDoc).FillWidth().Height(h).Shrink(0)
+		box.HitWith(box.N().ID, "更新日志", gfx.HitOptions{
+			Role:   gfx.RoleGroup,
+			Cursor: gfx.PointerCursorText,
+		}).DrawOver(func(d *v.DrawContext) {
+			if max(float32(48), u.changelogDoc.Height()) != h {
+				d.Frame.RequestRelayout()
+			}
+		})
+	})
+}
+
+func (u *updates) updateActions(inModal bool) {
+	if !u.hasUpdate() {
+		return
+	}
+	components.Row(func() {
+		if !u.busy {
+			if components.Secondary("跳过此版本") {
+				u.settings.Skip = u.release.Tag
+				u.save()
+				u.status = "已跳过此版本 " + u.release.Tag
+				if inModal {
+					u.modalOpen = false
+				}
+			}
+			if inModal {
+				if components.Secondary("稍后提醒") {
+					u.modalOpen = false
+				}
+				if components.Secondary("打开更新设置") {
+					u.modalOpen = false
+					u.settingsOpen = true
+					u.settingsTab = "updates"
+				}
+			}
+		}
+		v.Spacer()
+		if !u.busy {
+			if u.payload == nil {
+				if components.Hand(v.Button("下载更新")).Clicked() {
+					u.download()
+				}
+			} else {
+				label := "安装并重启"
+				if u.deb {
+					label = "授权安装并重启"
+				}
+				if components.Hand(v.Button(label)).Clicked() {
+					u.install()
+				}
+			}
+		}
+	})
+}
+
+func (u *updates) updateModalView() {
 	v.Column().Fill().Items(v.Center).Justify(v.Center).Background(theme.Faint).Children(func() {
-		v.Column().Width(640).Pad(24).Radius(12).Gap(14).Background(theme.White).Children(func() {
+		v.Column().Width(700).Pad(24).Radius(12).Gap(14).Background(theme.White).Border(1, theme.Border).Children(func() {
 			components.Row(func() {
-				components.Title("关于与更新")
+				v.Text("发现新版本").FontSize(20).Bold().Color(theme.Success)
 				v.Spacer()
-				if v.Button("返回").Ghost().Disabled(u.installing).Clicked() {
-					u.open = false
+				if components.Hand(v.Button("关闭").Ghost().Disabled(u.installing)).Clicked() {
+					u.modalOpen = false
 				}
 			})
-			v.Text(buildinfo.Title + " · " + buildinfo.Version)
-			if !u.supported() {
-				components.Small("开发、模拟及不支持的平台已关闭在线更新")
+			r := u.release
+			if r.Tag != "" {
+				v.Text(fmt.Sprintf("当前版本 %s  →  最新版本 %s  ·  %.1f MiB", u.version(), r.Tag, float64(r.Size)/(1<<20))).Bold()
+				u.changelogView(r.Notes)
+			}
+			if u.status != "" {
+				v.Wrap(u.status).FillWidth().Color(theme.Accent)
+			}
+			u.updateActions(true)
+			v.Divider()
+			components.Row(func() {
+				components.Small("手动下载 · " + updater.Releases)
+				v.Spacer()
+				if components.Secondary("复制下载地址") {
+					if v.SetClipboardText(updater.Releases) != nil {
+						u.status = "无法访问剪贴板"
+					} else {
+						u.status = "已复制下载地址"
+					}
+				}
+			})
+		})
+	})
+}
+
+func (u *updates) settingsView() {
+	if u.settingsTab == "" {
+		u.settingsTab = "updates"
+	}
+	v.Column().Fill().Items(v.Center).Justify(v.Center).Background(theme.Faint).Children(func() {
+		v.Column().Width(720).Pad(24).Radius(12).Gap(14).Background(theme.White).Border(1, theme.Border).Children(func() {
+			components.Row(func() {
+				components.Title("设置")
+				v.Spacer()
+				if components.Hand(v.Button("返回").Ghost().Disabled(u.installing)).Clicked() {
+					u.settingsOpen = false
+				}
+			})
+			v.Tabs(&u.settingsTab, []string{"updates", "about"}, func(t string) string {
+				if t == "about" {
+					return "关于"
+				}
+				return "更新设置"
+			}).FillWidth()
+
+			if u.settingsTab == "about" {
+				v.Column().FillWidth().Gap(12).PadTop(4).Children(func() {
+					components.Row(func() {
+						v.Row().Size(36, 36).Draw(drawAppLogo)
+						v.Column().Gap(2).Children(func() {
+							v.Text(buildinfo.Title).FontSize(18).Bold().Color(theme.Accent)
+							components.Small(fmt.Sprintf("当前版本 %s · %s", u.version(), buildinfo.Profile))
+						})
+					})
+					v.Wrap("RedDesk 面向 Redmine 桌面高效浏览与协作，当前版本专注于界面体验优化，后续将逐步完善完整功能。").FillWidth()
+					v.Divider()
+					components.Row(func() {
+						components.Small("发布页面 · " + updater.Releases)
+						v.Spacer()
+						if components.Secondary("复制下载地址") {
+							if v.SetClipboardText(updater.Releases) != nil {
+								u.status = "无法访问剪贴板"
+							} else {
+								u.status = "已复制下载地址"
+							}
+						}
+					})
+				})
 				return
 			}
-			if u.deb {
-				components.Small("系统安装 · 自动下载后仍需确认，管理员授权由系统处理")
-			}
-			before := u.settings
-			auto := !before.Manual
-			components.Row(func() {
-				v.Checkbox(&auto, "启动时检查更新")
-				v.Checkbox(&u.settings.AutoDownload, "自动下载已签名的新版")
-			})
-			u.settings.Manual = !auto
-			if before != u.settings {
-				u.save()
-			}
-			if r := u.release; r.Tag != "" {
-				v.Text(fmt.Sprintf("最新版本 %s  ·  %.1f MiB", r.Tag, float64(r.Size)/(1<<20))).Bold()
-				if r.Notes != "" {
-					v.Paragraph(r.Notes, 6).FillWidth()
+
+			// 更新设置
+			v.Column().FillWidth().Gap(12).PadTop(4).Children(func() {
+				v.Text(fmt.Sprintf("当前版本：%s", u.version())).Bold()
+				if !u.supported() && !u.allowInMock {
+					components.Small("开发、模拟及不支持的平台已关闭在线更新")
+					return
 				}
-			}
-			v.Wrap(u.status).FillWidth().Color(theme.Accent)
-			components.Row(func() {
-				if v.Button("检查更新").Outline().Disabled(u.busy).Clicked() {
-					u.check(true)
+				if u.deb {
+					components.Small("系统安装 · 自动下载后仍需确认，管理员授权由系统处理")
 				}
-				if updater.Newer(u.release.Tag, buildinfo.Version) && !u.busy {
-					if components.Secondary("跳过此版本") {
-						u.settings.Skip = u.release.Tag
-						u.save()
-						u.open = false
+				before := u.settings
+				auto := !before.Manual
+				v.Checkbox(&auto, "启动时自动检测更新")
+				v.Checkbox(&u.settings.AutoDownload, "发现新版本时自动下载已签名安装包")
+				u.settings.Manual = !auto
+				if before != u.settings {
+					u.save()
+				}
+				components.Row(func() {
+					if components.Hand(v.Button("立即检查更新").Outline().Disabled(u.busy)).Clicked() {
+						u.check(true)
 					}
-					if components.Secondary("稍后") {
-						u.open = false
-					}
-					v.Spacer()
-					if u.payload == nil {
-						if v.Button("下载更新").Clicked() {
-							u.download()
-						}
-					} else {
-						label := "安装并重启"
-						if u.deb {
-							label = "授权安装并重启"
-						}
-						if v.Button(label).Clicked() {
-							u.install()
+					if u.settings.Skip != "" {
+						if components.Secondary("恢复提醒 " + u.settings.Skip) {
+							u.settings.Skip = ""
+							u.save()
+							u.status = "已恢复版本更新提醒"
 						}
 					}
+				})
+				if u.status != "" {
+					v.Wrap(u.status).FillWidth().Color(theme.Accent)
+				}
+				if u.hasUpdate() {
+					v.Divider()
+					v.Text(fmt.Sprintf("发现新版本 %s  ·  %.1f MiB", u.release.Tag, float64(u.release.Size)/(1<<20))).Bold().Color(theme.Success)
+					u.changelogView(u.release.Notes)
+					u.updateActions(false)
 				}
 			})
-			components.Small("手动下载 · " + updater.Releases)
-			if components.Secondary("复制下载地址") {
-				if v.SetClipboardText(updater.Releases) != nil {
-					u.status = "无法访问剪贴板"
-				} else {
-					u.status = "已复制下载地址"
-				}
-			}
 		})
 	})
 }

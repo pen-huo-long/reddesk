@@ -3,6 +3,7 @@
 package ui
 
 import (
+	"context"
 	"math"
 	"strings"
 	"testing"
@@ -12,9 +13,12 @@ import (
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/headless"
 	"github.com/vivaui/viva/keymap"
-
 	v "github.com/vivaui/viva/ui"
+	"github.com/vivaui/viva/ui/desktop"
 
+	"reddesk/internal/buildinfo"
+	"reddesk/internal/updater"
+	"reddesk/internal/workbench"
 	"reddesk/tools/mockserver"
 )
 
@@ -84,15 +88,35 @@ func TestTitlebarAndDashboard(t *testing.T) {
 		}
 	}
 
-	// 2. 自定义模块增删与排序
-	click("自定义模块")
-	expect("工作台模块配置")
-	click("+ 我创建的问题")
+	// 2. 自定义方格布局（无旧版“工作台模块配置”）：添加模块、检查编辑器控件与光标、移除模块
+	click("自定义布局")
+	expect("拖动模块移动位置")
+	for _, tx := range w.Snapshot().Texts {
+		if tx.Value == "工作台模块配置" {
+			t.Fatalf("legacy customizePanel should be replaced by grid editor")
+		}
+	}
+	if h, err := w.Locate("自定义布局"); err == nil && h.Cursor != gfx.PointerCursorHand {
+		t.Fatalf("clickable button should use PointerCursorHand")
+	}
+	click("+ 添加模块")
+	click("我创建的问题")
 	expect("我创建的问题")
+	if _, err := w.Locate("移动 我创建的问题"); err != nil {
+		t.Fatalf("missing grid move handle: %v", err)
+	}
+	if _, err := w.Locate("缩放 我创建的问题"); err != nil {
+		t.Fatalf("missing grid resize handle: %v", err)
+	}
 	click("移除 我创建的问题")
 	click("完成自定义")
 
-	// 3. 点击工作台中的工单打开对应阅读标签页
+	// 3. 点击工作台中的工单打开对应阅读标签页，并检查工单按钮具备手型光标
+	if rowHit, err := w.Locate("#8042 网络重连后进度未更新"); err != nil {
+		t.Fatalf("missing #8042 row hit: %v", err)
+	} else if rowHit.Cursor != gfx.PointerCursorHand {
+		t.Fatalf("expected #8042 row cursor PointerCursorHand, got %v", rowHit.Cursor)
+	}
 	click("#8042 网络重连后进度未更新")
 	expect("任务属性")
 }
@@ -111,6 +135,12 @@ func TestSearchCategoriesAndPresets(t *testing.T) {
 	expect("本周工时")
 	click("搜索")
 	expect("尚未执行搜索")
+	// 搜索按钮作为固定入口，不新增独立“搜索”标签页
+	for _, h := range w.Snapshot().Hits {
+		if h.Role == gfx.RoleTab && h.Label == "搜索" {
+			t.Fatalf("search view must not add a standalone tab")
+		}
+	}
 
 	// 搜索关键词同时分类展示问题与 Wiki
 	click("textfield:搜索")
@@ -121,6 +151,13 @@ func TestSearchCategoriesAndPresets(t *testing.T) {
 	click("Wiki  1")
 	expect("恢复排障手册")
 	click("问题  1")
+	expect("网络重连后进度未更新")
+
+	// 切回工作台再点回搜索，结果应完整保留
+	click("我的工作台")
+	expect("本周工时")
+	click("搜索")
+	expect("问题  1")
 	expect("网络重连后进度未更新")
 
 	// 多选筛选 + 已选显示 + 保存预设 + 钉到工作台 + 查询 + 跨重连持久化
@@ -142,13 +179,18 @@ func TestSearchCategoriesAndPresets(t *testing.T) {
 	click("查询 Today")
 	expect("网络重连后进度未更新")
 
+	// 点击“清空”后恢复未执行搜索状态
+	click("清空")
+	expect("尚未执行搜索")
+
 	click("我的工作台")
 	expect("预设：Today")
 
-	// 头像菜单 -> 关于与更新 -> 断开连接与重连
+	// 头像菜单 -> 设置 -> 更新设置 -> 断开连接与重连
 	click("用户菜单")
-	click("关于与更新")
-	expect("关于与更新")
+	click("设置")
+	expect("更新设置")
+	expect("开发、模拟及不支持的平台已关闭在线更新")
 	click("返回")
 	click("用户菜单")
 	click("断开连接")
@@ -220,8 +262,33 @@ func TestTabsLifecycleAndCleanup(t *testing.T) {
 		t.Fatalf("expected tab hover tooltip with full title, got %q (want substring from %q)", tipText, fullTitle8031)
 	}
 
-	// 固定 #8042 标签后，中键点击无法关闭
+	// 拖拽标签 #8031 到 #8042 左侧，验证左右拖动调整顺序
 	hit8042, err := w.Locate("#8042 网络重连后进度未更新")
+	check(err)
+	check(w.Press(hit8031.Bounds.X+hit8031.Bounds.Width/2, hit8031.Bounds.Y+hit8031.Bounds.Height/2))
+	check(w.Move(hit8042.Bounds.X+10, hit8042.Bounds.Y+hit8042.Bounds.Height/2))
+	check(w.Release(hit8042.Bounds.X+10, hit8042.Bounds.Y+hit8042.Bounds.Height/2))
+	check(w.Frame())
+	idx8031, idx8042 := -1, -1
+	tabPos := 0
+	for _, h := range w.Snapshot().Hits {
+		if h.Role != gfx.RoleTab {
+			continue
+		}
+		if strings.HasPrefix(h.Label, "#8031") {
+			idx8031 = tabPos
+		}
+		if strings.HasPrefix(h.Label, "#8042") {
+			idx8042 = tabPos
+		}
+		tabPos++
+	}
+	if idx8031 < 0 || idx8042 < 0 || idx8031 >= idx8042 {
+		t.Fatalf("expected #8031 dragged left of #8042, got idx8031=%d idx8042=%d", idx8031, idx8042)
+	}
+
+	// 固定 #8042 标签后，中键点击无法关闭
+	hit8042, err = w.Locate("#8042 网络重连后进度未更新")
 	check(err)
 	check(w.RightClick(hit8042.Bounds.X+hit8042.Bounds.Width/2, hit8042.Bounds.Y+hit8042.Bounds.Height/2))
 	click("固定标签")
@@ -254,7 +321,7 @@ func TestTabsLifecycleAndCleanup(t *testing.T) {
 		}
 	}
 
-	// 打开搜索标签页后测试“清理全部未固定”：搜索关闭但常驻首个“我的工作台”保持保留
+	// 切到搜索页后再测试“清理全部未固定”：打开的临时标签关闭但常驻首个“我的工作台”保持保留
 	click("搜索")
 	expect("尚未执行搜索")
 	hit8042, err = w.Locate("#8042 网络重连后进度未更新")
@@ -266,7 +333,7 @@ func TestTabsLifecycleAndCleanup(t *testing.T) {
 		if h.Role == gfx.RoleTab {
 			tabLabels = append(tabLabels, h.Label)
 			if h.Label == "搜索" {
-				t.Fatalf("unpinned search tab should be closed by cleanup")
+				t.Fatalf("search view must not appear as a tab")
 			}
 		}
 	}
@@ -341,6 +408,13 @@ func TestRichReadingAndDetails(t *testing.T) {
 		}
 	}
 
+	// 3.5 验证详情富文本控件悬停使用输入光标（PointerCursorText）
+	if richHit, err := w.Locate("富文本 描述"); err != nil {
+		t.Fatalf("missing rich text hit: %v", err)
+	} else if richHit.Cursor != gfx.PointerCursorText {
+		t.Fatalf("expected rich text cursor PointerCursorText, got %v", richHit.Cursor)
+	}
+
 	// 4. 验证富文本区可拖拽选中并通过 Primary+C 复制
 	var targetRect gfx.Rect
 	for _, tx := range snap.Texts {
@@ -396,4 +470,75 @@ func TestRichReadingAndDetails(t *testing.T) {
 	check(w.ClickLabel("附件  3"))
 	expect("progress.png")
 	expect("clipboard-202612021115-udogd.png")
+}
+
+func TestUpdatesSettingsAndBadge(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	s := mockserver.Start()
+	t.Cleanup(s.Close)
+
+	delivery := &app.Delivery{}
+	m := &model{
+		Model:     workbench.New(t.Context(), delivery.Post, "", "", s.Client),
+		auto:      true,
+		strip:     newTabStrip(),
+		grid:      newDashboardGrid(),
+		views:     make(map[string]*tabViewState),
+		searchCat: "issues",
+	}
+	m.updates = &updates{
+		ctx:            t.Context(),
+		post:           delivery.Post,
+		allowInMock:    true,
+		currentVersion: "v0.2.5",
+		fetchLatest: func(context.Context, bool) (updater.Release, error) {
+			return updater.Release{
+				Tag:   "v0.2.6",
+				Size:  7 << 20,
+				Notes: "### 新增\n- 完整更新日志第一条\n- 完整更新日志第二条\n- 完整更新日志第三条\n- 完整更新日志第四条\n- 完整更新日志第五条\n- 完整更新日志第六条\n- 完整更新日志第七条\n- 最后一条更新日志项",
+			}, nil
+		},
+	}
+	light := gfx.LightTheme()
+	page := v.NewPage(v.PageConfig{View: m.page, Theme: &light})
+	cfg := desktop.Configure(page, app.Config{
+		Title:          buildinfo.Title,
+		Width:          1280,
+		Height:         850,
+		WindowMode:     app.WindowCustomTitlebar,
+		TitlebarHeight: titlebarHeight,
+		Delivery:       delivery,
+	})
+	w, err := headless.Open(cfg, nil, headless.Options{ReferenceText: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { w.Close() })
+
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("%v\n%v", err, w.Texts())
+		}
+	}
+	expect := func(text string) { t.Helper(); check(w.Expect("text", text, "within", "3000")) }
+
+	// 默认后台静默检测更新：不打断工作台，只在右上角点亮高亮更新按钮
+	expect("本周工时")
+	expect("更新 v0.2.6")
+	badge, err := w.Locate("发现新版本")
+	check(err)
+	if badge.Cursor != gfx.PointerCursorHand {
+		t.Fatalf("expected update badge cursor PointerCursorHand, got %v", badge.Cursor)
+	}
+
+	// 点击高亮更新按钮展开新版本详情、完整 changelog 与操作选项
+	check(w.ClickLabel("发现新版本"))
+	expect("当前版本 v0.2.5  →  最新版本 v0.2.6")
+	expect("最后一条更新日志项")
+	expect("跳过此版本")
+	expect("下载更新")
+	check(w.ClickLabel("打开更新设置"))
+	expect("更新设置")
+	expect("启动时自动检测更新")
 }

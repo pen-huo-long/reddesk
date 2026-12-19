@@ -16,7 +16,7 @@ func (m *model) searchView() {
 	v.Column().Fill().PadX(24).PadY(18).Gap(12).Children(func() {
 		components.Row(func() {
 			submitted := v.TextField(&m.Query.Text, "搜索", "关键词、#编号、工单或 Wiki 链接").Grow(1).Submitted()
-			if v.Button("搜索").Clicked() || submitted {
+			if components.Hand(v.Button("搜索")).Clicked() || submitted {
 				m.searchPanel = ""
 				m.filterOpens = filterOpens{}
 				m.RunSearch("all", false)
@@ -32,12 +32,19 @@ func (m *model) searchView() {
 					m.filterSearch = ""
 				}
 			}
+			hasContent := m.SearchRan || strings.TrimSpace(m.Query.Text) != "" || m.Query.HasFilters() || m.Local != ""
+			if components.Hand(v.Button("清空").Outline().Disabled(!hasContent)).Clicked() {
+				m.ClearSearch()
+				m.searchPanel = ""
+				m.filterOpens = filterOpens{}
+				m.filterSearch = ""
+			}
 		})
 
 		if m.Message != "" {
 			components.Row(func() {
 				v.Wrap(m.Message).Grow(1).Color(theme.Accent)
-				if v.Button("×").Ghost().Clicked() {
+				if components.Hand(v.Button("×").Ghost()).Clicked() {
 					m.Message = ""
 				}
 			})
@@ -101,7 +108,7 @@ func (m *model) searchBucketView(target string, b *workbench.SearchBucket) {
 			components.Small(fmt.Sprintf("已载入 %d 项 · 已查 %d / %d", len(b.Rows), b.Offset, b.Total))
 		}
 		v.Spacer()
-		if m.SearchRan && v.Button("刷新").Ghost().Disabled(b.Busy).Clicked() {
+		if m.SearchRan && components.Hand(v.Button("刷新").Ghost().Disabled(b.Busy)).Clicked() {
 			m.Query = m.Applied.Clone()
 			m.RunSearch(target, false)
 		}
@@ -130,7 +137,7 @@ func (m *model) searchBucketView(target string, b *workbench.SearchBucket) {
 			m.searchResultRow(row)
 		}
 		if b.More {
-			if v.Button("加载下一页").Outline().Disabled(b.Busy).FillWidth().Clicked() {
+			if components.Hand(v.Button("加载下一页").Outline().Disabled(b.Busy).FillWidth()).Clicked() {
 				m.RunSearch(target, true)
 			}
 		}
@@ -142,7 +149,7 @@ func (m *model) searchResultRow(row r.Row) {
 	if row.ID > 0 {
 		label = fmt.Sprintf("#%d %s", row.ID, row.Title)
 	}
-	btn := v.ButtonBase(label).FillWidth().Background(theme.Faint).Radius(8).Pad(12).Children(func() {
+	btn := components.HoverCard(v.ButtonBase(label).FillWidth().Background(theme.Faint).Radius(8).Pad(12)).Children(func() {
 		v.Column().FillWidth().Gap(4).Children(func() {
 			components.Row(func() {
 				tag := row.Kind

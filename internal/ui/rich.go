@@ -327,7 +327,11 @@ func (m *model) rich(state *tabViewState, id, src string, attachments []r.Attach
 	}
 	h := max(float32(24), doc.Height())
 	imageCount := len(doc.images)
-	box := md.View("富文本 "+id, &doc.State).FillWidth().Height(h).Shrink(0).DrawOver(func(d *v.DrawContext) {
+	box := md.View("富文本 "+id, &doc.State).FillWidth().Height(h).Shrink(0)
+	box = box.HitWith(box.N().ID, "富文本 "+id, gfx.HitOptions{
+		Role:   gfx.RoleGroup,
+		Cursor: gfx.PointerCursorText,
+	}).DrawOver(func(d *v.DrawContext) {
 		doc.controlID = d.Node.ID
 		if max(float32(24), doc.Height()) != h || imageCount != len(doc.images) {
 			d.Frame.RequestRelayout()

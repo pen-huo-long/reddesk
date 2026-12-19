@@ -5,7 +5,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/vivaui/viva/gfx"
 	v "github.com/vivaui/viva/ui"
 
 	r "reddesk/internal/redmine"
@@ -117,7 +116,10 @@ func (m *model) multiPick(open *bool, label string, selected *[]int, options []f
 	display := selectedLabel(*selected, allOpts)
 	components.Row(func() {
 		v.Text(label).Width(64).Shrink(0)
-		btn = v.ButtonBase("选择"+label).Basis(0).Grow(1).Background(theme.White).Border(1, gfx.RGB(203, 213, 225)).Radius(6).PadX(10).PadY(6).Children(func() {
+		btn = components.Hoverable(
+			v.ButtonBase("选择"+label).Basis(0).Grow(1).Background(theme.White).Border(1, theme.Border).Radius(6).PadX(10).PadY(6),
+			theme.Hover, theme.Press,
+		).Children(func() {
 			v.Row().FillWidth().Items(v.Center).Gap(6).Children(func() {
 				if len(*selected) == 0 {
 					v.Text(display).Muted().Ellipsis().Grow(1)
@@ -150,7 +152,10 @@ func (m *model) multiPick(open *bool, label string, selected *[]int, options []f
 						for j := i; j < min(i+2, len(selectedIDs)); j++ {
 							id := selectedIDs[j]
 							name := optionName(id, allOpts)
-							chip := v.ButtonBase(name + " ×").Basis(0).Grow(1).Background(theme.Blue).Radius(5).PadX(6).PadY(3).Children(func() {
+							chip := components.Hoverable(
+								v.ButtonBase(name+" ×").Basis(0).Grow(1).Background(theme.Blue).Radius(5).PadX(6).PadY(3),
+								theme.BlueHover, theme.Press,
+							).Children(func() {
 								v.Text(name + " ×").FontSize(12).Color(theme.Accent).Ellipsis()
 							})
 							if chip.Clicked() {
@@ -177,7 +182,10 @@ func (m *model) multiPick(open *bool, label string, selected *[]int, options []f
 					bg = theme.Blue
 					mark = "☑"
 				}
-				row := v.ButtonBase(opt.Name).FillWidth().PadX(8).PadY(5).Radius(6).Background(bg).Children(func() {
+				row := components.Hoverable(
+					v.ButtonBase(opt.Name).FillWidth().PadX(8).PadY(5).Radius(6).Background(bg),
+					theme.Blue, theme.BlueHover,
+				).Children(func() {
 					v.Row().FillWidth().Items(v.Center).Gap(8).Children(func() {
 						v.Text(mark).Color(theme.Accent)
 						v.Text(opt.Name).Ellipsis().Grow(1)
@@ -192,11 +200,11 @@ func (m *model) multiPick(open *bool, label string, selected *[]int, options []f
 			}
 		})
 		components.Row(func() {
-			if v.Button("清空").Ghost().Clicked() {
+			if components.Hand(v.Button("清空").Ghost()).Clicked() {
 				*selected = nil
 			}
 			v.Spacer()
-			if v.Button("完成").Clicked() {
+			if components.Hand(v.Button("完成")).Clicked() {
 				*open = false
 			}
 		})
@@ -355,7 +363,10 @@ func (m *model) selectedFilterChips(q *r.Query) {
 				for j := i; j < min(i+4, len(items)); j++ {
 					it := items[j]
 					v.Key(it.key)
-					chip := v.ButtonBase(it.label + " ×").Background(theme.Blue).Radius(6).PadX(8).PadY(4).Children(func() {
+					chip := components.Hoverable(
+						v.ButtonBase(it.label+" ×").Background(theme.Blue).Radius(6).PadX(8).PadY(4),
+						theme.BlueHover, theme.Press,
+					).Children(func() {
 						v.Text(it.label + " ×").FontSize(12).Color(theme.Accent)
 					})
 					if chip.Clicked() {
@@ -433,7 +444,7 @@ func (m *model) filters() {
 		})
 
 		components.Row(func() {
-			if v.Button("应用筛选").Clicked() {
+			if components.Hand(v.Button("应用筛选")).Clicked() {
 				m.filterOpens = filterOpens{}
 				m.searchPanel = ""
 				m.RunSearch("all", false)

@@ -161,11 +161,48 @@ func (m *Model) AddWidget(w store.Widget) bool {
 	if slices.ContainsFunc(m.Widgets, func(item store.Widget) bool { return item.ID == w.ID }) {
 		return false
 	}
+	defCol, defRow := store.DefaultSpan(w.Kind)
+	if w.ColSpan <= 0 {
+		w.ColSpan = defCol
+	}
+	if w.RowSpan <= 0 {
+		w.RowSpan = defRow
+	}
+	if !store.CanPlaceWidget(m.Widgets, w, "") {
+		w.Col, w.Row = store.FindFreeSlot(m.Widgets, w.ColSpan, w.RowSpan)
+	}
 	next := append(slices.Clone(m.Widgets), w)
 	if !m.SaveWidgets(next) {
 		return false
 	}
 	m.RefreshWidget(w.ID)
+	return true
+}
+
+func (m *Model) UpdateWidgetLayout(id string, col, row, colSpan, rowSpan int) bool {
+	idx := slices.IndexFunc(m.Widgets, func(item store.Widget) bool { return item.ID == id })
+	if idx < 0 {
+		return false
+	}
+	cand := m.Widgets[idx]
+	cand.Col = col
+	cand.Row = row
+	cand.ColSpan = colSpan
+	cand.RowSpan = rowSpan
+	if !store.CanPlaceWidget(m.Widgets, cand, id) {
+		return false
+	}
+	next := slices.Clone(m.Widgets)
+	next[idx] = cand
+	return m.SaveWidgets(next)
+}
+
+func (m *Model) ResetWidgets() bool {
+	defaults := store.DefaultWidgets()
+	if !m.SaveWidgets(defaults) {
+		return false
+	}
+	m.RefreshAllWidgets()
 	return true
 }
 

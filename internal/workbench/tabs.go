@@ -80,7 +80,14 @@ func (m *Model) findTab(key string) *Tab {
 	return nil
 }
 
+func (m *Model) IsSearchActive() bool {
+	return m.ActiveKey == SearchKey
+}
+
 func (m *Model) ActiveTab() *Tab {
+	if m.ActiveKey == SearchKey {
+		return nil
+	}
 	if t := m.findTab(m.ActiveKey); t != nil {
 		return t
 	}
@@ -137,14 +144,48 @@ func (m *Model) OpenDashboard() *Tab {
 	return t
 }
 
-func (m *Model) OpenSearch() *Tab {
-	if t := m.findTab(SearchKey); t != nil {
-		m.ActivateTab(SearchKey)
-		return t
+func (m *Model) OpenSearch() {
+	m.ActiveKey = SearchKey
+	m.mru = slices.DeleteFunc(m.mru, func(k string) bool { return k == SearchKey })
+	m.mru = append(m.mru, SearchKey)
+}
+
+func (m *Model) MoveTab(key string, targetIndex int) bool {
+	from := -1
+	for i, t := range m.Tabs {
+		if t.Key == key {
+			from = i
+			break
+		}
 	}
-	t := &Tab{Key: SearchKey, Kind: TabSearch, Title: "搜索"}
-	m.insertTab(t, false)
-	return t
+	if from < 0 || m.Tabs[from].Permanent() {
+		return false
+	}
+	permEnd := 0
+	for permEnd < len(m.Tabs) && m.Tabs[permEnd].Permanent() {
+		permEnd++
+	}
+	pinnedEnd := permEnd
+	for pinnedEnd < len(m.Tabs) && m.Tabs[pinnedEnd].Pinned {
+		pinnedEnd++
+	}
+	low, high := pinnedEnd, len(m.Tabs)-1
+	if m.Tabs[from].Pinned {
+		low, high = permEnd, pinnedEnd-1
+	}
+	if targetIndex < low {
+		targetIndex = low
+	}
+	if targetIndex > high {
+		targetIndex = high
+	}
+	if targetIndex == from {
+		return false
+	}
+	t := m.Tabs[from]
+	m.Tabs = slices.Delete(m.Tabs, from, from+1)
+	m.Tabs = slices.Insert(m.Tabs, targetIndex, t)
+	return true
 }
 
 func (m *Model) OpenRow(row r.Row, afterActive bool) *Tab {
@@ -295,7 +336,7 @@ func (m *Model) CloseTab(key string, force bool) bool {
 	if m.ActiveKey == key {
 		nextKey := ""
 		for i := len(m.mru) - 1; i >= 0; i-- {
-			if m.findTab(m.mru[i]) != nil {
+			if m.mru[i] == SearchKey || m.findTab(m.mru[i]) != nil {
 				nextKey = m.mru[i]
 				break
 			}
@@ -385,8 +426,6 @@ func (m *Model) ReopenClosed(index int) *Tab {
 	switch c.Kind {
 	case TabDashboard:
 		return m.OpenDashboard()
-	case TabSearch:
-		return m.OpenSearch()
 	case TabIssue, TabWiki:
 		t := m.OpenRow(c.Row, false)
 		if t != nil && c.Pinned && !t.Pinned {

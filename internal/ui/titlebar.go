@@ -10,6 +10,7 @@ import (
 	"github.com/vivaui/viva/gfx"
 	v "github.com/vivaui/viva/ui"
 
+	"reddesk/internal/ui/components"
 	"reddesk/internal/ui/theme"
 	"reddesk/internal/workbench"
 )
@@ -43,6 +44,11 @@ var (
 	logoCheckIcon = gfx.Icon{ViewBox: 128, Stroke: 11, Cap: gfx.CapRound, Join: gfx.JoinRound, Commands: []gfx.PathCommand{
 		gfx.MoveTo(47, 64), gfx.LineTo(59, 76), gfx.LineTo(82, 51),
 	}}
+	titleUpdateIcon = gfx.Icon{ViewBox: 24, Stroke: 2.3, Cap: gfx.CapRound, Join: gfx.JoinRound, Commands: []gfx.PathCommand{
+		gfx.MoveTo(12, 4), gfx.LineTo(12, 15),
+		gfx.MoveTo(7.5, 10.5), gfx.LineTo(12, 15), gfx.LineTo(16.5, 10.5),
+		gfx.MoveTo(5, 19), gfx.LineTo(19, 19),
+	}}
 )
 
 const (
@@ -61,12 +67,14 @@ const (
 	tabActionActivate
 	tabActionClose
 	tabActionContext
+	tabActionMove
 )
 
 type tabStripEvent struct {
-	kind tabStripAction
-	key  string
-	rect gfx.Rect
+	kind   tabStripAction
+	key    string
+	target int
+	rect   gfx.Rect
 }
 
 type tabStrip struct {
@@ -79,6 +87,11 @@ type tabStrip struct {
 	hoverPart int
 	rects     []gfx.Rect
 	pending   tabStripEvent
+
+	pressKey string
+	pressX   float32
+	dragging bool
+	dragX    float32
 
 	handlers v.Handlers
 	drawFn   func(*v.DrawContext)
@@ -157,6 +170,30 @@ func (s *tabStrip) scroll(event gfx.ScrollEvent) gfx.EventResult {
 	return gfx.EventResult{Handled: s.offset != before, Repaint: s.offset != before}
 }
 
+func (s *tabStrip) tabIndexByKey(key string) int {
+	for i, t := range s.tabs {
+		if t.Key == key {
+			return i
+		}
+	}
+	return -1
+}
+
+func (s *tabStrip) moveBounds(idx int) (low, high int) {
+	permEnd := 0
+	for permEnd < len(s.tabs) && s.tabs[permEnd].Permanent() {
+		permEnd++
+	}
+	pinnedEnd := permEnd
+	for pinnedEnd < len(s.tabs) && s.tabs[pinnedEnd].Pinned {
+		pinnedEnd++
+	}
+	if s.tabs[idx].Pinned {
+		return permEnd, pinnedEnd - 1
+	}
+	return pinnedEnd, len(s.tabs) - 1
+}
+
 func (s *tabStrip) pointer(event gfx.PointerEvent) gfx.EventResult {
 	parts := s.handlers.Parts()
 	part, on := event.Target.In(parts)
@@ -168,6 +205,33 @@ func (s *tabStrip) pointer(event gfx.PointerEvent) gfx.EventResult {
 		s.hoverPart = -1
 		return gfx.EventResult{Repaint: true}
 	case gfx.PointerMove:
+		if s.pressKey != "" {
+			if !s.dragging && math.Abs(float64(event.X-s.pressX)) >= 6 {
+				s.dragging = true
+			}
+			if s.dragging {
+				s.dragX = event.X
+				cur := s.tabIndexByKey(s.pressKey)
+				if cur >= 0 && !s.tabs[cur].Permanent() && cur < len(s.rects) {
+					low, high := s.moveBounds(cur)
+					target := cur
+					for i := low; i <= high && i < len(s.rects); i++ {
+						mid := s.rects[i].X + s.rects[i].Width/2
+						if i < cur && event.X < mid {
+							target = i
+							break
+						}
+						if i > cur && event.X > mid {
+							target = i
+						}
+					}
+					if target != cur {
+						s.pending = tabStripEvent{kind: tabActionMove, key: s.pressKey, target: target}
+					}
+				}
+				return gfx.EventResult{Handled: true, Repaint: true}
+			}
+		}
 		hover := -1
 		if on {
 			hover = part
@@ -177,6 +241,15 @@ func (s *tabStrip) pointer(event gfx.PointerEvent) gfx.EventResult {
 		}
 		s.hoverPart = hover
 		return gfx.EventResult{Repaint: true}
+	case gfx.PointerUp:
+		if s.pressKey != "" {
+			wasDrag := s.dragging
+			s.pressKey = ""
+			s.dragging = false
+			if wasDrag {
+				return gfx.EventResult{Handled: true, Repaint: true}
+			}
+		}
 	case gfx.PointerDown:
 		if !on {
 			return gfx.EventResult{}
@@ -196,6 +269,12 @@ func (s *tabStrip) pointer(event gfx.PointerEvent) gfx.EventResult {
 		switch event.Button {
 		case gfx.PointerButtonPrimary:
 			s.revealKey = tab.Key
+			if !tab.Permanent() {
+				s.pressKey = tab.Key
+				s.pressX = event.X
+				s.dragX = event.X
+				s.dragging = false
+			}
 			s.pending = tabStripEvent{kind: tabActionActivate, key: tab.Key}
 			return gfx.EventResult{Handled: true, Repaint: true, Focus: parts.At(2 * i)}
 		case gfx.PointerButtonMiddle:
@@ -253,8 +332,12 @@ func (s *tabStrip) draw(d *v.DrawContext) {
 		endX = max(endX, r.X+r.Width+4)
 		selected := tab.Key == s.activeKey
 		hovered := s.hoverPart == 2*i || s.hoverPart == 2*i+1
+		draggingThis := s.dragging && s.pressKey == tab.Key
 
-		if selected {
+		if draggingThis {
+			canvas.Rounded(r, 7, theme.Blue)
+			canvas.RoundedBorder(r, 7, 1.5, theme.Accent, gfx.Color{})
+		} else if selected {
 			canvas.Rounded(r, 7, theme.White)
 			canvas.RoundedBorder(r, 7, 1, th.Border, gfx.Color{})
 		} else if hovered {
@@ -294,9 +377,14 @@ func (s *tabStrip) draw(d *v.DrawContext) {
 		canvas.Label(shown, gfx.Rect{X: x, Y: r.Y, Width: max(labelW, 0), Height: r.Height}, gfx.TextStyle{
 			Size: size, Weight: weight, Color: ink,
 		})
+		tabCursor := gfx.PointerCursorHand
+		if draggingThis {
+			tabCursor = gfx.PointerCursorGrabbing
+		}
 		canvas.HitWithOptions(parts.At(2*i), r, title, gfx.HitOptions{
 			Role:     gfx.RoleTab,
 			Selected: selected,
+			Cursor:   tabCursor,
 		})
 		canvas.HoverHint(0, r, title, parts.At(2*i))
 
@@ -314,6 +402,7 @@ func (s *tabStrip) draw(d *v.DrawContext) {
 			canvas.HitWithOptions(parts.At(2*i+1), btn, "关闭 "+title, gfx.HitOptions{
 				Role:        gfx.RoleButton,
 				Description: title,
+				Cursor:      gfx.PointerCursorHand,
 				SkipTab:     true,
 				SkipFocus:   true,
 			})
@@ -380,7 +469,8 @@ func (m *model) titlebar() {
 		ev := m.strip.takeEvent()
 		switch ev.kind {
 		case tabActionActivate:
-			m.updates.open = false
+			m.updates.modalOpen = false
+			m.updates.settingsOpen = false
 			m.ActivateTab(ev.key)
 		case tabActionClose:
 			m.closeTab(ev.key, false)
@@ -388,23 +478,31 @@ func (m *model) titlebar() {
 			m.tabCtxKey = ev.key
 			m.tabCtxRect = ev.rect
 			m.tabCtxMenu = true
+		case tabActionMove:
+			m.MoveTab(ev.key, ev.target)
 		}
 
-		active := m.ActiveTab()
 		activeKey := ""
-		if active != nil {
-			activeKey = active.Key
+		if !m.IsSearchActive() && !m.updates.modalOpen && !m.updates.settingsOpen {
+			if active := m.ActiveTab(); active != nil {
+				activeKey = active.Key
+			}
 		}
 		m.strip.View(m.Tabs, activeKey)
 
-		searchActive := active != nil && active.Kind == workbench.TabSearch
+		searchActive := m.IsSearchActive() && !m.updates.modalOpen && !m.updates.settingsOpen
 		searchBg := gfx.Color{}
-		searchInk := gfx.RGB(71, 85, 105)
+		searchHover := theme.Hover
+		searchInk := theme.InkMuted
 		if searchActive {
 			searchBg = theme.Blue
+			searchHover = theme.BlueHover
 			searchInk = theme.Accent
 		}
-		searchBtn := v.ButtonBase("搜索").Size(28, 28).Radius(6).Background(searchBg).Tooltip("搜索 (Ctrl+K)").Children(func() {
+		searchBtn := components.Hoverable(
+			v.ButtonBase("搜索").Size(28, 28).Radius(6).Background(searchBg).Tooltip("搜索 (Ctrl+K)"),
+			searchHover, theme.Press,
+		).Children(func() {
 			v.Row().Fill().Items(v.Center).Justify(v.Center).Children(func() {
 				v.Row().Size(16, 16).Draw(func(d *v.DrawContext) {
 					d.Canvas.DrawIcon(titleSearchIcon, d.Rect, searchInk)
@@ -412,13 +510,17 @@ func (m *model) titlebar() {
 			})
 		})
 		if searchBtn.Clicked() {
-			m.updates.open = false
+			m.updates.modalOpen = false
+			m.updates.settingsOpen = false
 			m.OpenSearch()
 		}
 
 		if len(m.ClosedTabs) > 0 {
-			recentBtn := v.ButtonBase("最近关闭").Height(28).PadX(7).Radius(6).Background(theme.White).
-				Tooltip(fmt.Sprintf("最近关闭 %d 个标签 (Ctrl+Shift+T)", len(m.ClosedTabs))).Children(func() {
+			recentBtn := components.Hoverable(
+				v.ButtonBase("最近关闭").Height(28).PadX(7).Radius(6).Background(theme.White).Border(1, theme.Border).
+					Tooltip(fmt.Sprintf("最近关闭 %d 个标签 (Ctrl+Shift+T)", len(m.ClosedTabs))),
+				theme.Blue, theme.BlueHover,
+			).Children(func() {
 				v.Row().Height(28).Items(v.Center).Gap(4).Children(func() {
 					v.Row().Size(14, 14).Draw(func(d *v.DrawContext) {
 						d.Canvas.DrawIcon(titleHistoryIcon, d.Rect, theme.Accent)
@@ -437,7 +539,8 @@ func (m *model) titlebar() {
 				for i := range limit {
 					c := m.ClosedTabs[i]
 					if menu.Item(c.Title).Clicked() {
-						m.updates.open = false
+						m.updates.modalOpen = false
+						m.updates.settingsOpen = false
 						m.ReopenClosed(i)
 					}
 				}
@@ -448,7 +551,30 @@ func (m *model) titlebar() {
 			})
 		}
 
-		avatar := v.ButtonBase("用户菜单").Size(28, 28).Radius(14).Background(theme.Accent).Tooltip("账号与设置").Children(func() {
+		if m.updates.showBadge() {
+			tag := m.updates.release.Tag
+			updateBtn := components.Hoverable(
+				v.ButtonBase("发现新版本").Height(28).PadX(9).Radius(14).Background(theme.Success).
+					Tooltip("发现新版本 "+tag+"，点击查看更新日志"),
+				theme.SuccessHover, theme.SuccessPress,
+			).Children(func() {
+				v.Row().Height(28).Items(v.Center).Gap(4).Children(func() {
+					v.Row().Size(14, 14).Draw(func(d *v.DrawContext) {
+						d.Canvas.DrawIcon(titleUpdateIcon, d.Rect, theme.White)
+					})
+					v.Text("更新 " + tag).FontSize(12).Bold().Color(theme.White)
+				})
+			})
+			if updateBtn.Clicked() {
+				m.updates.settingsOpen = false
+				m.updates.modalOpen = true
+			}
+		}
+
+		avatar := components.Hoverable(
+			v.ButtonBase("用户菜单").Size(28, 28).Radius(14).Background(theme.Accent).Tooltip("账号与设置"),
+			gfx.RGB(52, 68, 172), gfx.RGB(41, 56, 148),
+		).Children(func() {
 			v.Text(userInitials(m.Username)).Color(theme.White).Bold().FontSize(12)
 		})
 		if avatar.Clicked() {
@@ -462,8 +588,10 @@ func (m *model) titlebar() {
 			}
 			menu.Label(label + " · 预览版")
 			menu.Separator()
-			if menu.Item("关于与更新").Clicked() {
-				m.updates.open = true
+			if menu.Item("设置").Clicked() {
+				m.updates.modalOpen = false
+				m.updates.settingsOpen = true
+				m.updates.settingsTab = "updates"
 			}
 			menu.Separator()
 			if menu.Item("断开连接").Destructive().Clicked() {

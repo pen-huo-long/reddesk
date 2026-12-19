@@ -95,18 +95,33 @@ func TestTabsMRUPinAndReopen(t *testing.T) {
 	m, take := setup(t)
 	m.OpenDashboard()
 	m.OpenSearch()
+	if !m.IsSearchActive() || len(m.Tabs) != 1 || m.Tabs[0].Key != DashboardKey {
+		t.Fatalf("search should be a fixed view without adding a tab: active=%s tabs=%+v", m.ActiveKey, m.Tabs)
+	}
 
+	// 从搜索打开 #101，关闭后应按 MRU 回到固定搜索界面
 	t1 := m.OpenRow(r.Row{ID: 101, Title: "父任务"}, false)
 	take()()
 	if m.ActiveKey != t1.Key || t1.Title != "#101 工单 101" {
 		t.Fatalf("unexpected active tab: %s %+v", m.ActiveKey, t1)
 	}
+	if !m.CloseTab(t1.Key, false) || !m.IsSearchActive() {
+		t.Fatalf("closing tab opened from search should return to search, active=%s", m.ActiveKey)
+	}
 
-	// 从 #101 打开关联 #202，插入在其右侧；关闭 #202 应通过 MRU 回到 #101
+	// 重新打开 #101 和 #202（插入在右侧），验证关闭回退与左右拖拽排序
+	t1 = m.OpenRow(r.Row{ID: 101, Title: "父任务"}, false)
+	take()()
 	t2 := m.OpenRow(r.Row{ID: 202, Title: "子任务"}, true)
 	take()()
-	if m.ActiveKey != t2.Key || len(m.Tabs) != 4 || m.Tabs[3].Key != t2.Key {
+	if m.ActiveKey != t2.Key || len(m.Tabs) != 3 || m.Tabs[2].Key != t2.Key {
 		t.Fatalf("unexpected tab insertion: active=%s tabs=%v", m.ActiveKey, len(m.Tabs))
+	}
+	if !m.MoveTab(t2.Key, 1) || m.Tabs[1].Key != t2.Key || m.Tabs[2].Key != t1.Key {
+		t.Fatalf("expected #202 moved before #101, tabs=%+v", m.Tabs)
+	}
+	if m.MoveTab(DashboardKey, 2) {
+		t.Fatal("permanent dashboard tab must not move")
 	}
 	if !m.CloseTab(t2.Key, false) || m.ActiveKey != t1.Key {
 		t.Fatalf("closing child should return to parent via MRU, active=%s", m.ActiveKey)
@@ -127,8 +142,13 @@ func TestTabsMRUPinAndReopen(t *testing.T) {
 	if m.CloseTab(t1.Key, false) {
 		t.Fatal("pinned tab closed without force")
 	}
+	t3 := m.OpenRow(r.Row{ID: 303, Title: "临时任务"}, false)
+	take()()
+	if m.MoveTab(t3.Key, 0) || m.Tabs[0].Key != DashboardKey || m.Tabs[1].Key != t1.Key {
+		t.Fatalf("unpinned tab must not cross into permanent/pinned zone: %+v", m.Tabs)
+	}
 	if closed := m.CloseAllUnpinned(); closed != 1 {
-		t.Fatalf("expected 1 unpinned tab (search) closed, got %d", closed)
+		t.Fatalf("expected 1 unpinned tab closed, got %d", closed)
 	}
 	if len(m.Tabs) != 2 || m.Tabs[0].Key != DashboardKey || m.Tabs[1].Key != t1.Key {
 		t.Fatalf("unexpected remaining tabs: %+v", m.Tabs)
@@ -139,6 +159,14 @@ func TestTabsMRUPinAndReopen(t *testing.T) {
 	reopened := m.ReopenClosed(0)
 	if reopened == nil || m.ActiveKey != reopened.Key {
 		t.Fatalf("reopen failed: %+v", reopened)
+	}
+
+	m.Query.Text = "abc"
+	m.SearchRan = true
+	m.IssueResults.Rows = []r.Row{{ID: 1, Title: "abc"}}
+	m.ClearSearch()
+	if m.SearchRan || m.Query.Text != "" || len(m.IssueResults.Rows) != 0 {
+		t.Fatalf("ClearSearch should reset search state: ran=%v q=%+v rows=%d", m.SearchRan, m.Query, len(m.IssueResults.Rows))
 	}
 }
 
@@ -155,8 +183,13 @@ func TestDashboardWidgetsAndSessionExpiry(t *testing.T) {
 		t.Fatal("failed to add widget")
 	}
 	take()()
-	if !m.MoveWidget("builtin:authored", -1) || m.Widgets[1].ID != "builtin:authored" {
-		t.Fatalf("move widget failed: %+v", m.Widgets)
+	// 与默认 assigned (0,0,6,4) 重叠的布局必须被拒绝
+	if m.UpdateWidgetLayout("builtin:authored", 0, 0, 6, 4) {
+		t.Fatal("overlapping widget layout should be rejected")
+	}
+	// 无重叠的位置与尺寸必须允许保存
+	if !m.UpdateWidgetLayout("builtin:authored", 6, 2, 6, 3) {
+		t.Fatal("valid non-overlapping widget layout should succeed")
 	}
 	if !m.RemoveWidget("builtin:authored") || len(m.Widgets) != 2 {
 		t.Fatalf("remove widget failed: %+v", m.Widgets)

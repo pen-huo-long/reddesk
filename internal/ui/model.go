@@ -44,6 +44,8 @@ type model struct {
 	tabCtxRect      gfx.Rect
 	tabCtxKey       string
 	customizeOpen   bool
+	addWidgetMenu   bool
+	grid            *dashboardGrid
 	selectedTimeDay string
 	searchCat       string
 	searchPanel     string
@@ -71,6 +73,7 @@ func config(ctx context.Context, base, key string, fixture *r.Client) app.Config
 		Model:     workbench.New(ctx, delivery.Post, base, key, fixture),
 		auto:      key != "" || fixture != nil,
 		strip:     newTabStrip(),
+		grid:      newDashboardGrid(),
 		views:     make(map[string]*tabViewState),
 		searchCat: "issues",
 	}

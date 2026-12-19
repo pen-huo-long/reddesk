@@ -126,7 +126,7 @@ func (m *model) contentView(tab *workbench.Tab) {
 				breadcrumb = "Wiki    /    " + tab.Row.Project + " / " + tab.Row.Wiki
 			}
 			v.Text(breadcrumb).Color(theme.Accent).Bold().Ellipsis().Grow(1)
-			if v.Button("刷新").Ghost().Disabled(tab.Loading).Clicked() {
+			if components.Hand(v.Button("刷新").Ghost().Disabled(tab.Loading)).Clicked() {
 				m.ReloadTab(tab.Key)
 			}
 			if target := m.TabWebURL(tab); target != "" {
@@ -139,7 +139,7 @@ func (m *model) contentView(tab *workbench.Tab) {
 		if m.Message != "" {
 			components.Row(func() {
 				v.Wrap(m.Message).Grow(1).Color(theme.Accent)
-				if v.Button("×").Ghost().Clicked() {
+				if components.Hand(v.Button("×").Ghost()).Clicked() {
 					m.Message = ""
 				}
 			})
