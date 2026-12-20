@@ -660,6 +660,7 @@ func TestRichTableLinksAndBackNav(t *testing.T) {
 	}
 
 	expect("本周工时")
+	expect("网络重连后进度未更新")
 	check(w.ClickLabel("#8042 网络重连后进度未更新"))
 	expect("任务属性")
 
@@ -769,6 +770,7 @@ func TestCommentPreviewUploadAndSubmit(t *testing.T) {
 	click := func(label string) { t.Helper(); check(w.ClickLabel(label)) }
 
 	expect("本周工时")
+	expect("网络重连后进度未更新")
 	click("#8042 网络重连后进度未更新")
 	expect("任务属性")
 
@@ -822,6 +824,7 @@ func TestEditIssueConflictAndTimeEntry(t *testing.T) {
 
 	expect("本周工时")
 	expect("7 h")
+	expect("网络重连后进度未更新")
 	click("#8042 网络重连后进度未更新")
 	expect("任务属性")
 
@@ -868,6 +871,7 @@ func TestEditIssueConflictAndTimeEntry(t *testing.T) {
 	// 3. 登记工时 1:30 -> 实时换算 = 1.5 h -> 刷新工作台本周工时为 8.5 h
 	click("登记工时")
 	expect("登记工时 · #8042")
+	expect("开发")
 	click("工时输入")
 	check(w.Type("1:30"))
 	expect("= 1.5 h")
@@ -891,9 +895,11 @@ func TestCreateIssueAndSubtask(t *testing.T) {
 	click := func(label string) { t.Helper(); check(w.ClickLabel(label)) }
 
 	expect("本周工时")
+	expect("网络重连后进度未更新")
 	// 1. 全局新建工单并带附件
 	click("新建工单")
 	expect("新建工单")
+	expect("示例项目")
 	click("新建标题")
 	check(w.Type("全局测试新工单"))
 	click("新建描述")
@@ -913,6 +919,7 @@ func TestCreateIssueAndSubtask(t *testing.T) {
 
 	// 2. 从 #8042 建子任务并验证父单关联数增加
 	click("我的工作台")
+	expect("网络重连后进度未更新")
 	click("#8042 网络重连后进度未更新")
 	expect("任务属性")
 	click("建子任务")
