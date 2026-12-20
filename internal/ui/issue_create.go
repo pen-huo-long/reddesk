@@ -57,7 +57,13 @@ func (m *model) newIssueContext(projectID int) richContext {
 	if proj == "" && projectID > 0 {
 		proj = strconv.Itoa(projectID)
 	}
-	return richContext{baseURL: baseURL, project: proj}
+	return richContext{
+		baseURL:       baseURL,
+		project:       proj,
+		allowMarkdown: enableMarkdownSyntax,
+		issueRefs:     m.IssueRefs,
+		issueRefVer:   m.IssueRefVer,
+	}
 }
 
 func (m *model) newIssueView() {
@@ -100,7 +106,7 @@ func (m *model) newIssueView() {
 				title = fmt.Sprintf("新建子任务 · 父任务 #%d %s", d.ParentID, d.ParentTitle)
 			}
 			v.Text(title).FontSize(20).Bold().Color(theme.Accent).Ellipsis().Basis(0).Grow(1)
-			if components.Hand(v.Button("取消").Outline().Disabled(d.Submitting).Label("取消新建")).Clicked() {
+			if components.Hand(components.LabelButton("取消", "取消新建").Outline().Disabled(d.Submitting)).Clicked() {
 				m.CloseNewIssue()
 			}
 		})
@@ -173,7 +179,7 @@ func (m *model) newIssueView() {
 				})
 				v.Column().Basis(0).Grow(1).Gap(4).Children(func() {
 					components.Small("开始日期")
-					v.TextField(&d.Start, "新建开始日期", "YYYY-MM-DD").FillWidth()
+					m.datePicker("new:start", "新建开始日期", &d.Start, "选择开始日期", true, false)
 				})
 			})
 
@@ -184,7 +190,7 @@ func (m *model) newIssueView() {
 				})
 				v.Column().Basis(0).Grow(1).Gap(4).Children(func() {
 					components.Small("计划完成日期")
-					v.TextField(&d.Due, "新建计划完成日期", "YYYY-MM-DD").FillWidth()
+					m.datePicker("new:due", "新建计划完成日期", &d.Due, "选择计划完成日期", true, false)
 				})
 			})
 
@@ -217,11 +223,11 @@ func (m *model) newIssueView() {
 
 			if len(d.CustomFields) > 0 {
 				v.Divider()
-				renderCustomFieldInputs("新建字段 ", d.CustomFields)
+				m.renderCustomFieldInputs("新建字段 ", d.CustomFields)
 			}
 
 			components.Row(func() {
-				if components.Hand(v.Button("添加附件").Outline().Disabled(d.Submitting).Label("添加新建附件")).Clicked() {
+				if components.Hand(components.LabelButton("添加附件", "添加新建附件").Outline().Disabled(d.Submitting)).Clicked() {
 					m.pickNewIssueFiles()
 				}
 			})
@@ -240,13 +246,13 @@ func (m *model) newIssueView() {
 								components.Small("上传中…")
 							case att.Err != "":
 								v.Text(att.Err).FontSize(12).Color(theme.Warn)
-								if components.Hand(v.Button("重试").Outline().Label("重试新建附件 " + att.Filename)).Clicked() {
+								if components.Hand(components.LabelButton("重试", "重试新建附件 "+att.Filename).Outline()).Clicked() {
 									m.RetryNewIssueAttachment(att.ID)
 								}
 							default:
 								v.Text("已就绪").FontSize(12).Color(theme.Success)
 							}
-							if components.Hand(v.Button("移除").Ghost().Disabled(d.Submitting).Label("移除新建附件 " + att.Filename)).Clicked() {
+							if components.Hand(components.LabelButton("移除", "移除新建附件 "+att.Filename).Ghost().Disabled(d.Submitting)).Clicked() {
 								m.RemoveNewIssueAttachment(att.ID)
 							}
 						})
@@ -271,7 +277,7 @@ func (m *model) newIssueView() {
 			} else if d.Uploading() {
 				createLabel = "上传中…"
 			}
-			if components.Hand(v.Button(createLabel).Primary().Disabled(d.Submitting || d.Uploading()).Label("创建工单")).Clicked() {
+			if components.Hand(components.LabelButton(createLabel, "创建工单").Primary().Disabled(d.Submitting || d.Uploading())).Clicked() {
 				m.SubmitNewIssue()
 			}
 		})

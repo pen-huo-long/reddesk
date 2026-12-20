@@ -2,12 +2,14 @@ package ui
 
 import (
 	"context"
+	"fmt"
 	"math"
 	"net/url"
 	"path"
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/vivaui/viva/gfx"
 	v "github.com/vivaui/viva/ui"
@@ -15,17 +17,25 @@ import (
 	r "reddesk/internal/redmine"
 )
 
+const enableMarkdownSyntax = false
+
 var (
 	heading        = regexp.MustCompile(`^h([1-6])\. +`)
+	textileUL      = regexp.MustCompile(`^(\*+)\s+(.*)$`)
+	textileOL      = regexp.MustCompile(`^(#+)\s+(.*)$`)
+	textileBC      = regexp.MustCompile(`^bc(?:\.|\([^()]*\)\.)\s+(.*)$`)
+	mdRuleLine     = regexp.MustCompile(`^(?:---+|\*\*\*+|___+)$`)
+	mdOrderedLine  = regexp.MustCompile(`^[0-9]+[.)]\s+`)
 	textileImage   = regexp.MustCompile(`(?i)!(?:(?:[<>=]|\{[^{}!]*\}|\([^()!]*\)|\[[^\[\]!]*\]|\s)+\.?\s*)?((?:[^!\n]+\.(?:png|jpe?g|gif|mp4|mov|webm|mkv|avi|m4v)|[^!\s]*/attachments/(?:download/|thumbnail/)?[0-9]+)(?:\?[^!\s]*)?)(?:\([^!]*\))?\s*!(?::https?://[^\s]+)?`)
 	attachmentPath = regexp.MustCompile(`(?:^|/)attachments/(?:download/|thumbnail/)?([0-9]+)(?:/[^/]*)?$`)
 	textileCode    = regexp.MustCompile(`@([^@\n]+)@`)
-	textileBold    = regexp.MustCompile(`(^|[[:space:]])\*([^*\n]+)\*([[:space:]]|$)`)
+	textileBold    = regexp.MustCompile(`(^|[[:space:]\(（\[【])\*([^*\n]+)\*([[:space:]\)）\]】，。；：、,.!?;:]|$)`)
 	textileItalic  = regexp.MustCompile(`(^|[[:space:]\(（])_([^_\n]+)_([[:space:]\)），。；：、,.!?;:]|$)`)
 	textileStrike  = regexp.MustCompile(`(^|[[:space:]])-([^\s-][^\n-]*[^\s-]|[^\s-])-([[:space:]，。；：、,.!?;:]|$)`)
 	textileUnder   = regexp.MustCompile(`(^|[[:space:]])\+([^\s+][^\n+]*[^\s+]|[^\s+])\+([[:space:]，。；：、,.!?;:]|$)`)
 	textileSpan    = regexp.MustCompile(`%\{[^{}\n]*\}([^%\n]+)%`)
 	textileLink    = regexp.MustCompile(`"([^"]+)":(https?://[^[:space:]]+)`)
+	noteAnchor     = regexp.MustCompile(`^#note-[0-9]+`)
 
 	textileCellMod = regexp.MustCompile(`^(?:(?:_|<|>|=|<>|\{[^{}]*\}|\([^()]*\)|/[0-9]+|\\[0-9]+)+\.)\s*`)
 	mdTableSepCell = regexp.MustCompile(`^:?-{1,}:?$`)
@@ -38,14 +48,21 @@ var (
 )
 
 type richContext struct {
-	baseURL     string
-	project     string
-	localImages map[string][]byte
-	localVer    int
+	baseURL       string
+	project       string
+	localImages   map[string][]byte
+	localVer      int
+	allowMarkdown bool
+	issueRefs     map[int]r.IssueBrief
+	issueRefVer   int
 }
 
 func (c richContext) key() string {
-	return c.baseURL + "|" + c.project + "|" + strconv.Itoa(c.localVer)
+	mdFlag := "0"
+	if c.allowMarkdown {
+		mdFlag = "1"
+	}
+	return c.baseURL + "|" + c.project + "|" + strconv.Itoa(c.localVer) + "|" + strconv.Itoa(c.issueRefVer) + "|" + mdFlag
 }
 
 func isPipeTableRow(trimmed string) bool {
@@ -131,10 +148,16 @@ func convertTextileTable(block []string, ctx richContext) []string {
 	for _, rawLine := range block {
 		rawCells := splitTableCells(rawLine)
 		row := make([]parsedCell, 0, len(rawCells))
-		for _, rc := range rawCells {
-			txt, align, _ := parseTextileCell(rc)
-			txt = escapeTablePipe(transformInline(txt, ctx))
-			row = append(row, parsedCell{text: txt, align: align})
+		if len(rawCells) > 0 {
+			for _, rc := range rawCells {
+				txt, align, _ := parseTextileCell(rc)
+				if ctx.allowMarkdown {
+					txt = escapeTablePipe(transformInline(txt, ctx))
+				} else {
+					txt = escapeTablePipe(transformTextileInline(txt, ctx))
+				}
+				row = append(row, parsedCell{text: txt, align: align})
+			}
 		}
 		if len(row) > cols {
 			cols = len(row)
@@ -254,7 +277,158 @@ func isIdentByte(b byte) bool {
 }
 
 func isIssuePrefixBlocked(b byte) bool {
-	return isIdentByte(b) || b == '/' || b == '&'
+	return isIdentByte(b) || b == '/' || b == '&' || b == '#'
+}
+
+func formatIssueRefLink(hashes, id int, anchor, prevOut, base string, ctx richContext) string {
+	dest := base + "/issues/" + strconv.Itoa(id) + anchor
+	brief, ok := ctx.issueRefs[id]
+	if hashes == 2 {
+		if ok && strings.TrimSpace(brief.Subject) != "" {
+			label := fmt.Sprintf("#%d: %s", id, strings.TrimSpace(brief.Subject))
+			if strings.TrimSpace(brief.Tracker) != "" {
+				label = fmt.Sprintf("%s #%d: %s", strings.TrimSpace(brief.Tracker), id, strings.TrimSpace(brief.Subject))
+			}
+			link := "[" + escapeMDLabel(label) + "](" + dest + ")"
+			if brief.Closed {
+				return "~~" + link + "~~"
+			}
+			return link
+		}
+		return "[##" + strconv.Itoa(id) + "](" + dest + ")"
+	}
+	if ok {
+		label := fmt.Sprintf("#%d", id)
+		tracker := strings.TrimSpace(brief.Tracker)
+		if tracker != "" {
+			trimmedPrev := strings.ToLower(prevOut)
+			prefix := strings.ToLower(tracker) + " "
+			if !strings.HasSuffix(trimmedPrev, prefix) {
+				label = fmt.Sprintf("%s #%d", tracker, id)
+			}
+		}
+		link := "[" + escapeMDLabel(label) + "](" + dest + ")"
+		if brief.Closed {
+			return "~~" + link + "~~"
+		}
+		return link
+	}
+	return "[#" + strconv.Itoa(id) + "](" + dest + ")"
+}
+
+func consumeIssueRef(s string, i int) (hashes, id int, anchor string, next int, ok bool) {
+	n := len(s)
+	if i >= n || s[i] != '#' || (i > 0 && isIssuePrefixBlocked(s[i-1])) {
+		return 0, 0, "", 0, false
+	}
+	for i+hashes < n && s[i+hashes] == '#' {
+		hashes++
+	}
+	if hashes == 0 || hashes >= 3 {
+		return 0, 0, "", 0, false
+	}
+	j := i + hashes
+	if j >= n || s[j] < '1' || s[j] > '9' {
+		return 0, 0, "", 0, false
+	}
+	for j < n && s[j] >= '0' && s[j] <= '9' && j-(i+hashes) < 8 {
+		j++
+	}
+	if j < n && (isIdentByte(s[j]) || (s[j] >= '0' && s[j] <= '9')) {
+		return 0, 0, "", 0, false
+	}
+	parsed, err := strconv.Atoi(s[i+hashes : j])
+	if err != nil || parsed <= 0 {
+		return 0, 0, "", 0, false
+	}
+	next = j
+	if j < n && s[j] == '#' {
+		if m := noteAnchor.FindString(s[j:]); m != "" {
+			anchor = m
+			next = j + len(m)
+		}
+	}
+	return hashes, parsed, anchor, next, true
+}
+
+func extractIssueRefIDs(src string, allowMarkdown bool) []int {
+	if !strings.Contains(src, "#") {
+		return nil
+	}
+	seen := make(map[int]bool)
+	var out []int
+	add := func(id int) {
+		if id > 0 && !seen[id] {
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	lines := strings.Split(strings.ReplaceAll(src, "\r\n", "\n"), "\n")
+	inPre := false
+	fence := ""
+	for _, line := range lines {
+		t := strings.TrimSpace(line)
+		if inPre {
+			if htmlPreClose.MatchString(t) {
+				inPre = false
+			}
+			continue
+		}
+		if allowMarkdown && fence != "" {
+			if t == fence {
+				fence = ""
+			}
+			continue
+		}
+		if allowMarkdown && (strings.HasPrefix(t, "```") || strings.HasPrefix(t, "~~~")) {
+			fence = t[:3]
+			continue
+		}
+		if pm := htmlPreOpen.FindStringSubmatch(t); pm != nil {
+			if !htmlPreClose.MatchString(pm[1]) {
+				inPre = true
+			}
+			continue
+		}
+		if textileBC.MatchString(t) {
+			continue
+		}
+		for i := 0; i < len(line); {
+			if allowMarkdown && line[i] == '`' {
+				ticks := 1
+				for i+ticks < len(line) && line[i+ticks] == '`' {
+					ticks++
+				}
+				if end := strings.Index(line[i+ticks:], line[i:i+ticks]); end >= 0 {
+					i += ticks + end + ticks
+					continue
+				}
+				i += ticks
+				continue
+			}
+			if line[i] == '@' {
+				if loc := textileCode.FindStringIndex(line[i:]); loc != nil && loc[0] == 0 {
+					i += loc[1]
+					continue
+				}
+			}
+			if strings.HasPrefix(line[i:], "http://") || strings.HasPrefix(line[i:], "https://") {
+				end := i
+				for end < len(line) && line[end] > ' ' && line[end] != ')' && line[end] != ']' {
+					end++
+				}
+				i = end
+				continue
+			}
+			if hashes, id, _, next, ok := consumeIssueRef(line, i); ok && hashes > 0 {
+				add(id)
+				i = next
+				continue
+			}
+			i++
+		}
+	}
+	return out
 }
 
 func expandRefs(s string, ctx richContext) string {
@@ -329,35 +503,15 @@ func expandRefs(s string, ctx richContext) string {
 			}
 		}
 		// 工单号引用 #1234 或 ##1234（跳过 >=3 个连续 # 以免影响标题）
-		if s[i] == '#' && (i == 0 || !isIssuePrefixBlocked(s[i-1])) {
+		if hashes, id, anchor, next, ok := consumeIssueRef(s, i); ok {
+			b.WriteString(formatIssueRefLink(hashes, id, anchor, b.String(), base, ctx))
+			i = next
+			continue
+		}
+		if s[i] == '#' {
 			hashes := 0
 			for i+hashes < n && s[i+hashes] == '#' {
 				hashes++
-			}
-			if hashes >= 3 {
-				b.WriteString(s[i : i+hashes])
-				i += hashes
-				continue
-			}
-			j := i + hashes
-			if j < n && s[j] >= '1' && s[j] <= '9' {
-				for j < n && s[j] >= '0' && s[j] <= '9' && j-(i+hashes) < 8 {
-					j++
-				}
-				if j == n || (!isIdentByte(s[j]) && (s[j] < '0' || s[j] > '9')) {
-					prefix := s[i : i+hashes]
-					id := s[i+hashes : j]
-					b.WriteByte('[')
-					b.WriteString(prefix)
-					b.WriteString(id)
-					b.WriteString("](")
-					b.WriteString(base)
-					b.WriteString("/issues/")
-					b.WriteString(id)
-					b.WriteByte(')')
-					i = j
-					continue
-				}
 			}
 			b.WriteString(s[i : i+hashes])
 			i += hashes
@@ -405,6 +559,203 @@ func findClosingParen(s string, open int) int {
 		}
 	}
 	return -1
+}
+
+func escapeMarkdownInlinePlain(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '`', '*', '_', '~', '[', ']':
+			b.WriteByte('\\')
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
+}
+
+func transformTextilePlain(chunk string) string {
+	if chunk == "" {
+		return ""
+	}
+	// 先展开 Textile span %{color:...}text%，确保 *%{color:red}提示：%* 可正常命中粗体
+	chunk = textileSpan.ReplaceAllString(chunk, "$1")
+	// 占位符保护已转换的 Textile 强调语法，避免后续转义 Markdown 符号误伤
+	var placeholders []string
+	stash := func(mdFrag string) string {
+		key := fmt.Sprintf("\x00TX%d\x00", len(placeholders))
+		placeholders = append(placeholders, mdFrag)
+		return key
+	}
+	chunk = textileBold.ReplaceAllStringFunc(chunk, func(m string) string {
+		sm := textileBold.FindStringSubmatch(m)
+		if sm == nil || strings.HasPrefix(sm[2], "*") || strings.HasSuffix(sm[2], "*") {
+			return m
+		}
+		return sm[1] + stash("**"+escapeMarkdownInlinePlain(sm[2])+"**") + sm[3]
+	})
+	chunk = textileItalic.ReplaceAllStringFunc(chunk, func(m string) string {
+		sm := textileItalic.FindStringSubmatch(m)
+		if sm == nil || strings.HasPrefix(sm[2], "_") || strings.HasSuffix(sm[2], "_") {
+			return m
+		}
+		return sm[1] + stash("*"+escapeMarkdownInlinePlain(sm[2])+"*") + sm[3]
+	})
+	chunk = textileStrike.ReplaceAllStringFunc(chunk, func(m string) string {
+		sm := textileStrike.FindStringSubmatch(m)
+		if sm == nil {
+			return m
+		}
+		return sm[1] + stash("~~"+escapeMarkdownInlinePlain(sm[2])+"~~") + sm[3]
+	})
+	chunk = textileUnder.ReplaceAllStringFunc(chunk, func(m string) string {
+		sm := textileUnder.FindStringSubmatch(m)
+		if sm == nil {
+			return m
+		}
+		return sm[1] + escapeMarkdownInlinePlain(sm[2]) + sm[3]
+	})
+
+	// 剩余普通文本转义 MD 行内符号，再还原占位符
+	var out strings.Builder
+	out.Grow(len(chunk))
+	for i := 0; i < len(chunk); {
+		if chunk[i] == '\x00' && strings.HasPrefix(chunk[i:], "\x00TX") {
+			if end := strings.IndexByte(chunk[i+3:], '\x00'); end >= 0 {
+				idxStr := chunk[i+3 : i+3+end]
+				if idx, err := strconv.Atoi(idxStr); err == nil && idx >= 0 && idx < len(placeholders) {
+					out.WriteString(placeholders[idx])
+					i = i + 3 + end + 1
+					continue
+				}
+			}
+		}
+		switch chunk[i] {
+		case '`', '*', '_', '~', '[', ']':
+			out.WriteByte('\\')
+		}
+		out.WriteByte(chunk[i])
+		i++
+	}
+	return out.String()
+}
+
+func transformTextileInline(line string, ctx richContext) string {
+	base := strings.TrimRight(strings.TrimSpace(ctx.baseURL), "/")
+	safeBase := isSafeLinkBase(ctx.baseURL)
+	var b strings.Builder
+	b.Grow(len(line))
+	var plain strings.Builder
+	flushPlain := func() {
+		if plain.Len() > 0 {
+			b.WriteString(transformTextilePlain(plain.String()))
+			plain.Reset()
+		}
+	}
+	n := len(line)
+	for i := 0; i < n; {
+		// 1. Textile 行内代码 @...@
+		if line[i] == '@' {
+			if loc := textileCode.FindStringIndex(line[i:]); loc != nil && loc[0] == 0 {
+				flushPlain()
+				code := line[i+1 : i+loc[1]-1]
+				b.WriteByte('`')
+				b.WriteString(code)
+				b.WriteByte('`')
+				i += loc[1]
+				continue
+			}
+		}
+		// 2. Textile 图片 !...!
+		if line[i] == '!' {
+			if sm := textileImage.FindStringSubmatchIndex(line[i:]); sm != nil && sm[0] == 0 {
+				flushPlain()
+				name := line[i+sm[2] : i+sm[3]]
+				dest := strings.ReplaceAll(name, " ", "%20")
+				if !strings.Contains(name, "/") {
+					dest = strings.NewReplacer("#", "%23", "(", "%28", ")", "%29").Replace(dest)
+				}
+				b.WriteString("![" + escapeMDLabel(name) + "](" + dest + ")")
+				i += sm[1]
+				continue
+			}
+		}
+		// 3. Textile 链接 "text":url
+		if line[i] == '"' {
+			if sm := textileLink.FindStringSubmatchIndex(line[i:]); sm != nil && sm[0] == 0 {
+				flushPlain()
+				label := line[i+sm[2] : i+sm[3]]
+				dest := line[i+sm[4] : i+sm[5]]
+				b.WriteString("[" + escapeMDLabel(label) + "](" + dest + ")")
+				i += sm[1]
+				continue
+			}
+		}
+		// 4. 裸 URL http:// / https://
+		if strings.HasPrefix(line[i:], "http://") || strings.HasPrefix(line[i:], "https://") {
+			flushPlain()
+			end := i
+			for end < n && line[end] > ' ' && line[end] != ')' && line[end] != ']' {
+				end++
+			}
+			b.WriteString(line[i:end])
+			i = end
+			continue
+		}
+		// 5. Wiki 内链 [[...]]
+		if safeBase && line[i] == '[' && i+1 < n && line[i+1] == '[' {
+			if closeIdx := strings.Index(line[i+2:], "]]"); closeIdx >= 0 {
+				inner := line[i+2 : i+2+closeIdx]
+				if !strings.ContainsAny(inner, "\r\n") {
+					if label, dest, ok := wikiLinkURL(inner, ctx); ok {
+						flushPlain()
+						b.WriteByte('[')
+						b.WriteString(label)
+						b.WriteString("](")
+						b.WriteString(dest)
+						b.WriteByte(')')
+						i = i + 2 + closeIdx + 2
+						continue
+					}
+				}
+			}
+		}
+		// 6. 工单快链 #1234 / ##1234
+		if safeBase {
+			if hashes, id, anchor, next, ok := consumeIssueRef(line, i); ok {
+				prevOut := b.String() + plain.String()
+				flushPlain()
+				b.WriteString(formatIssueRefLink(hashes, id, anchor, prevOut, base, ctx))
+				i = next
+				continue
+			}
+		}
+		plain.WriteByte(line[i])
+		i++
+	}
+	flushPlain()
+	return b.String()
+}
+
+func escapeMarkdownBlockPrefix(line string) string {
+	trimmedLeft := strings.TrimLeft(line, " \t")
+	if trimmedLeft == "" {
+		return line
+	}
+	pad := line[:len(line)-len(trimmedLeft)]
+	switch {
+	case strings.HasPrefix(trimmedLeft, "```"),
+		strings.HasPrefix(trimmedLeft, "~~~"),
+		strings.HasPrefix(trimmedLeft, "# "),
+		strings.HasPrefix(trimmedLeft, "##"),
+		strings.HasPrefix(trimmedLeft, ">"),
+		strings.HasPrefix(trimmedLeft, "- "),
+		strings.HasPrefix(trimmedLeft, "+ "),
+		mdRuleLine.MatchString(strings.TrimSpace(trimmedLeft)),
+		mdOrderedLine.MatchString(trimmedLeft):
+		return pad + "\\" + trimmedLeft
+	}
+	return line
 }
 
 func transformInline(line string, ctx richContext) string {
@@ -523,10 +874,138 @@ func formatCodeBlock(lang string, lines []string) []string {
 
 // Translate common Redmine Textile blocks without touching fenced examples.
 func markup(src string) string {
-	return markupWithContext(src, richContext{})
+	return markupWithContext(src, richContext{allowMarkdown: enableMarkdownSyntax})
 }
 
 func markupWithContext(src string, ctx richContext) string {
+	if !ctx.allowMarkdown {
+		return markupTextileOnly(src, ctx)
+	}
+	return markupWithMarkdown(src, ctx)
+}
+
+func markupTextileOnly(src string, ctx richContext) string {
+	lines := strings.Split(strings.ReplaceAll(src, "\r\n", "\n"), "\n")
+	out := make([]string, 0, len(lines))
+	inPre := false
+	preLang := ""
+	var preLines []string
+
+	flushPre := func() {
+		out = append(out, formatCodeBlock(preLang, preLines)...)
+		inPre = false
+		preLang = ""
+		preLines = nil
+	}
+
+	for i := 0; i < len(lines); i++ {
+		line := lines[i]
+		t := strings.TrimSpace(line)
+		if inPre {
+			if htmlPreClose.MatchString(t) {
+				rest := strings.TrimRight(htmlPreClose.ReplaceAllString(line, ""), " \t")
+				if strings.TrimSpace(rest) != "" {
+					preLines = append(preLines, rest)
+				}
+				flushPre()
+				continue
+			}
+			if len(preLines) == 0 && preLang == "" {
+				if cm := htmlCodeOpen.FindStringSubmatch(t); cm != nil {
+					preLang = extractCodeLang(cm[1])
+					rest := cm[2]
+					if htmlCodeClose.MatchString(rest) {
+						rest = strings.TrimSpace(htmlCodeClose.ReplaceAllString(rest, ""))
+					}
+					if rest != "" {
+						preLines = append(preLines, rest)
+					}
+					continue
+				}
+			}
+			if htmlCodeClose.MatchString(t) {
+				rest := strings.TrimRight(htmlCodeClose.ReplaceAllString(line, ""), " \t")
+				if strings.TrimSpace(rest) != "" {
+					preLines = append(preLines, rest)
+				}
+				continue
+			}
+			preLines = append(preLines, line)
+			continue
+		}
+		if pm := htmlPreOpen.FindStringSubmatch(t); pm != nil {
+			inPre = true
+			preLang = ""
+			preLines = nil
+			rest := pm[1]
+			if cm := htmlCodeOpen.FindStringSubmatch(rest); cm != nil {
+				preLang = extractCodeLang(cm[1])
+				rest = cm[2]
+			}
+			if htmlPreClose.MatchString(rest) {
+				rest = strings.TrimRight(htmlPreClose.ReplaceAllString(rest, ""), " \t")
+				if strings.TrimSpace(rest) != "" {
+					preLines = append(preLines, rest)
+				}
+				flushPre()
+			} else if strings.TrimSpace(rest) != "" {
+				preLines = append(preLines, rest)
+			}
+			continue
+		}
+		if bm := textileBC.FindStringSubmatch(t); bm != nil {
+			out = append(out, formatCodeBlock("", []string{bm[1]})...)
+			continue
+		}
+		if isPipeTableRow(t) {
+			j := i
+			var block []string
+			for j < len(lines) {
+				jt := strings.TrimSpace(lines[j])
+				if !isPipeTableRow(jt) {
+					break
+				}
+				block = append(block, jt)
+				j++
+			}
+			if len(out) > 0 && strings.TrimSpace(out[len(out)-1]) != "" {
+				out = append(out, "")
+			}
+			out = append(out, convertTextileTable(block, ctx)...)
+			if j < len(lines) && strings.TrimSpace(lines[j]) != "" {
+				out = append(out, "")
+			}
+			i = j - 1
+			continue
+		}
+		if h := heading.FindStringSubmatch(line); h != nil {
+			out = append(out, strings.Repeat("#", int(h[1][0]-'0'))+" "+transformTextileInline(line[len(h[0]):], ctx))
+			continue
+		}
+		if strings.HasPrefix(line, "bq. ") {
+			out = append(out, "> "+transformTextileInline(line[4:], ctx))
+			continue
+		}
+		if ul := textileUL.FindStringSubmatch(line); ul != nil {
+			indent := strings.Repeat("  ", len(ul[1])-1)
+			out = append(out, indent+"- "+transformTextileInline(ul[2], ctx))
+			continue
+		}
+		if ol := textileOL.FindStringSubmatch(line); ol != nil {
+			indent := strings.Repeat("  ", len(ol[1])-1)
+			out = append(out, indent+"1. "+transformTextileInline(ol[2], ctx))
+			continue
+		}
+		converted := transformTextileInline(line, ctx)
+		out = append(out, escapeMarkdownBlockPrefix(converted))
+	}
+	if inPre {
+		flushPre()
+	}
+	return strings.Join(out, "\n")
+}
+
+func markupWithMarkdown(src string, ctx richContext) string {
 	lines := strings.Split(strings.ReplaceAll(src, "\r\n", "\n"), "\n")
 	out := make([]string, 0, len(lines))
 	fence := ""
@@ -712,6 +1191,13 @@ func (m *model) rich(state *tabViewState, id, src string, ctx richContext, attac
 	if state.raw || src == "" {
 		body(src)
 		return
+	}
+	if ids := extractIssueRefIDs(src, ctx.allowMarkdown); len(ids) > 0 {
+		delay := time.Duration(0)
+		if strings.HasPrefix(id, "编辑器预览-") {
+			delay = 350 * time.Millisecond
+		}
+		m.EnsureIssueRefs(ids, delay)
 	}
 	ck := ctx.key()
 	doc := state.read.docs[id]

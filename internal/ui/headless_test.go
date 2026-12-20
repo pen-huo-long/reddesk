@@ -481,7 +481,7 @@ func TestRichReadingAndDetails(t *testing.T) {
 		return sawProgress && sawClipboard
 	}, 3*time.Second))
 
-	// 2. 验证统一属性面板第二列 X 坐标对齐（状态/开始日期、优先级/计划完成日期）
+	// 2. 验证核心关键属性第二列 X 坐标对齐（优先级 / 计划完成日期），且详细属性默认收起、可展开/收起
 	snap := w.Snapshot()
 	findTextX := func(val string) float32 {
 		for _, tx := range snap.Texts {
@@ -492,10 +492,24 @@ func TestRichReadingAndDetails(t *testing.T) {
 		t.Fatalf("text %q not found in snapshot", val)
 		return 0
 	}
-	xStart := findTextX("开始日期")
+	xPrio := findTextX("优先级")
 	xDue := findTextX("计划完成日期")
-	if math.Abs(float64(xStart-xDue)) > 0.5 {
-		t.Fatalf("second column not aligned: 开始日期 X=%v, 计划完成日期 X=%v", xStart, xDue)
+	if math.Abs(float64(xPrio-xDue)) > 0.5 {
+		t.Fatalf("second column not aligned: 优先级 X=%v, 计划完成日期 X=%v", xPrio, xDue)
+	}
+	for _, tx := range snap.Texts {
+		if tx.Value == "开始日期" || tx.Value == "分支名称" {
+			t.Fatalf("detail attribute %q should be hidden under collapsed 详细属性 by default", tx.Value)
+		}
+	}
+	check(w.ClickLabel("展开详细属性"))
+	expect("开始日期")
+	expect("分支名称")
+	check(w.ClickLabel("收起详细属性"))
+	for _, tx := range w.Snapshot().Texts {
+		if tx.Value == "开始日期" || tx.Value == "分支名称" {
+			t.Fatalf("detail attribute %q should collapse again", tx.Value)
+		}
 	}
 
 	// 3. 验证 <pre><code class="shell"> 代码块已渲染出内容（无原始 HTML 标签）
@@ -637,7 +651,62 @@ func TestUpdatesSettingsAndBadge(t *testing.T) {
 	expect("下载更新")
 	check(w.ClickLabel("打开更新设置"))
 	expect("更新设置")
-	expect("启动时自动检测更新")
+	expect("自动检测更新（启动时及每小时）")
+}
+
+func TestUpdatesPeriodicCheck(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	s := mockserver.Start()
+	t.Cleanup(s.Close)
+
+	calls := 0
+	delivery := &app.Delivery{}
+	m := &model{
+		Model:          workbench.New(t.Context(), delivery.Post, "", "", s.Client),
+		auto:           true,
+		strip:          newTabStrip(),
+		grid:           newDashboardGrid(),
+		views:          make(map[string]*tabViewState),
+		searchCat:      "issues",
+		searchScrollY:  make(map[string]float32),
+		pendingSearchY: make(map[string]float32),
+		datePickers:    make(map[string]*datePickerState),
+	}
+	m.updates = &updates{
+		ctx:            t.Context(),
+		post:           delivery.Post,
+		allowInMock:    true,
+		currentVersion: "v0.3.2",
+		checkInterval:  40 * time.Millisecond,
+		fetchLatest: func(context.Context, bool) (updater.Release, error) {
+			calls++
+			if calls == 1 {
+				return updater.Release{Tag: "v0.3.2", Size: 1 << 20}, nil
+			}
+			return updater.Release{Tag: "v0.3.3", Size: 2 << 20, Notes: "定时检查发现"}, nil
+		},
+	}
+	light := gfx.LightTheme()
+	page := v.NewPage(v.PageConfig{View: m.page, Theme: &light})
+	cfg := desktop.Configure(page, app.Config{
+		Title:          buildinfo.Title,
+		Width:          1280,
+		Height:         850,
+		WindowMode:     app.WindowCustomTitlebar,
+		TitlebarHeight: titlebarHeight,
+		Delivery:       delivery,
+	})
+	w, err := headless.Open(cfg, nil, headless.Options{ReferenceText: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { w.Close() })
+	if err := w.Expect("text", "本周工时", "within", "3000"); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Expect("text", "更新 v0.3.3", "within", "3000"); err != nil {
+		t.Fatalf("expected periodic check badge 更新 v0.3.3: %v\n%v", err, w.Texts())
+	}
 }
 
 func TestRichTableLinksAndBackNav(t *testing.T) {
@@ -704,17 +773,25 @@ func TestRichTableLinksAndBackNav(t *testing.T) {
 	check(w.Frame())
 	expect("恢复排障手册")
 
-	// 4. Alt+Left 也可后退回到 #8042，并验证 ##8029 双井号快链可跳转
+	// 4. Alt+Left 也可后退回到 #8042，并验证 ##8029 双井号快链渲染出完整任务标题并可跳转
 	check(w.Driver().Key(gfx.KeyLeft, gfx.ModifierAlt))
 	check(w.Frame())
 	expect("相关的问题 (1)")
-	if !strings.Contains(strings.Join(w.Texts(), " "), "##8029") {
+	check(w.WaitFor(func(snap app.Snapshot) bool {
+		for _, tx := range snap.Texts {
+			if strings.Contains(tx.Value, "增加备份一致性检查") && strings.Contains(tx.Value, "#8029") {
+				return true
+			}
+		}
+		return false
+	}, 3*time.Second))
+	if !strings.Contains(strings.Join(w.Texts(), " "), "增加备份一致性检查") {
 		if richHit, err := w.Locate("富文本 描述"); err == nil {
 			check(w.Scroll(gfx.ScrollEvent{X: richHit.Bounds.X + 40, Y: richHit.Bounds.Y + 40, DeltaY: 600}))
 			check(w.Frame())
 		}
 	}
-	clickText("##8029")
+	clickText("#8029:")
 	expect("增加备份一致性检查")
 }
 
@@ -757,9 +834,16 @@ func TestPresetOrderCopyQuickSwitchAndScroll(t *testing.T) {
 	// 复制 Alpha -> 生成 Alpha 副本；下移 Alpha -> 排在后面
 	click("复制 Alpha")
 	expect("已复制预设：Alpha 副本")
-	expect("切换预设 Alpha")
-	expect("切换预设 Alpha 副本")
-	expect("切换预设 Beta")
+	for _, lbl := range []string{"切换预设 Alpha", "切换预设 Alpha 副本", "切换预设 Beta"} {
+		if _, err := w.Locate(lbl); err != nil {
+			t.Fatalf("missing quick preset button %q: %v", lbl, err)
+		}
+	}
+	for _, tx := range w.Snapshot().Texts {
+		if strings.HasPrefix(tx.Value, "切换预设 ") {
+			t.Fatalf("button label leaked into visible text: %q", tx.Value)
+		}
+	}
 	click("下移 Alpha")
 	check(w.Frame())
 
@@ -788,12 +872,21 @@ func TestCommentPreviewUploadAndSubmit(t *testing.T) {
 	click("#8042 网络重连后进度未更新")
 	expect("相关的问题 (1)")
 
-	// 打开写评论，确认已去掉“私有备注”
+	// 打开写评论，确认已去掉“私有备注”且按钮显示干净文案（无 hitLabel 泄漏）
 	click("写评论")
 	expect("发表评论")
 	if _, err := w.Locate("私有备注"); err == nil {
 		t.Fatal("私有备注 checkbox should be removed from comment composer")
 	}
+	for _, leaked := range []string{"编辑模式 评论", "预览模式 评论", "分栏模式 评论", "工具 B 评论", "添加评论附件"} {
+		for _, tx := range w.Snapshot().Texts {
+			if tx.Value == leaked {
+				t.Fatalf("hit label leaked into visible button text: %q", leaked)
+			}
+		}
+	}
+	expect("编辑+预览")
+	expect("添加附件")
 
 	// 使用 Textile 工具栏按钮 + 编辑+预览分栏模式
 	click("工具 B 评论")
@@ -802,7 +895,15 @@ func TestCommentPreviewUploadAndSubmit(t *testing.T) {
 
 	click("引用评论 8")
 	click("评论内容")
-	check(w.Type("补充确认：已复测通过。"))
+	check(w.Type("补充确认：已复测通过。详见 ##8029。"))
+	check(w.WaitFor(func(snap app.Snapshot) bool {
+		for _, tx := range snap.Texts {
+			if strings.Contains(tx.Value, "#8029") && strings.Contains(tx.Value, "增加备份一致性检查") {
+				return true
+			}
+		}
+		return false
+	}, 3*time.Second))
 
 	// 剪贴板粘贴图片直接上传并插入预览
 	var pngBuf bytes.Buffer
@@ -897,8 +998,23 @@ func TestEditIssueConflictAndTimeEntry(t *testing.T) {
 	_, err = w.Driver().ShortcutChord(keymap.Primary, 'a')
 	check(err)
 	check(w.Type("网络重连后进度同步修复"))
+	// 编辑面板在 850px 高窗口中滚动，若「编辑完成度」被底部操作栏遮挡则先向下滚动
+	if _, err := w.Locate("编辑完成度"); err != nil {
+		if f, lerr := w.Locate("编辑标题"); lerr == nil {
+			check(w.Scroll(gfx.ScrollEvent{X: f.Bounds.X + 40, Y: f.Bounds.Y + 40, DeltaY: 260}))
+			check(w.Frame())
+		}
+	}
 	click("编辑完成度")
 	click("80%")
+	// 交互式日历选择器：选择今天并清空再验证回填
+	click("编辑计划完成日期")
+	expect("今天")
+	click("今天 edit:due")
+	expect(time.Now().Format("2006-01-02"))
+	click("编辑计划完成日期")
+	click("清空日期 edit:due")
+	check(w.Frame())
 	// 编辑面板已占满正文区，若「变更说明」仍在视口下方则仅向下滚动一次
 	if _, err := w.Locate("变更说明"); err != nil {
 		if f, lerr := w.Locate("编辑标题"); lerr == nil {

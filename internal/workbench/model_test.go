@@ -42,6 +42,22 @@ func (*stub) TrackerCustomFields(_ context.Context, _ int, trackerID int) []r.Re
 	return []r.Ref{{ID: 10, Name: "分支名称"}, {ID: 12, Name: "实际完成日期"}}
 }
 
+func (*stub) IssueBriefs(_ context.Context, ids []int) map[int]r.IssueBrief {
+	out := make(map[int]r.IssueBrief, len(ids))
+	for _, id := range ids {
+		if id == 99999 {
+			continue
+		}
+		out[id] = r.IssueBrief{
+			ID:      id,
+			Tracker: "Task",
+			Subject: "引用工单 " + strconv.Itoa(id),
+			Status:  "Open",
+		}
+	}
+	return out
+}
+
 func (*stub) TimeEntries(context.Context, string, string) ([]r.TimeEntry, error) {
 	return []r.TimeEntry{
 		{ID: 1, IssueID: 8042, Subject: "重连", Hours: 3.5, SpentOn: "2026-12-18"},
@@ -655,5 +671,22 @@ func TestCustomFieldsParentEstimateAndPasteBytes(t *testing.T) {
 	m.SyncNewIssueCustomFields()
 	if len(m.NewIssue.CustomFields) != 2 || m.NewIssue.CustomFields[1].Name != "实际完成日期" || m.NewIssue.CustomFields[0].Value != "feature/keep" {
 		t.Fatalf("expected tracker 2 fields keeping branch value, got %+v", m.NewIssue.CustomFields)
+	}
+}
+
+func TestEnsureIssueRefsCacheAndMissing(t *testing.T) {
+	m, take := setup(t)
+	m.EnsureIssueRefs([]int{8029, 8029, 99999}, 0)
+	take()()
+	if m.IssueRefs[8029].Subject != "引用工单 8029" || m.IssueRefVer == 0 {
+		t.Fatalf("expected cached issue ref 8029, got %+v ver=%d", m.IssueRefs[8029], m.IssueRefVer)
+	}
+	if !m.issueRefMissing[99999] {
+		t.Fatalf("expected missing issue ref 99999 recorded")
+	}
+	prevVer := m.IssueRefVer
+	m.EnsureIssueRefs([]int{8029, 99999}, 0)
+	if m.IssueRefVer != prevVer {
+		t.Fatalf("cached/missing refs should not trigger version bump")
 	}
 }

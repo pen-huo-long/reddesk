@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strconv"
 	"strings"
+	"time"
 
 	r "reddesk/internal/redmine"
 	"reddesk/internal/store"
@@ -36,6 +37,7 @@ type reader interface {
 	Wiki(context.Context, r.Row) (r.Wiki, error)
 	ProjectOptions(context.Context, int) r.ProjectCatalog
 	TrackerCustomFields(context.Context, int, int) []r.Ref
+	IssueBriefs(context.Context, []int) map[int]r.IssueBrief
 	TimeEntries(context.Context, string, string) ([]r.TimeEntry, error)
 	ParseLink(string) (r.Row, bool)
 	UploadAttachment(context.Context, string, []byte) (r.UploadToken, error)
@@ -110,6 +112,12 @@ type Model struct {
 	ProjectCatalogID                int
 	TrackerFields                   map[string][]r.Ref
 	trackerLoading                  string
+	IssueRefs                       map[int]r.IssueBrief
+	IssueRefVer                     int
+	issueRefMissing                 map[int]bool
+	issueRefLoading                 map[int]bool
+	issueRefPending                 map[int]bool
+	issueRefTimer                   *time.Timer
 	file                            store.File
 	workspaceFile                   store.WorkspaceStore
 	Presets                         []store.Preset
@@ -169,6 +177,10 @@ func New(ctx context.Context, post func(func()) bool, base, key string, fixture 
 		EditDrafts:      make(map[int]*IssueEditDraft),
 		TimeDrafts:      make(map[int]*TimeEntryDraft),
 		TrackerFields:   make(map[string][]r.Ref),
+		IssueRefs:       make(map[int]r.IssueBrief),
+		issueRefMissing: make(map[int]bool),
+		issueRefLoading: make(map[int]bool),
+		issueRefPending: make(map[int]bool),
 	}
 }
 
@@ -179,6 +191,10 @@ func (m *Model) Disconnect(msg string) {
 	m.connect.stop()
 	m.projectOpt.stop()
 	m.trackerOpt.stop()
+	if m.issueRefTimer != nil {
+		m.issueRefTimer.Stop()
+		m.issueRefTimer = nil
+	}
 	m.IssueResults.stop()
 	m.WikiResults.stop()
 	for _, tab := range m.Tabs {
@@ -203,6 +219,10 @@ func (m *Model) Disconnect(msg string) {
 		EditDrafts:      make(map[int]*IssueEditDraft),
 		TimeDrafts:      make(map[int]*TimeEntryDraft),
 		TrackerFields:   make(map[string][]r.Ref),
+		IssueRefs:       make(map[int]r.IssueBrief),
+		issueRefMissing: make(map[int]bool),
+		issueRefLoading: make(map[int]bool),
+		issueRefPending: make(map[int]bool),
 	}
 }
 
@@ -499,6 +519,7 @@ func (m *Model) runBucket(b *SearchBucket, q r.Query, next, openDirect bool) {
 			b.Total = p.Total
 			b.Offset = p.Next
 			b.More = p.More
+			m.CacheRows(p.Rows)
 			if openDirect && len(p.Rows) == 1 {
 				m.OpenRow(p.Rows[0], false)
 			}

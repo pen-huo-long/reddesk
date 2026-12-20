@@ -67,7 +67,7 @@ func (m *model) commentComposer(state *tabViewState, x *r.Issue, rctx richContex
 		components.Row(func() {
 			components.Title("发表评论")
 			v.Spacer()
-			if components.Hand(v.Button("添加附件").Outline().Disabled(draft.Submitting).Label("添加评论附件")).Clicked() {
+			if components.Hand(components.LabelButton("添加附件", "添加评论附件").Outline().Disabled(draft.Submitting)).Clicked() {
 				m.pickCommentFiles(x.ID)
 			}
 		})
@@ -104,13 +104,13 @@ func (m *model) commentComposer(state *tabViewState, x *r.Issue, rctx richContex
 							components.Small("上传中…")
 						case att.Err != "":
 							v.Text(att.Err).FontSize(12).Color(theme.Warn)
-							if components.Hand(v.Button("重试").Outline().Label("重试附件 " + att.Filename)).Clicked() {
+							if components.Hand(components.LabelButton("重试", "重试附件 "+att.Filename).Outline()).Clicked() {
 								m.RetryCommentAttachment(x.ID, att.ID)
 							}
 						default:
 							v.Text("已就绪").FontSize(12).Color(theme.Success)
 						}
-						if components.Hand(v.Button("移除").Ghost().Disabled(draft.Submitting).Label("移除附件 " + att.Filename)).Clicked() {
+						if components.Hand(components.LabelButton("移除", "移除附件 "+att.Filename).Ghost().Disabled(draft.Submitting)).Clicked() {
 							m.RemoveCommentAttachment(x.ID, att.ID)
 						}
 					})
@@ -136,7 +136,7 @@ func (m *model) commentComposer(state *tabViewState, x *r.Issue, rctx richContex
 				submitLabel = "上传中…"
 			}
 			canSend := !draft.Submitting && !uploading && (strings.TrimSpace(draft.Notes) != "" || len(draft.Attachments) > 0)
-			if components.Hand(v.Button(submitLabel).Primary().Disabled(!canSend).Label("发送评论")).Clicked() {
+			if components.Hand(components.LabelButton(submitLabel, "发送评论").Primary().Disabled(!canSend)).Clicked() {
 				m.SubmitComment(x.ID)
 			}
 		})

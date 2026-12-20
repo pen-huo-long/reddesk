@@ -92,6 +92,7 @@ func (m *model) resetUIOnDisconnect() {
 		searchCat:       "issues",
 		searchScrollY:   make(map[string]float32),
 		pendingSearchY:  make(map[string]float32),
+		datePickers:     make(map[string]*datePickerState),
 		newPreviewState: &tabViewState{tab: "详情", scrollOffset: make(map[string]float32), openAttachments: make(map[int]bool)},
 	}
 }

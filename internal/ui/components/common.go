@@ -36,6 +36,15 @@ func HoverCard(b v.Box) v.Box {
 		Transition()
 }
 
+func LabelButton(text, hitLabel string) v.Box {
+	if hitLabel == "" || hitLabel == text {
+		return v.Button(text)
+	}
+	return v.Button(hitLabel).Children(func() {
+		v.Text(text)
+	})
+}
+
 func Secondary(s string) bool { return SecondaryBox(s).Clicked() }
 
 func SecondaryBox(s string) v.Box { return Hand(v.Button(s).Outline()) }

@@ -6,6 +6,7 @@ import (
 	"os"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/vivaui/viva/gfx"
 	v "github.com/vivaui/viva/ui"
@@ -16,6 +17,8 @@ import (
 	"reddesk/internal/ui/theme"
 	"reddesk/internal/updater"
 )
+
+const defaultUpdateCheckInterval = time.Hour
 
 type updates struct {
 	ctx                       context.Context
@@ -34,6 +37,7 @@ type updates struct {
 	fetchLatest               func(context.Context, bool) (updater.Release, error)
 	currentVersion            string
 	allowInMock               bool
+	checkInterval             time.Duration
 }
 
 func (u *updates) supported() bool {
@@ -74,6 +78,38 @@ func (u *updates) init() {
 	if !u.settings.Manual && u.version() != "snapshot" {
 		u.check(false)
 	}
+	u.startPeriodicCheck()
+}
+
+func (u *updates) startPeriodicCheck() {
+	if u.ctx == nil {
+		return
+	}
+	interval := u.checkInterval
+	if interval <= 0 {
+		interval = defaultUpdateCheckInterval
+	}
+	ctx := u.ctx
+	post := u.post
+	go func() {
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if post == nil {
+					continue
+				}
+				post(func() {
+					if !u.settings.Manual && !u.busy && !u.installing && u.payload == nil && !u.modalOpen && u.version() != "snapshot" {
+						u.check(false)
+					}
+				})
+			}
+		}
+	}()
 }
 
 func (u *updates) check(manual bool) {
@@ -92,7 +128,9 @@ func (u *updates) check(manual bool) {
 		u.post(func() {
 			u.busy = false
 			if err != nil {
-				u.status = err.Error()
+				if manual || !u.hasUpdate() {
+					u.status = err.Error()
+				}
 				return
 			}
 			u.release = r
@@ -322,7 +360,7 @@ func (u *updates) settingsView() {
 				}
 				before := u.settings
 				auto := !before.Manual
-				v.Checkbox(&auto, "启动时自动检测更新")
+				v.Checkbox(&auto, "自动检测更新（启动时及每小时）")
 				v.Checkbox(&u.settings.AutoDownload, "发现新版本时自动下载已签名安装包")
 				u.settings.Manual = !auto
 				if before != u.settings {

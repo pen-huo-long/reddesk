@@ -42,7 +42,7 @@ func (m *model) assigneePicker(id string, open *bool, search *string, val *int, 
 			})
 		})
 		if m.UserID > 0 {
-			if components.Hand(v.Button("指派给我").Outline().Disabled(disabled).Label("指派给我 " + id)).Clicked() {
+			if components.Hand(components.LabelButton("指派给我", "指派给我 "+id).Outline().Disabled(disabled)).Clicked() {
 				*val = m.UserID
 				*open = false
 			}
@@ -63,7 +63,7 @@ func (m *model) assigneePicker(id string, open *bool, search *string, val *int, 
 						meLabel = fmt.Sprintf("<< 我 >> (%s)", m.Username)
 					}
 					if term == "" || strings.Contains("<< 我 >>", term) || strings.Contains(strings.ToLower(meLabel), term) {
-						meBtn := v.Button(meLabel).Label("<< 我 >>").FillWidth()
+						meBtn := components.LabelButton(meLabel, "<< 我 >>").FillWidth()
 						if *val == m.UserID {
 							meBtn = meBtn.Primary()
 						} else {
@@ -78,7 +78,7 @@ func (m *model) assigneePicker(id string, open *bool, search *string, val *int, 
 				}
 				// 第 2 项：未指派
 				if term == "" || strings.Contains("未指派", term) {
-					noneBtn := v.Button("未指派").Label("指派给 未指派").FillWidth()
+					noneBtn := components.LabelButton("未指派", "指派给 未指派").FillWidth()
 					if *val == 0 {
 						noneBtn = noneBtn.Primary()
 					} else {
@@ -99,7 +99,7 @@ func (m *model) assigneePicker(id string, open *bool, search *string, val *int, 
 						continue
 					}
 					shown++
-					btn := v.Button(member.Name).Label("指派给 " + member.Name).FillWidth()
+					btn := components.LabelButton(member.Name, "指派给 "+member.Name).FillWidth()
 					if *val == member.ID {
 						btn = btn.Primary()
 					} else {

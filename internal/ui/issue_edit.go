@@ -46,7 +46,7 @@ func selectRef(label string, val *int, refs []r.Ref, allowEmpty bool, emptyLabel
 	}).Label(label).Disabled(disabled).FillWidth()
 }
 
-func renderCustomFieldInputs(prefix string, fields []workbench.CustomFieldInput) {
+func (m *model) renderCustomFieldInputs(prefix string, fields []workbench.CustomFieldInput) {
 	for i := 0; i < len(fields); i += 2 {
 		v.Row().FillWidth().Gap(12).Children(func() {
 			for j := range 2 {
@@ -77,10 +77,12 @@ func renderCustomFieldInputs(prefix string, fields []workbench.CustomFieldInput)
 						}).Label(controlLabel).FillWidth()
 						return
 					}
-					placeholder := f.Name
 					if f.Format == "date" || strings.Contains(f.Name, "日期") || strings.Contains(f.Name, "时间") {
-						placeholder = "YYYY-MM-DD"
-					} else if f.Multiple {
+						m.datePicker(fmt.Sprintf("%scf:%d", prefix, f.ID), controlLabel, &f.Value, "选择日期", true, false)
+						return
+					}
+					placeholder := f.Name
+					if f.Multiple {
 						placeholder = "多个值用逗号分隔"
 					}
 					v.TextField(&f.Value, controlLabel, placeholder).FillWidth()
@@ -138,7 +140,7 @@ func (m *model) issueEditPanel(x *r.Issue) {
 		components.Row(func() {
 			components.Title(fmt.Sprintf("编辑工单 · #%d", x.ID))
 			v.Spacer()
-			if components.Hand(v.Button("收起").Ghost().Disabled(d.Submitting).Label("收起编辑")).Clicked() {
+			if components.Hand(components.LabelButton("收起", "收起编辑").Ghost().Disabled(d.Submitting)).Clicked() {
 				m.HideIssueEdit(x.ID)
 			}
 		})
@@ -225,7 +227,7 @@ func (m *model) issueEditPanel(x *r.Issue) {
 				})
 				v.Column().Basis(0).Grow(1).Gap(4).Children(func() {
 					components.Small("开始日期")
-					v.TextField(&d.Start, "编辑开始日期", "YYYY-MM-DD").FillWidth()
+					m.datePicker("edit:start", "编辑开始日期", &d.Start, "选择开始日期", true, false)
 				})
 			})
 
@@ -236,7 +238,7 @@ func (m *model) issueEditPanel(x *r.Issue) {
 				})
 				v.Column().Basis(0).Grow(1).Gap(4).Children(func() {
 					components.Small("计划完成日期")
-					v.TextField(&d.Due, "编辑计划完成日期", "YYYY-MM-DD").FillWidth()
+					m.datePicker("edit:due", "编辑计划完成日期", &d.Due, "选择计划完成日期", true, false)
 				})
 			})
 
@@ -273,7 +275,7 @@ func (m *model) issueEditPanel(x *r.Issue) {
 
 			if len(d.CustomFields) > 0 {
 				v.Divider()
-				renderCustomFieldInputs("编辑字段 ", d.CustomFields)
+				m.renderCustomFieldInputs("编辑字段 ", d.CustomFields)
 			}
 
 			v.Divider()
@@ -299,7 +301,7 @@ func (m *model) issueEditPanel(x *r.Issue) {
 			})
 
 			components.Row(func() {
-				if components.Hand(v.Button("添加附件").Outline().Disabled(d.Submitting).Label("添加编辑附件")).Clicked() {
+				if components.Hand(components.LabelButton("添加附件", "添加编辑附件").Outline().Disabled(d.Submitting)).Clicked() {
 					m.pickEditFiles(x.ID)
 				}
 			})
@@ -318,13 +320,13 @@ func (m *model) issueEditPanel(x *r.Issue) {
 								components.Small("上传中…")
 							case att.Err != "":
 								v.Text(att.Err).FontSize(12).Color(theme.Warn)
-								if components.Hand(v.Button("重试").Outline().Label("重试编辑附件 " + att.Filename)).Clicked() {
+								if components.Hand(components.LabelButton("重试", "重试编辑附件 "+att.Filename).Outline()).Clicked() {
 									m.RetryEditAttachment(x.ID, att.ID)
 								}
 							default:
 								v.Text("已就绪").FontSize(12).Color(theme.Success)
 							}
-							if components.Hand(v.Button("移除").Ghost().Disabled(d.Submitting).Label("移除编辑附件 " + att.Filename)).Clicked() {
+							if components.Hand(components.LabelButton("移除", "移除编辑附件 "+att.Filename).Ghost().Disabled(d.Submitting)).Clicked() {
 								m.RemoveEditAttachment(x.ID, att.ID)
 							}
 						})
@@ -339,7 +341,7 @@ func (m *model) issueEditPanel(x *r.Issue) {
 
 		components.Row(func() {
 			v.Spacer()
-			if components.Hand(v.Button("取消").Outline().Disabled(d.Submitting).Label("取消编辑")).Clicked() {
+			if components.Hand(components.LabelButton("取消", "取消编辑").Outline().Disabled(d.Submitting)).Clicked() {
 				m.CloseIssueEdit(x.ID)
 			}
 			saveLabel := "保存修改"
@@ -348,7 +350,7 @@ func (m *model) issueEditPanel(x *r.Issue) {
 			} else if d.Uploading() {
 				saveLabel = "上传中…"
 			}
-			if components.Hand(v.Button(saveLabel).Primary().Disabled(d.Submitting || d.Uploading()).Label("保存修改")).Clicked() {
+			if components.Hand(components.LabelButton(saveLabel, "保存修改").Primary().Disabled(d.Submitting || d.Uploading())).Clicked() {
 				m.SubmitIssueEdit(x.ID, false)
 			}
 		})
@@ -364,7 +366,7 @@ func (m *model) timeEntryPanel(x *r.Issue) {
 		components.Row(func() {
 			components.Title(fmt.Sprintf("登记工时 · #%d", x.ID))
 			v.Spacer()
-			if components.Hand(v.Button("收起").Ghost().Disabled(d.Submitting).Label("收起工时")).Clicked() {
+			if components.Hand(components.LabelButton("收起", "收起工时").Ghost().Disabled(d.Submitting)).Clicked() {
 				m.CloseTimeEntry(x.ID)
 			}
 		})
@@ -374,9 +376,9 @@ func (m *model) timeEntryPanel(x *r.Issue) {
 				components.Small("耗时（如 1.5 或 1:30）")
 				v.TextField(&d.Hours, "工时输入", "例如 1.5 或 1:30").FillWidth()
 			})
-			v.Column().Width(150).Shrink(0).Gap(4).Children(func() {
+			v.Column().Width(160).Shrink(0).Gap(4).Children(func() {
 				components.Small("日期")
-				v.TextField(&d.SpentOn, "工时日期", "YYYY-MM-DD").FillWidth()
+				m.datePicker("time:spent", "工时日期", &d.SpentOn, "选择日期", false, false)
 			})
 			v.Column().Basis(0).Grow(1).Gap(4).Children(func() {
 				components.Small("活动")
@@ -403,14 +405,14 @@ func (m *model) timeEntryPanel(x *r.Issue) {
 
 		components.Row(func() {
 			v.Spacer()
-			if components.Hand(v.Button("取消").Outline().Disabled(d.Submitting).Label("取消工时")).Clicked() {
+			if components.Hand(components.LabelButton("取消", "取消工时").Outline().Disabled(d.Submitting)).Clicked() {
 				m.CloseTimeEntry(x.ID)
 			}
 			submitTxt := "提交工时"
 			if d.Submitting {
 				submitTxt = "提交中…"
 			}
-			if components.Hand(v.Button(submitTxt).Primary().Disabled(d.Submitting).Label("提交工时")).Clicked() {
+			if components.Hand(components.LabelButton(submitTxt, "提交工时").Primary().Disabled(d.Submitting)).Clicked() {
 				m.SubmitTimeEntry(x.ID)
 			}
 		})

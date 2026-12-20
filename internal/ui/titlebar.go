@@ -538,7 +538,7 @@ func (m *model) titlebar() {
 		m.strip.View(m.Tabs, activeKey)
 
 		newActive := m.NewIssue != nil && m.NewIssue.Open && !m.updates.modalOpen && !m.updates.settingsOpen
-		newBtn := v.Button("+ 新建").Height(28).Label("新建工单").Tooltip("新建工单")
+		newBtn := components.LabelButton("+ 新建", "新建工单").Height(28).Tooltip("新建工单")
 		if newActive {
 			newBtn = newBtn.Primary()
 		} else {

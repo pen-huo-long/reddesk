@@ -22,11 +22,19 @@ func TestMarkup(t *testing.T) {
 		"<pre><code class='text'>line 1</code></pre>":                 "```text\nline 1\n```",
 		"<pre>\n<code class=\"go\">\nfmt.Println(1)\n</code>\n</pre>": "```go\nfmt.Println(1)\n```",
 		"<pre><code>plain</code></pre>":                               "```\nplain\n```",
-		"```go\n!a.png!\n```":                                         "```go\n!a.png!\n```",
-		"![demo](img.png)":                                            "![demo](img.png)",
+		"```go\n!a.png!\n```":                                         "\\`\\`\\`go\n![a.png](a.png)\n\\`\\`\\`",
+		"![demo](img.png)":                                            "!\\[demo\\](img.png)",
 	} {
 		if got := markup(src); got != want {
 			t.Errorf("%q -> %q, want %q", src, got, want)
+		}
+	}
+	for src, want := range map[string]string{
+		"```go\n!a.png!\n```": "```go\n!a.png!\n```",
+		"![demo](img.png)":    "![demo](img.png)",
+	} {
+		if got := markupWithContext(src, richContext{allowMarkdown: true}); got != want {
+			t.Errorf("allowMarkdown %q -> %q, want %q", src, got, want)
 		}
 	}
 }

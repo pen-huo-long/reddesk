@@ -191,7 +191,7 @@ func (x *mockIssue) json() object {
 		"id": x.id, "subject": x.title, "description": x.description,
 		"project":          ref(x.project, safeName(projects, x.project)),
 		"tracker":          ref(x.tracker, safeName(trackers, x.tracker)),
-		"status":           ref(x.status, safeName(states, x.status)),
+		"status":           object{"id": x.status, "name": safeName(states, x.status), "is_closed": x.status == 3},
 		"priority":         ref(x.priority, safeName(priorities, x.priority)),
 		"author":           ref(2, people[1]),
 		"created_on":       x.created,

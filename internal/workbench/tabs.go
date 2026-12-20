@@ -261,6 +261,7 @@ func (m *Model) loadTab(t *Tab) {
 				return
 			}
 			t.Issue = issue
+			m.CacheIssue(issue)
 			t.Wiki = wiki
 			if t.Kind == TabIssue && issue.ID > 0 {
 				t.Row.Title = issue.Subject

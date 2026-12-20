@@ -13,10 +13,10 @@ import (
 )
 
 const (
-	rowBadgeWidth    float32 = 66
-	rowIssueIDWidth  float32 = 54
+	rowBadgeWidth    float32 = 72
+	rowIssueIDWidth  float32 = 60
 	rowProgressWidth float32 = 74
-	rowPriorityWidth float32 = 40
+	rowPriorityWidth float32 = 72
 )
 
 func trackerBadgeStyle(kind string) (bg, fg gfx.Color) {

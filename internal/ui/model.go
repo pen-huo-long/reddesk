@@ -35,6 +35,7 @@ type tabViewState struct {
 	pendingSubTab   string
 	hasPending      bool
 	openAttachments map[int]bool
+	showDetailAttrs bool
 }
 
 type model struct {
@@ -70,6 +71,7 @@ type model struct {
 	editAssigneeSearch string
 	newAssigneeOpen    bool
 	newAssigneeSearch  string
+	datePickers        map[string]*datePickerState
 	pasteSeq           uint64
 }
 
@@ -91,6 +93,7 @@ func config(ctx context.Context, base, key string, fixture *r.Client) app.Config
 		searchCat:       "issues",
 		searchScrollY:   make(map[string]float32),
 		pendingSearchY:  make(map[string]float32),
+		datePickers:     make(map[string]*datePickerState),
 		newPreviewState: &tabViewState{tab: "详情", scrollOffset: make(map[string]float32), openAttachments: make(map[int]bool)},
 	}
 	if base == "" && key == "" && fixture == nil {

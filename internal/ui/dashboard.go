@@ -544,7 +544,7 @@ func (m *model) widgetCardBox(w store.Widget, x, y, width, height float32) {
 			}
 			v.Spacer()
 			if !m.customizeOpen {
-				if components.Hand(v.Button("刷新").Ghost().Disabled(ws.Busy).Label("刷新 " + w.Title)).Clicked() {
+				if components.Hand(components.LabelButton("刷新", "刷新 "+w.Title).Ghost().Disabled(ws.Busy)).Clicked() {
 					m.RefreshWidget(w.ID)
 				}
 			}

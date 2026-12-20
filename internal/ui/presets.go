@@ -85,7 +85,7 @@ func (m *model) saved() {
 							m.applyPreset(p)
 						}
 						v.Spacer()
-						if components.Hand(v.Button("查询").Label("查询 " + p.Name)).Clicked() {
+						if components.Hand(components.LabelButton("查询", "查询 "+p.Name)).Clicked() {
 							m.applyPreset(p)
 						}
 						pinWidgetID := "preset:" + p.Name
@@ -94,7 +94,7 @@ func (m *model) saved() {
 						if pinnedToDash {
 							pinTxt = "已在工作台"
 						}
-						if components.Hand(v.Button(pinTxt).Outline().Disabled(pinnedToDash).Label("钉到工作台 " + p.Name)).Clicked() {
+						if components.Hand(components.LabelButton(pinTxt, "钉到工作台 "+p.Name).Outline().Disabled(pinnedToDash)).Clicked() {
 							if m.AddWidget(store.Widget{
 								ID:     pinWidgetID,
 								Kind:   store.WidgetPreset,
@@ -105,13 +105,13 @@ func (m *model) saved() {
 								m.Message = "已添加到工作台：" + p.Name
 							}
 						}
-						if components.Hand(v.Button("上移").Outline().Disabled(i == 0).Label("上移 " + p.Name)).Clicked() {
+						if components.Hand(components.LabelButton("上移", "上移 "+p.Name).Outline().Disabled(i == 0)).Clicked() {
 							m.MovePreset(i, -1)
 						}
-						if components.Hand(v.Button("下移").Outline().Disabled(i == len(m.Presets)-1).Label("下移 " + p.Name)).Clicked() {
+						if components.Hand(components.LabelButton("下移", "下移 "+p.Name).Outline().Disabled(i == len(m.Presets)-1)).Clicked() {
 							m.MovePreset(i, 1)
 						}
-						if components.Hand(v.Button("复制").Outline().Label("复制 " + p.Name)).Clicked() {
+						if components.Hand(components.LabelButton("复制", "复制 "+p.Name).Outline()).Clicked() {
 							if dup, ok := m.DuplicatePreset(i); ok {
 								m.Message = "已复制预设：" + dup.Name
 							}

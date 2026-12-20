@@ -102,6 +102,15 @@ type Ref struct {
 	Subject    string
 	Value      any
 	Multiple   bool `json:"multiple,omitempty"`
+	IsClosed   bool `json:"is_closed,omitempty"`
+}
+
+type IssueBrief struct {
+	ID      int
+	Tracker string
+	Subject string
+	Status  string
+	Closed  bool
 }
 
 type CustomFieldDef struct {
@@ -253,6 +262,51 @@ func (c *Client) fillRelated(ctx context.Context, issue *Issue) {
 			issue.Relations[i].Tracker = item.Tracker.Name
 		}
 	}
+}
+
+func (c *Client) IssueBriefs(ctx context.Context, ids []int) map[int]IssueBrief {
+	seen := make(map[int]bool, len(ids))
+	uniq := make([]int, 0, len(ids))
+	for _, id := range ids {
+		if id > 0 && !seen[id] {
+			seen[id] = true
+			uniq = append(uniq, id)
+		}
+	}
+	if len(uniq) == 0 {
+		return nil
+	}
+	out := make(map[int]IssueBrief, len(uniq))
+	for start := 0; start < len(uniq); start += 50 {
+		end := min(start+50, len(uniq))
+		parts := make([]string, 0, end-start)
+		for _, id := range uniq[start:end] {
+			parts = append(parts, strconv.Itoa(id))
+		}
+		var d struct {
+			Issues []Issue
+		}
+		if err := c.get(ctx, "issues.json", url.Values{
+			"issue_id":  {strings.Join(parts, ",")},
+			"status_id": {"*"},
+			"limit":     {"100"},
+		}, &d); err != nil {
+			continue
+		}
+		for _, item := range d.Issues {
+			if item.ID <= 0 {
+				continue
+			}
+			out[item.ID] = IssueBrief{
+				ID:      item.ID,
+				Tracker: item.Tracker.Name,
+				Subject: item.Subject,
+				Status:  item.Status.Name,
+				Closed:  item.Status.IsClosed || item.Closed != "",
+			}
+		}
+	}
+	return out
 }
 
 type Wiki struct {

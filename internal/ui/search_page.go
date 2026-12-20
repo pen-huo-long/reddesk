@@ -65,7 +65,7 @@ func (m *model) searchView() {
 				for i, p := range m.Presets {
 					v.Key("quick-preset/" + p.Name)
 					active := m.ActivePreset == p.Name
-					btn := v.Button(p.Name).Label("切换预设 " + p.Name)
+					btn := components.LabelButton(p.Name, "切换预设 "+p.Name)
 					if i < 9 {
 						btn = btn.Tooltip(fmt.Sprintf("%s (Ctrl+%d)", p.Name, i+1))
 					}

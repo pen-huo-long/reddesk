@@ -59,8 +59,8 @@ func (m *model) richEditor(cfg richEditorConfig) {
 	}
 
 	v.Column().FillWidth().Border(1, theme.Border).Radius(7).Background(theme.White).Gap(0).Children(func() {
-		// 工具栏：编辑 / 预览 / 编辑+预览 + 常用 Textile 按钮（对照图 3）
-		v.Row().FillWidth().Background(theme.Faint).PadX(8).PadY(5).Items(v.Center).Gap(4).Children(func() {
+		// 工具栏：编辑 / 预览 / 编辑+预览 + 常用 Textile 按钮（流式折行防溢出）
+		v.Flow().FillWidth().Background(theme.Faint).PadX(8).PadY(5).Gap(4).Children(func() {
 			for _, tab := range []struct {
 				mode, text, label string
 			}{
@@ -68,7 +68,7 @@ func (m *model) richEditor(cfg richEditorConfig) {
 				{"preview", "预览", "预览模式 " + cfg.ID},
 				{"split", "编辑+预览", "分栏模式 " + cfg.ID},
 			} {
-				b := v.Button(tab.text).Label(tab.label).Height(26)
+				b := components.LabelButton(tab.text, tab.label).Height(26).PadX(8)
 				if *cfg.Mode == tab.mode {
 					b = b.Primary()
 				} else {
@@ -98,7 +98,7 @@ func (m *model) richEditor(cfg richEditorConfig) {
 				{"pre", "代码块", "<pre><code class=\"text\">\n代码\n</code></pre>"},
 				{"图", "图片", "!image.png!"},
 			} {
-				btn := v.Button(tool.key).Outline().Height(26).Label("工具 " + tool.key + " " + cfg.ID).Tooltip(tool.tip)
+				btn := components.LabelButton(tool.key, "工具 "+tool.key+" "+cfg.ID).Outline().Height(26).PadX(8).Tooltip(tool.tip)
 				if components.Hand(btn).Clicked() {
 					if *cfg.Mode == "preview" {
 						*cfg.Mode = "edit"

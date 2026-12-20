@@ -157,6 +157,7 @@ func (m *Model) RefreshWidget(id string) {
 			}
 			ws.Rows = rows
 			ws.Total = p.Total
+			m.CacheRows(rows)
 		})
 	}()
 }
