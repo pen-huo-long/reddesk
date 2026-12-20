@@ -574,6 +574,7 @@ func markupWithContext(src string, ctx richContext) string {
 type richDocument struct {
 	md.State
 	ctxKey     string
+	rawSrc     string
 	images     map[int]bool
 	sel        v.TextSelection
 	controlID  gfx.ID
@@ -637,6 +638,7 @@ func (m *model) rich(state *tabViewState, id, src string, ctx richContext, attac
 		doc = &richDocument{
 			State:  md.State{Source: markupWithContext(src, ctx), Style: md.Style{Size: 15, LineHeight: 23, FillTables: true}},
 			ctxKey: ck,
+			rawSrc: src,
 			images: make(map[int]bool),
 		}
 		doc.Style.Image = func(dest string) (gfx.Bitmap, bool) {
@@ -722,8 +724,9 @@ func (m *model) rich(state *tabViewState, id, src string, ctx richContext, attac
 			return gfx.EventResult{}
 		}
 		state.read.docs[id] = doc
-	} else if doc.ctxKey != ck {
+	} else if doc.ctxKey != ck || doc.rawSrc != src {
 		doc.ctxKey = ck
+		doc.rawSrc = src
 		doc.Source = markupWithContext(src, ctx)
 	}
 	h := max(float32(24), doc.Height())

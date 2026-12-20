@@ -1,6 +1,6 @@
 //go:build dev && mock
 
-// Package mockserver runs a read-only Redmine fixture on a random loopback port.
+// Package mockserver runs a writable synthetic Redmine fixture on a random loopback port.
 package mockserver
 
 import (
@@ -10,11 +10,13 @@ import (
 	"image/color"
 	"image/draw"
 	"image/png"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"reddesk/internal/redmine"
@@ -23,32 +25,58 @@ import (
 type Server struct {
 	*httptest.Server
 	Client *redmine.Client
+	state  *mockState
 }
 
 func Start() *Server {
-	s := httptest.NewTLSServer(http.HandlerFunc(serve))
-	return &Server{s, redmine.Fixture(s)}
+	st := newMockState()
+	s := httptest.NewTLSServer(http.HandlerFunc(st.serve))
+	return &Server{s, redmine.Fixture(s), st}
 }
 
 type object = map[string]any
-type record struct {
-	id, project, tracker, status, priority, owner, progress int
-	title, description                                      string
+
+type mockUpload struct {
+	token    string
+	filename string
+	data     []byte
 }
 
-var issues = []record{
-	{8042, 1, 1, 1, 2, 1, 60, "网络重连后进度未更新", "断线重连后进度仍停留在 68%，刷新后恢复。"},
-	{8031, 1, 2, 2, 1, 1, 20, "验证快照清理逻辑（并行备份与恢复场景中跨多个节点处理异常退出、任务取消和资源回收后的重试与状态刷新）", "检查快照清理后的任务状态。"},
-	{8029, 1, 2, 1, 4, 1, 80, "增加备份一致性检查", "验证增量备份的校验和。"},
-	{8026, 2, 1, 2, 3, 2, 0, "资源池筛选异常", "切换项目后清空旧条件。"},
-	{7994, 1, 1, 3, 1, 1, 100, "恢复任务事件重复", "重连时去重。"},
+type mockIssue struct {
+	id, project, tracker, status, priority, owner, version, category, progress, parentID int
+	title, description, start, due, created, updated                                     string
+	estimate, spent                                                                      float64
+	hasEstimate                                                                          bool
+	private                                                                              bool
+	children                                                                             []object
+	relations                                                                            []object
+	attachments                                                                          []object
+	journals                                                                             []object
 }
+
+type mockState struct {
+	mu            sync.Mutex
+	issues        []*mockIssue
+	nextIssueID   int
+	nextAttachID  int
+	nextJournalID int
+	nextTimeID    int
+	nextUploadSeq int
+	updateSeq     int
+	uploads       map[string]mockUpload
+	attachments   map[int][]byte
+	timeEntries   []object
+}
+
 var projects = []string{"示例项目", "基础设施"}
 var projectIDs = []string{"demo", "infra"}
 var trackers = []string{"Bug", "Task"}
 var states = []string{"处理中", "新建", "已关闭"}
 var priorities = []string{"普通", "高", "紧急", "低"}
 var people = []string{"林舟", "周宁"}
+var versions = []string{"v2.1", "v2.2"}
+var categories = []string{"网络", "存储"}
+var activities = []string{"开发", "测试", "沟通"}
 
 const wikiTitle = "恢复排障手册"
 const wikiBody = "检查网络重连后收到的任务事件序号，详见 #8042。"
@@ -61,36 +89,41 @@ func refs(names ...string) []object {
 	}
 	return a
 }
-func (x record) json() object {
-	d := object{"id": x.id, "subject": x.title, "description": x.description,
-		"project": ref(x.project, projects[x.project-1]), "tracker": ref(x.tracker, trackers[x.tracker-1]),
-		"status": ref(x.status, states[x.status-1]), "priority": ref(x.priority, priorities[x.priority-1]),
-		"author": ref(2, people[1]), "assigned_to": ref(x.owner, people[x.owner-1]),
-		"fixed_version": ref(1, "v2.1"), "category": ref(1, "网络"),
-		"created_on": "2026-12-15T01:30:00Z", "updated_on": "2026-12-18T02:20:00Z",
-		"done_ratio": x.progress, "estimated_hours": 5, "spent_hours": 3,
-		"custom_fields": []object{{"name": "分支名称", "value": fmt.Sprintf("feature/demo-%d", x.id)}},
-		"journals": []object{
-			{"id": 1, "user": ref(2, people[1]), "notes": "", "created_on": "2026-12-17T08:10:00Z",
-				"details": []object{{"property": "attr", "name": "status_id", "old_value": "2", "new_value": "1"}}},
-			{"id": 2, "user": ref(2, people[1]), "notes": "请在演示环境验证。", "created_on": "2026-12-18T02:20:00Z"},
-		}}
-	if x.id == 8042 {
-		d["description"] = "h2. 复现步骤\n" + x.description +
+
+func safeName(list []string, id int) string {
+	if id >= 1 && id <= len(list) {
+		return list[id-1]
+	}
+	return ""
+}
+
+func newMockState() *mockState {
+	now := time.Now()
+	weekday := (int(now.Weekday()) + 6) % 7
+	monday := now.AddDate(0, 0, -weekday)
+	monStr := monday.Format("2006-01-02")
+	todayStr := now.Format("2006-01-02")
+
+	iss8042 := &mockIssue{
+		id: 8042, project: 1, tracker: 1, status: 1, priority: 2, owner: 1, version: 1, category: 1, progress: 60,
+		title: "网络重连后进度未更新",
+		description: "h2. 复现步骤\n断线重连后进度仍停留在 68%，刷新后恢复。" +
 			"\n\n!{width: 80%}progress.png(进度)!\n\n!{width: 334px}.clipboard-202612021115-udogd.png!\n\n<pre><code class=\"shell\">\necho \"hello reddesk\"\n</code></pre>\n\n" +
 			"|_. 阶段 |_. 状态 |_. 耗时 |\n" +
 			"| 重连检测 |=. 通过 |>. 120ms |\n" +
 			"| 游标同步 |=. 待验证 |>. 45ms |\n\n" +
-			"参考 [[恢复排障手册|查看排障手册]] 与关联工单 #8031。"
-		d["parent"] = object{"id": 8029}
-		d["children"] = []object{{"id": 8031, "subject": issues[1].title}}
-		d["relations"] = []object{{"issue_id": 8042, "issue_to_id": 8026, "relation_type": "relates"}}
-		d["attachments"] = []object{
+			"参考 [[恢复排障手册|查看排障手册]] 与关联工单 #8031。",
+		created: "2026-12-15T01:30:00Z", updated: "2026-12-18T02:20:00Z",
+		estimate: 5, hasEstimate: true, spent: 3,
+		parentID:  8029,
+		children:  []object{{"id": 8031, "subject": "验证快照清理逻辑（并行备份与恢复场景中跨多个节点处理异常退出、任务取消和资源回收后的重试与状态刷新）"}},
+		relations: []object{{"issue_id": 8042, "issue_to_id": 8026, "relation_type": "relates"}},
+		attachments: []object{
 			{"id": 17, "filename": "progress.png"},
 			{"id": 18, "filename": "clipboard-202612021115-udogd.png"},
 			{"filename": "example.log", "filesize": 64, "author": ref(1, people[0])},
-		}
-		d["journals"] = []object{
+		},
+		journals: []object{
 			{"id": 1, "user": ref(2, people[1]), "notes": "", "created_on": "2026-12-17T08:10:00Z",
 				"details": []object{{"property": "attr", "name": "status_id", "old_value": "2", "new_value": "1"}}},
 			{"id": 2, "user": ref(1, people[0]), "notes": "已定位是重连后事件游标未同步导致，正在补充校验逻辑。", "created_on": "2026-12-17T10:15:00Z"},
@@ -100,9 +133,108 @@ func (x record) json() object {
 			{"id": 6, "user": ref(1, people[0]), "notes": "已核对连接池与后台定时器回收情况，重连 20 次后句柄数保持稳定。", "created_on": "2026-12-18T01:55:00Z"},
 			{"id": 7, "user": ref(2, people[1]), "notes": "已确认缓存清理逻辑在窗口关闭与账号切换时均会触发，无遗留状态。", "created_on": "2026-12-18T02:05:00Z"},
 			{"id": 8, "user": ref(2, people[1]), "notes": "请在演示环境验证。\n\n!{width: 334px}.clipboard-202612021115-udogd.png!", "created_on": "2026-12-18T02:20:00Z"},
+		},
+	}
+
+	makeSimple := func(id, proj, tracker, status, prio, owner, progress int, title, desc string) *mockIssue {
+		return &mockIssue{
+			id: id, project: proj, tracker: tracker, status: status, priority: prio, owner: owner, version: 1, category: 1, progress: progress,
+			title: title, description: desc,
+			created: "2026-12-15T01:30:00Z", updated: "2026-12-18T02:20:00Z",
+			estimate: 5, hasEstimate: true, spent: 3,
+			journals: []object{
+				{"id": 1, "user": ref(2, people[1]), "notes": "", "created_on": "2026-12-17T08:10:00Z",
+					"details": []object{{"property": "attr", "name": "status_id", "old_value": "2", "new_value": "1"}}},
+				{"id": 2, "user": ref(2, people[1]), "notes": "请在演示环境验证。", "created_on": "2026-12-18T02:20:00Z"},
+			},
 		}
 	}
+
+	return &mockState{
+		issues: []*mockIssue{
+			iss8042,
+			makeSimple(8031, 1, 2, 2, 1, 1, 20, "验证快照清理逻辑（并行备份与恢复场景中跨多个节点处理异常退出、任务取消和资源回收后的重试与状态刷新）", "检查快照清理后的任务状态。"),
+			makeSimple(8029, 1, 2, 1, 4, 1, 80, "增加备份一致性检查", "验证增量备份的校验和。"),
+			makeSimple(8026, 2, 1, 2, 3, 2, 0, "资源池筛选异常", "切换项目后清空旧条件。"),
+			makeSimple(7994, 1, 1, 3, 1, 1, 100, "恢复任务事件重复", "重连时去重。"),
+		},
+		nextIssueID:   8100,
+		nextAttachID:  100,
+		nextJournalID: 20,
+		nextTimeID:    200,
+		uploads:       make(map[string]mockUpload),
+		attachments:   make(map[int][]byte),
+		timeEntries: []object{
+			{"id": 101, "project": ref(1, projects[0]), "issue": object{"id": 8042}, "user": ref(1, people[0]), "activity": ref(1, "开发"), "hours": 3.5, "comments": "排查重连进度同步", "spent_on": monStr},
+			{"id": 102, "project": ref(1, projects[0]), "issue": object{"id": 8029}, "user": ref(1, people[0]), "activity": ref(2, "测试"), "hours": 2.0, "comments": "补充校验用例", "spent_on": todayStr},
+			{"id": 103, "project": ref(2, projects[1]), "user": ref(1, people[0]), "activity": ref(3, "沟通"), "hours": 1.5, "comments": "版本同步评审", "spent_on": todayStr},
+		},
+	}
+}
+
+func (x *mockIssue) json() object {
+	d := object{
+		"id": x.id, "subject": x.title, "description": x.description,
+		"project":          ref(x.project, safeName(projects, x.project)),
+		"tracker":          ref(x.tracker, safeName(trackers, x.tracker)),
+		"status":           ref(x.status, safeName(states, x.status)),
+		"priority":         ref(x.priority, safeName(priorities, x.priority)),
+		"author":           ref(2, people[1]),
+		"created_on":       x.created,
+		"updated_on":       x.updated,
+		"done_ratio":       x.progress,
+		"spent_hours":      x.spent,
+		"is_private":       x.private,
+		"allowed_statuses": refs(states...),
+		"custom_fields":    []object{{"name": "分支名称", "value": fmt.Sprintf("feature/demo-%d", x.id)}},
+		"journals":         x.journals,
+	}
+	if x.owner > 0 {
+		d["assigned_to"] = ref(x.owner, safeName(people, x.owner))
+	}
+	if x.version > 0 {
+		d["fixed_version"] = ref(x.version, safeName(versions, x.version))
+	}
+	if x.category > 0 {
+		d["category"] = ref(x.category, safeName(categories, x.category))
+	}
+	if x.hasEstimate {
+		d["estimated_hours"] = x.estimate
+	}
+	if x.start != "" {
+		d["start_date"] = x.start
+	}
+	if x.due != "" {
+		d["due_date"] = x.due
+	}
+	if x.parentID > 0 {
+		d["parent"] = object{"id": x.parentID}
+	}
+	if len(x.children) > 0 {
+		d["children"] = x.children
+	}
+	if len(x.relations) > 0 {
+		d["relations"] = x.relations
+	}
+	if len(x.attachments) > 0 {
+		d["attachments"] = x.attachments
+	}
 	return d
+}
+
+func (st *mockState) nextTimestamp() string {
+	st.updateSeq++
+	base := time.Date(2026, 12, 18, 3, 0, 0, 0, time.UTC)
+	return base.Add(time.Duration(st.updateSeq) * time.Second).Format(time.RFC3339)
+}
+
+func (st *mockState) findIssue(id int) *mockIssue {
+	for _, x := range st.issues {
+		if x.id == id {
+			return x
+		}
+	}
+	return nil
 }
 
 func containsIntOrMe(vals []string, id int, isMe bool) bool {
@@ -120,7 +252,7 @@ func containsIntOrMe(vals []string, id int, isMe bool) bool {
 	return false
 }
 
-func (x record) matches(q url.Values) bool {
+func (x *mockIssue) matches(q url.Values) bool {
 	if s := q.Get("issue_id"); s != "" && !strings.Contains(","+s+",", fmt.Sprintf(",%d,", x.id)) {
 		return false
 	}
@@ -182,11 +314,75 @@ func (x record) matches(q url.Values) bool {
 		return s == strconv.Itoa(x.status)
 	}
 }
-func serve(w http.ResponseWriter, req *http.Request) {
-	if req.Method != http.MethodGet {
-		w.WriteHeader(405)
+
+func asInt(v any) (int, bool) {
+	switch n := v.(type) {
+	case float64:
+		return int(n), true
+	case int:
+		return n, true
+	case string:
+		if strings.TrimSpace(n) == "" {
+			return 0, true
+		}
+		i, err := strconv.Atoi(strings.TrimSpace(n))
+		return i, err == nil
+	default:
+		return 0, false
+	}
+}
+
+func asFloat(v any) (float64, bool) {
+	switch n := v.(type) {
+	case float64:
+		return n, true
+	case int:
+		return float64(n), true
+	case string:
+		if strings.TrimSpace(n) == "" {
+			return 0, false
+		}
+		f, err := strconv.ParseFloat(strings.TrimSpace(n), 64)
+		return f, err == nil
+	default:
+		return 0, false
+	}
+}
+
+func (st *mockState) attachUploadsLocked(issue *mockIssue, raw any) {
+	list, ok := raw.([]any)
+	if !ok {
 		return
 	}
+	for _, el := range list {
+		m, ok := el.(map[string]any)
+		if !ok {
+			continue
+		}
+		tok, _ := m["token"].(string)
+		up, found := st.uploads[tok]
+		if !found {
+			continue
+		}
+		fname, _ := m["filename"].(string)
+		if strings.TrimSpace(fname) == "" {
+			fname = up.filename
+		}
+		st.nextAttachID++
+		aid := st.nextAttachID
+		st.attachments[aid] = up.data
+		issue.attachments = append(issue.attachments, object{
+			"id":         aid,
+			"filename":   fname,
+			"filesize":   len(up.data),
+			"author":     ref(1, people[0]),
+			"created_on": st.nextTimestamp(),
+		})
+		delete(st.uploads, tok)
+	}
+}
+
+func (st *mockState) serve(w http.ResponseWriter, req *http.Request) {
 	if req.Header.Get("X-Redmine-API-Key") != "synthetic" {
 		w.WriteHeader(401)
 		return
@@ -195,6 +391,252 @@ func serve(w http.ResponseWriter, req *http.Request) {
 	q := req.URL.Query()
 	write := func(d object) { _ = json.NewEncoder(w).Encode(d) }
 	path := strings.TrimPrefix(req.URL.Path, "/demo/")
+
+	st.mu.Lock()
+	defer st.mu.Unlock()
+
+	switch req.Method {
+	case http.MethodPost:
+		switch path {
+		case "uploads.json":
+			data, err := io.ReadAll(io.LimitReader(req.Body, redmine.MaxUploadBytes+1))
+			if err != nil || len(data) > redmine.MaxUploadBytes {
+				w.WriteHeader(422)
+				write(object{"errors": []string{"附件大小超出限制"}})
+				return
+			}
+			st.nextUploadSeq++
+			tok := fmt.Sprintf("tok-%d", st.nextUploadSeq)
+			fname := q.Get("filename")
+			if strings.TrimSpace(fname) == "" {
+				fname = "upload.bin"
+			}
+			st.uploads[tok] = mockUpload{token: tok, filename: fname, data: data}
+			w.WriteHeader(http.StatusCreated)
+			write(object{"upload": object{"token": tok}})
+		case "issues.json":
+			var body struct {
+				Issue map[string]any `json:"issue"`
+			}
+			if err := json.NewDecoder(req.Body).Decode(&body); err != nil || body.Issue == nil {
+				w.WriteHeader(422)
+				write(object{"errors": []string{"请求体无效"}})
+				return
+			}
+			projID, _ := asInt(body.Issue["project_id"])
+			subj, _ := body.Issue["subject"].(string)
+			subj = strings.TrimSpace(subj)
+			var errs []string
+			if projID <= 0 || projID > len(projects) {
+				errs = append(errs, "项目不能为空")
+			}
+			if subj == "" {
+				errs = append(errs, "主题不能为空")
+			}
+			if len(errs) > 0 {
+				w.WriteHeader(422)
+				write(object{"errors": errs})
+				return
+			}
+			trackerID, _ := asInt(body.Issue["tracker_id"])
+			if trackerID <= 0 {
+				trackerID = 1
+			}
+			statusID, _ := asInt(body.Issue["status_id"])
+			if statusID <= 0 {
+				statusID = 2
+			}
+			prioID, _ := asInt(body.Issue["priority_id"])
+			if prioID <= 0 {
+				prioID = 1
+			}
+			ownerID, _ := asInt(body.Issue["assigned_to_id"])
+			verID, _ := asInt(body.Issue["fixed_version_id"])
+			catID, _ := asInt(body.Issue["category_id"])
+			parentID, _ := asInt(body.Issue["parent_issue_id"])
+			prog, _ := asInt(body.Issue["done_ratio"])
+			desc, _ := body.Issue["description"].(string)
+			start, _ := body.Issue["start_date"].(string)
+			due, _ := body.Issue["due_date"].(string)
+			priv, _ := body.Issue["is_private"].(bool)
+			est, hasEst := asFloat(body.Issue["estimated_hours"])
+			ts := st.nextTimestamp()
+			st.nextIssueID++
+			ni := &mockIssue{
+				id: st.nextIssueID, project: projID, tracker: trackerID, status: statusID, priority: prioID,
+				owner: ownerID, version: verID, category: catID, parentID: parentID, progress: prog,
+				title: subj, description: desc, start: start, due: due, created: ts, updated: ts,
+				estimate: est, hasEstimate: hasEst, private: priv,
+			}
+			st.attachUploadsLocked(ni, body.Issue["uploads"])
+			st.issues = append([]*mockIssue{ni}, st.issues...)
+			if parentID > 0 {
+				if p := st.findIssue(parentID); p != nil {
+					p.children = append(p.children, object{"id": ni.id, "subject": ni.title})
+					p.updated = ts
+				}
+			}
+			w.WriteHeader(http.StatusCreated)
+			write(object{"issue": ni.json()})
+		case "time_entries.json":
+			var body struct {
+				Entry map[string]any `json:"time_entry"`
+			}
+			if err := json.NewDecoder(req.Body).Decode(&body); err != nil || body.Entry == nil {
+				w.WriteHeader(422)
+				write(object{"errors": []string{"请求体无效"}})
+				return
+			}
+			hrs, okHrs := asFloat(body.Entry["hours"])
+			actID, _ := asInt(body.Entry["activity_id"])
+			issueID, _ := asInt(body.Entry["issue_id"])
+			projID, _ := asInt(body.Entry["project_id"])
+			if !okHrs || hrs <= 0 || actID <= 0 || (issueID <= 0 && projID <= 0) {
+				w.WriteHeader(422)
+				write(object{"errors": []string{"工时、活动与目标不能为空"}})
+				return
+			}
+			if issueID > 0 {
+				if x := st.findIssue(issueID); x != nil {
+					projID = x.project
+					x.spent += hrs
+					x.updated = st.nextTimestamp()
+				}
+			}
+			if projID <= 0 {
+				projID = 1
+			}
+			spentOn, _ := body.Entry["spent_on"].(string)
+			if strings.TrimSpace(spentOn) == "" {
+				spentOn = time.Now().Format("2006-01-02")
+			}
+			comments, _ := body.Entry["comments"].(string)
+			st.nextTimeID++
+			entry := object{
+				"id":         st.nextTimeID,
+				"project":    ref(projID, safeName(projects, projID)),
+				"user":       ref(1, people[0]),
+				"activity":   ref(actID, safeName(activities, actID)),
+				"hours":      hrs,
+				"comments":   comments,
+				"spent_on":   spentOn,
+				"created_on": st.nextTimestamp(),
+			}
+			if issueID > 0 {
+				entry["issue"] = object{"id": issueID}
+			}
+			st.timeEntries = append(st.timeEntries, entry)
+			w.WriteHeader(http.StatusCreated)
+			write(object{"time_entry": entry})
+		default:
+			w.WriteHeader(405)
+		}
+		return
+
+	case http.MethodPut:
+		for _, x := range st.issues {
+			if path == fmt.Sprintf("issues/%d.json", x.id) {
+				var body struct {
+					Issue map[string]any `json:"issue"`
+				}
+				if err := json.NewDecoder(req.Body).Decode(&body); err != nil || body.Issue == nil {
+					w.WriteHeader(422)
+					write(object{"errors": []string{"请求体无效"}})
+					return
+				}
+				iss := body.Issue
+				if rawSubj, ok := iss["subject"]; ok {
+					s, _ := rawSubj.(string)
+					if strings.TrimSpace(s) == "" {
+						w.WriteHeader(422)
+						write(object{"errors": []string{"主题不能为空"}})
+						return
+					}
+					x.title = strings.TrimSpace(s)
+				}
+				if rawDesc, ok := iss["description"]; ok {
+					x.description, _ = rawDesc.(string)
+				}
+				if raw, ok := iss["status_id"]; ok {
+					if id, ok := asInt(raw); ok && id > 0 {
+						x.status = id
+					}
+				}
+				if raw, ok := iss["priority_id"]; ok {
+					if id, ok := asInt(raw); ok && id > 0 {
+						x.priority = id
+					}
+				}
+				if raw, ok := iss["tracker_id"]; ok {
+					if id, ok := asInt(raw); ok && id > 0 {
+						x.tracker = id
+					}
+				}
+				if raw, ok := iss["assigned_to_id"]; ok {
+					if id, ok := asInt(raw); ok {
+						x.owner = id
+					}
+				}
+				if raw, ok := iss["fixed_version_id"]; ok {
+					if id, ok := asInt(raw); ok {
+						x.version = id
+					}
+				}
+				if raw, ok := iss["category_id"]; ok {
+					if id, ok := asInt(raw); ok {
+						x.category = id
+					}
+				}
+				if raw, ok := iss["done_ratio"]; ok {
+					if p, ok := asInt(raw); ok {
+						x.progress = min(max(p, 0), 100)
+					}
+				}
+				if raw, ok := iss["start_date"]; ok {
+					x.start, _ = raw.(string)
+				}
+				if raw, ok := iss["due_date"]; ok {
+					x.due, _ = raw.(string)
+				}
+				if raw, ok := iss["estimated_hours"]; ok {
+					if s, isStr := raw.(string); isStr && strings.TrimSpace(s) == "" {
+						x.estimate = 0
+						x.hasEstimate = false
+					} else if f, ok := asFloat(raw); ok {
+						x.estimate = f
+						x.hasEstimate = true
+					}
+				}
+				ts := st.nextTimestamp()
+				if rawNotes, ok := iss["notes"]; ok {
+					notes, _ := rawNotes.(string)
+					if strings.TrimSpace(notes) != "" {
+						priv, _ := iss["private_notes"].(bool)
+						st.nextJournalID++
+						x.journals = append(x.journals, object{
+							"id":            st.nextJournalID,
+							"user":          ref(1, people[0]),
+							"notes":         notes,
+							"private_notes": priv,
+							"created_on":    ts,
+						})
+					}
+				}
+				st.attachUploadsLocked(x, iss["uploads"])
+				x.updated = ts
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+		}
+		w.WriteHeader(404)
+		return
+
+	case http.MethodGet:
+	default:
+		w.WriteHeader(405)
+		return
+	}
+
 	switch path {
 	case "attachments/download/17":
 		w.Header().Set("Content-Type", "image/png")
@@ -222,26 +664,18 @@ func serve(w http.ResponseWriter, req *http.Request) {
 		write(object{"issue_statuses": refs(states...)})
 	case "enumerations/issue_priorities.json":
 		write(object{"issue_priorities": refs(priorities...)})
+	case "enumerations/time_entry_activities.json":
+		write(object{"time_entry_activities": refs(activities...)})
 	case "projects/1/versions.json":
-		write(object{"versions": refs("v2.1", "v2.2")})
+		write(object{"versions": refs(versions...)})
 	case "projects/1/issue_categories.json":
-		write(object{"issue_categories": refs("网络", "存储")})
+		write(object{"issue_categories": refs(categories...)})
 	case "projects/1/memberships.json":
 		write(object{"memberships": []object{{"user": ref(1, people[0])}, {"user": ref(2, people[1])}}})
 	case "time_entries.json":
-		now := time.Now()
-		weekday := (int(now.Weekday()) + 6) % 7
-		monday := now.AddDate(0, 0, -weekday)
-		monStr := monday.Format("2006-01-02")
-		todayStr := now.Format("2006-01-02")
 		from, to := q.Get("from"), q.Get("to")
-		all := []object{
-			{"id": 101, "project": ref(1, projects[0]), "issue": object{"id": 8042}, "user": ref(1, people[0]), "activity": ref(1, "开发"), "hours": 3.5, "comments": "排查重连进度同步", "spent_on": monStr},
-			{"id": 102, "project": ref(1, projects[0]), "issue": object{"id": 8029}, "user": ref(1, people[0]), "activity": ref(2, "测试"), "hours": 2.0, "comments": "补充校验用例", "spent_on": todayStr},
-			{"id": 103, "project": ref(2, projects[1]), "user": ref(1, people[0]), "activity": ref(3, "沟通"), "hours": 1.5, "comments": "版本同步评审", "spent_on": todayStr},
-		}
 		var matched []object
-		for _, item := range all {
+		for _, item := range st.timeEntries {
 			d, _ := item["spent_on"].(string)
 			if (from == "" || d >= from) && (to == "" || d <= to) {
 				matched = append(matched, item)
@@ -256,7 +690,7 @@ func serve(w http.ResponseWriter, req *http.Request) {
 		rows := []object{}
 		key := "issues"
 		if path == "issues.json" {
-			for _, x := range issues {
+			for _, x := range st.issues {
 				if x.matches(q) {
 					rows = append(rows, x.json())
 				}
@@ -278,7 +712,7 @@ func serve(w http.ResponseWriter, req *http.Request) {
 			if q.Get("wiki_pages") == "1" {
 				add(wikiTitle, wikiBody, "projects/1/wiki/"+wikiTitle)
 			} else {
-				for _, x := range issues {
+				for _, x := range st.issues {
 					add(x.title, x.description, fmt.Sprintf("issues/%d", x.id))
 				}
 			}
@@ -287,7 +721,20 @@ func serve(w http.ResponseWriter, req *http.Request) {
 		off = min(max(0, off), len(rows))
 		write(object{key: rows[off:min(off+2, len(rows))], "offset": off, "total_count": len(rows), "limit": 2})
 	default:
-		for _, x := range issues {
+		if strings.HasPrefix(path, "attachments/download/") {
+			idStr := strings.TrimPrefix(path, "attachments/download/")
+			if idx := strings.IndexByte(idStr, '/'); idx >= 0 {
+				idStr = idStr[:idx]
+			}
+			if id, err := strconv.Atoi(idStr); err == nil {
+				if data, ok := st.attachments[id]; ok {
+					w.Header().Set("Content-Type", "application/octet-stream")
+					_, _ = w.Write(data)
+					return
+				}
+			}
+		}
+		for _, x := range st.issues {
 			if path == fmt.Sprintf("issues/%d.json", x.id) {
 				write(object{"issue": x.json()})
 				return

@@ -2,9 +2,12 @@ package workbench
 
 import (
 	"context"
+	"errors"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -12,31 +15,79 @@ import (
 	"reddesk/internal/store"
 )
 
-type stub struct{}
+type stub struct {
+	mu         sync.Mutex
+	commentErr error
+	commentHit int
+	updateErr  error
+	updateHit  int
+	createErr  error
+	createHit  int
+	timeErr    error
+	timeHit    int
+}
 
-func (stub) Issue(_ context.Context, id int) (r.Issue, error) {
+func (*stub) Issue(_ context.Context, id int) (r.Issue, error) {
 	return r.Issue{ID: id, Subject: "工单 " + strconv.Itoa(id)}, nil
 }
 
-func (stub) Wiki(context.Context, r.Row) (r.Wiki, error) { return r.Wiki{}, r.Status(403) }
+func (*stub) Wiki(context.Context, r.Row) (r.Wiki, error) { return r.Wiki{}, r.Status(403) }
 
-func (stub) ProjectOptions(context.Context, int) r.ProjectCatalog { return r.ProjectCatalog{} }
+func (*stub) ProjectOptions(context.Context, int) r.ProjectCatalog { return r.ProjectCatalog{} }
 
-func (stub) TimeEntries(context.Context, string, string) ([]r.TimeEntry, error) {
+func (*stub) TimeEntries(context.Context, string, string) ([]r.TimeEntry, error) {
 	return []r.TimeEntry{
 		{ID: 1, IssueID: 8042, Subject: "重连", Hours: 3.5, SpentOn: "2026-12-18"},
 		{ID: 2, Hours: 1.5, Comments: "评审", SpentOn: "2026-12-18"},
 	}, nil
 }
 
-func (stub) ParseLink(raw string) (r.Row, bool) {
+func (*stub) ParseLink(raw string) (r.Row, bool) {
 	if strings.HasSuffix(raw, "/issues/8042") {
 		return r.Row{ID: 8042}, true
 	}
 	return r.Row{}, false
 }
 
-func (stub) Search(_ context.Context, q r.Query, offset int) (r.Page, error) {
+func (*stub) UploadAttachment(_ context.Context, filename string, _ []byte) (r.UploadToken, error) {
+	return r.UploadToken{Token: "tok-" + filename, Filename: filename, ContentType: "text/plain"}, nil
+}
+
+func (s *stub) AddComment(_ context.Context, _ int, _ string, _ bool, _ []r.UploadToken) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.commentHit++
+	return s.commentErr
+}
+
+func (s *stub) UpdateIssue(context.Context, int, string, r.IssuePatch) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.updateHit++
+	return s.updateErr
+}
+
+func (s *stub) CreateIssue(_ context.Context, req r.CreateIssueRequest) (r.Issue, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.createHit++
+	if s.createErr != nil {
+		return r.Issue{}, s.createErr
+	}
+	return r.Issue{ID: 9001, Subject: req.Subject}, nil
+}
+
+func (s *stub) CreateTimeEntry(_ context.Context, req r.CreateTimeEntryRequest) (r.TimeEntry, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.timeHit++
+	if s.timeErr != nil {
+		return r.TimeEntry{}, s.timeErr
+	}
+	return r.TimeEntry{ID: 501, IssueID: req.IssueID, Hours: req.Hours}, nil
+}
+
+func (*stub) Search(_ context.Context, q r.Query, offset int) (r.Page, error) {
 	if q.Text == "expired" {
 		return r.Page{}, r.Status(401)
 	}
@@ -52,7 +103,7 @@ func (stub) Search(_ context.Context, q r.Query, offset int) (r.Page, error) {
 func setup(t *testing.T) (*Model, func() func()) {
 	posts := make(chan func(), 16)
 	m := New(t.Context(), func(f func()) bool { posts <- f; return true }, "", "", nil)
-	m.client = stub{}
+	m.client = &stub{}
 	return m, func() func() {
 		select {
 		case f := <-posts:
@@ -348,5 +399,201 @@ func TestPresetOrderDuplicateRenameDeleteAndSnapshot(t *testing.T) {
 	}
 	if _, ok := m.SearchSnapshots["AlphaNew"]; ok {
 		t.Fatal("deleted preset snapshot should be cleaned")
+	}
+}
+
+func TestCommentDraftUploadQuoteAndSubmit(t *testing.T) {
+	m, take := setup(t)
+	s := m.client.(*stub)
+	m.OpenRow(r.Row{ID: 8042, Title: "重连"}, false)
+	take()()
+
+	m.QuoteJournal(8042, "周宁", "第一行\n第二行")
+	d := m.CommentDraft(8042)
+	if !strings.Contains(d.Notes, "> 周宁 写道：") || !strings.Contains(d.Notes, "> 第二行") {
+		t.Fatalf("unexpected quote: %q", d.Notes)
+	}
+
+	tmp := filepath.Join(t.TempDir(), "log.txt")
+	if err := os.WriteFile(tmp, []byte("ok"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m.AddCommentFiles(8042, []string{tmp})
+	// 上传中禁止发送
+	m.SubmitComment(8042)
+	if d.Submitting {
+		t.Fatal("should not submit while attachment uploading")
+	}
+	take()()
+	if len(d.Attachments) != 1 || d.Attachments[0].Token == "" || d.Attachments[0].Uploading {
+		t.Fatalf("upload failed: %+v", d.Attachments)
+	}
+
+	// 失败时保留草稿与附件 token
+	s.commentErr = errors.New("网络错误")
+	d.Private = true
+	m.SubmitComment(8042)
+	// 防重复提交
+	m.SubmitComment(8042)
+	take()()
+	if d.Submitting || d.Err == "" || !d.Private || d.Attachments[0].Token == "" || s.commentHit != 1 {
+		t.Fatalf("expected failed submit to retain draft and block duplicate: draft=%+v hits=%d", d, s.commentHit)
+	}
+
+	// 成功时清空草稿并刷新工单
+	s.commentErr = nil
+	m.SubmitComment(8042)
+	take()()
+	take()() // ReloadTab
+	if d.Notes != "" || d.Private || len(d.Attachments) != 0 || m.Message != "评论已发送" {
+		t.Fatalf("expected draft cleared after success: draft=%+v msg=%q", d, m.Message)
+	}
+}
+
+func TestParseHoursAndIssueEditConflictAndTimeEntry(t *testing.T) {
+	for raw, want := range map[string]float64{
+		"1:30":  1.5,
+		"0:45":  0.75,
+		"2.25":  2.25,
+		"2 h":   2,
+		"1.5小时": 1.5,
+	} {
+		got, err := ParseHours(raw)
+		if err != nil || got != want {
+			t.Fatalf("ParseHours(%q) = %v, %v (want %v)", raw, got, err, want)
+		}
+	}
+	for _, bad := range []string{"", "0", "-1", "1:60", "abc"} {
+		if _, err := ParseHours(bad); err == nil {
+			t.Fatalf("ParseHours(%q) expected error", bad)
+		}
+	}
+
+	m, take := setup(t)
+	s := m.client.(*stub)
+	m.Catalog.Activities = []r.Ref{{ID: 1, Name: "开发"}}
+	m.Widgets = store.DefaultWidgets()
+	est := 5.0
+	base := r.Issue{
+		ID: 8042, Subject: "原标题", Description: "原描述",
+		Project:  r.Ref{ID: 1, Name: "示例项目"},
+		Status:   r.Ref{ID: 1, Name: "处理中"},
+		Assignee: r.Ref{ID: 1, Name: "林舟"},
+		Allowed:  []r.Ref{{ID: 1, Name: "处理中"}, {ID: 2, Name: "新建"}},
+		Estimate: &est,
+		Updated:  "2026-12-18T02:20:00Z",
+	}
+	m.OpenRow(r.Row{ID: 8042, Title: "原标题"}, false)
+	take()()
+
+	m.OpenIssueEdit(base)
+	take()() // LoadProjectOptions
+	d := m.EditDraft(8042)
+	if _, changed, err := BuildIssuePatch(d); err != nil || changed {
+		t.Fatalf("expected no diff initially: changed=%v err=%v", changed, err)
+	}
+	d.Subject = "新标题"
+	d.AssignedToID = 0
+	d.Estimate = ""
+	patch, changed, err := BuildIssuePatch(d)
+	if err != nil || !changed || patch.Subject == nil || *patch.Subject != "新标题" || patch.AssignedToID == nil || *patch.AssignedToID != 0 || !patch.ClearEstimate {
+		t.Fatalf("unexpected patch: %+v changed=%v err=%v", patch, changed, err)
+	}
+
+	// 并发冲突保留本地输入
+	s.mu.Lock()
+	s.updateErr = &r.ConflictError{
+		Issue:           r.Issue{ID: 8042, Subject: "远端标题", Updated: "2026-12-18T03:00:00Z"},
+		ExpectedUpdated: base.Updated,
+		ActualUpdated:   "2026-12-18T03:00:00Z",
+	}
+	s.mu.Unlock()
+	m.SubmitIssueEdit(8042, false)
+	m.SubmitIssueEdit(8042, false) // 防重复
+	take()()
+	if d.Conflict == nil || d.Subject != "新标题" || s.updateHit != 1 {
+		t.Fatalf("expected conflict to retain input and block duplicate: draft=%+v hits=%d", d, s.updateHit)
+	}
+
+	// 强制覆盖成功
+	s.mu.Lock()
+	s.updateErr = nil
+	s.mu.Unlock()
+	m.SubmitIssueEdit(8042, true)
+	take()()
+	take()() // ReloadTab
+	take()() // RefreshIssueWidgets (assigned)
+	if d.Open || m.Message != "工单已更新" {
+		t.Fatalf("expected edit closed after overwrite: open=%v msg=%q", d.Open, m.Message)
+	}
+
+	// 登记工时独立提交并刷新本周工时模块
+	m.OpenTimeEntry(base)
+	td := m.TimeDraft(8042)
+	td.Hours = "1:30"
+	td.Comments = "测试排查"
+	m.SubmitTimeEntry(8042)
+	m.SubmitTimeEntry(8042) // 防重复
+	take()()
+	take()() // ReloadTab
+	take()() // RefreshWeekTimeWidgets
+	if td.Open || s.timeHit != 1 || m.Message != "已登记工时 1.5 h" {
+		t.Fatalf("unexpected time entry result: open=%v hits=%d msg=%q", td.Open, s.timeHit, m.Message)
+	}
+}
+
+func TestNewIssueAndSubtaskFlow(t *testing.T) {
+	m, take := setup(t)
+	s := m.client.(*stub)
+	m.Catalog.Projects = []r.Ref{{ID: 1, Name: "示例项目"}, {ID: 2, Name: "基础设施"}}
+	m.Catalog.Trackers = []r.Ref{{ID: 1, Name: "Bug"}, {ID: 2, Name: "Task"}}
+	m.Catalog.Statuses = []r.Ref{{ID: 1, Name: "新建"}}
+	m.Catalog.Priorities = []r.Ref{{ID: 1, Name: "普通"}, {ID: 2, Name: "高"}}
+
+	parent := r.Issue{
+		ID: 8042, Subject: "父工单",
+		Project:  r.Ref{ID: 1, Name: "示例项目"},
+		Version:  r.Ref{ID: 1, Name: "v2.1"},
+		Category: r.Ref{ID: 1, Name: "网络"},
+		Priority: r.Ref{ID: 2, Name: "高"},
+	}
+	m.OpenRow(r.Row{ID: 8042, Title: "父工单"}, false)
+	take()()
+
+	m.OpenNewIssue(&parent)
+	take()() // LoadProjectOptions(1)
+	d := m.NewIssue
+	if d == nil || d.ParentID != 8042 || d.ProjectID != 1 || d.VersionID != 1 || d.PriorityID != 2 {
+		t.Fatalf("subtask not prefilled from parent: %+v", d)
+	}
+	d.AssignedToID = 1
+	m.SetNewIssueProject(2)
+	take()() // LoadProjectOptions(2)
+	if d.AssignedToID != 0 || d.VersionID != 0 || d.CategoryID != 0 || d.ProjectID != 2 {
+		t.Fatalf("project switch should clear project-scoped fields: %+v", d)
+	}
+
+	// 提交失败保留草稿且防重发
+	d.Subject = "新子任务"
+	s.mu.Lock()
+	s.createErr = errors.New("创建失败")
+	s.mu.Unlock()
+	m.SubmitNewIssue()
+	m.SubmitNewIssue()
+	take()()
+	if m.NewIssue == nil || m.NewIssue.Err == "" || m.NewIssue.Subject != "新子任务" || s.createHit != 1 {
+		t.Fatalf("expected failure to keep draft and block duplicate: draft=%+v hits=%d", m.NewIssue, s.createHit)
+	}
+
+	// 提交成功关闭表单、打开新标签并刷新父单
+	s.mu.Lock()
+	s.createErr = nil
+	s.mu.Unlock()
+	m.SubmitNewIssue()
+	take()()
+	take()() // OpenRow(9001)
+	take()() // ReloadTab(8042)
+	if m.NewIssue != nil || m.ActiveKey != "issue:9001" || m.Message != "已创建工单 #9001" {
+		t.Fatalf("unexpected create success state: draft=%+v active=%q msg=%q", m.NewIssue, m.ActiveKey, m.Message)
 	}
 }

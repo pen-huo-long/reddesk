@@ -1,4 +1,4 @@
-// Package redmine provides read-only access to a single Redmine instance.
+// Package redmine provides API access to a single Redmine instance.
 package redmine
 
 import (
@@ -31,6 +31,10 @@ func (s Status) Error() string {
 		return "无权访问此资源"
 	case 404:
 		return "未找到资源，请检查实例路径或编号"
+	case 409:
+		return "存在并发冲突，请刷新后重试"
+	case 422:
+		return "输入内容未通过服务器校验"
 	case 429:
 		return "请求过于频繁，请稍后重试"
 	}
@@ -263,8 +267,8 @@ func (c *Client) Wiki(ctx context.Context, r Row) (Wiki, error) {
 }
 
 type Catalog struct {
-	Projects, Trackers, Priorities, Statuses []Ref
-	Partial                                  bool
+	Projects, Trackers, Priorities, Statuses, Activities []Ref
+	Partial                                              bool
 }
 
 func (c *Client) Catalog(ctx context.Context) Catalog {
@@ -273,7 +277,11 @@ func (c *Client) Catalog(ctx context.Context) Catalog {
 		path, key string
 		dest      *[]Ref
 	}{
-		{"trackers", "trackers", &a.Trackers}, {"issue_statuses", "issue_statuses", &a.Statuses}, {"enumerations/issue_priorities", "issue_priorities", &a.Priorities}, {"projects", "projects", &a.Projects},
+		{"trackers", "trackers", &a.Trackers},
+		{"issue_statuses", "issue_statuses", &a.Statuses},
+		{"enumerations/issue_priorities", "issue_priorities", &a.Priorities},
+		{"enumerations/time_entry_activities", "time_entry_activities", &a.Activities},
+		{"projects", "projects", &a.Projects},
 	} {
 		for offset := 0; offset < 5000; {
 			var d map[string]json.RawMessage

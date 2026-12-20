@@ -60,6 +60,10 @@ func (m *model) page() {
 				m.signIn()
 				return
 			}
+			if m.NewIssue != nil && m.NewIssue.Open {
+				m.newIssueView()
+				return
+			}
 			if m.IsSearchActive() {
 				m.searchView()
 				return

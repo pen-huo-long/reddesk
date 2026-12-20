@@ -37,6 +37,11 @@ type reader interface {
 	ProjectOptions(context.Context, int) r.ProjectCatalog
 	TimeEntries(context.Context, string, string) ([]r.TimeEntry, error)
 	ParseLink(string) (r.Row, bool)
+	UploadAttachment(context.Context, string, []byte) (r.UploadToken, error)
+	AddComment(context.Context, int, string, bool, []r.UploadToken) error
+	UpdateIssue(context.Context, int, string, r.IssuePatch) error
+	CreateIssue(context.Context, r.CreateIssueRequest) (r.Issue, error)
+	CreateTimeEntry(context.Context, r.CreateTimeEntryRequest) (r.TimeEntry, error)
 }
 
 type SearchBucket struct {
@@ -120,6 +125,11 @@ type Model struct {
 	ClosedTabs               []ClosedTab
 	NavBack                  []NavEntry
 	NavForward               []NavEntry
+	CommentDrafts            map[int]*CommentDraft
+	EditDrafts               map[int]*IssueEditDraft
+	TimeDrafts               map[int]*TimeEntryDraft
+	NewIssue                 *NewIssueDraft
+	uploadSeq                uint64
 }
 
 type SearchSnapshot struct {
@@ -151,6 +161,9 @@ func New(ctx context.Context, post func(func()) bool, base, key string, fixture 
 		fixture:         fixture,
 		WidgetStates:    make(map[string]*WidgetData),
 		SearchSnapshots: make(map[string]SearchSnapshot),
+		CommentDrafts:   make(map[int]*CommentDraft),
+		EditDrafts:      make(map[int]*IssueEditDraft),
+		TimeDrafts:      make(map[int]*TimeEntryDraft),
 	}
 }
 
@@ -179,6 +192,9 @@ func (m *Model) Disconnect(msg string) {
 		projectOpt:      m.projectOpt,
 		WidgetStates:    make(map[string]*WidgetData),
 		SearchSnapshots: make(map[string]SearchSnapshot),
+		CommentDrafts:   make(map[int]*CommentDraft),
+		EditDrafts:      make(map[int]*IssueEditDraft),
+		TimeDrafts:      make(map[int]*TimeEntryDraft),
 	}
 }
 

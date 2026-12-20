@@ -515,6 +515,9 @@ func (m *model) titlebar() {
 		case tabActionActivate:
 			m.updates.modalOpen = false
 			m.updates.settingsOpen = false
+			if m.NewIssue != nil && !m.NewIssue.Submitting {
+				m.CloseNewIssue()
+			}
 			m.navigateToTab(ev.key)
 		case tabActionClose:
 			m.closeTab(ev.key, false)
@@ -534,7 +537,20 @@ func (m *model) titlebar() {
 		}
 		m.strip.View(m.Tabs, activeKey)
 
-		searchActive := m.IsSearchActive() && !m.updates.modalOpen && !m.updates.settingsOpen
+		newActive := m.NewIssue != nil && m.NewIssue.Open && !m.updates.modalOpen && !m.updates.settingsOpen
+		newBtn := v.Button("+ 新建").Height(28).Label("新建工单").Tooltip("新建工单")
+		if newActive {
+			newBtn = newBtn.Primary()
+		} else {
+			newBtn = newBtn.Outline()
+		}
+		if components.Hand(newBtn).Clicked() {
+			m.updates.modalOpen = false
+			m.updates.settingsOpen = false
+			m.OpenNewIssue(nil)
+		}
+
+		searchActive := m.IsSearchActive() && !newActive && !m.updates.modalOpen && !m.updates.settingsOpen
 		searchBg := gfx.Color{}
 		searchHover := theme.Hover
 		searchInk := theme.InkMuted
@@ -556,6 +572,9 @@ func (m *model) titlebar() {
 		if searchBtn.Clicked() {
 			m.updates.modalOpen = false
 			m.updates.settingsOpen = false
+			if m.NewIssue != nil && !m.NewIssue.Submitting {
+				m.CloseNewIssue()
+			}
 			m.navigateToSearch()
 		}
 

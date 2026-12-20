@@ -5,6 +5,8 @@ package ui
 import (
 	"context"
 	"math"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -70,9 +72,9 @@ func TestTitlebarAndDashboard(t *testing.T) {
 			t.Fatalf("missing custom titlebar control %q: %v", btn, err)
 		}
 	}
-	if searchHit, err := w.Locate("搜索"); err != nil {
-		t.Fatalf("missing 搜索 hit: %v", err)
-	} else if kind := w.PressAt(searchHit.Bounds.X-20, searchHit.Bounds.Y+searchHit.Bounds.Height/2); kind != app.PressMove {
+	if newHit, err := w.Locate("新建工单"); err != nil {
+		t.Fatalf("missing 新建工单 hit: %v", err)
+	} else if kind := w.PressAt(newHit.Bounds.X-20, newHit.Bounds.Y+newHit.Bounds.Height/2); kind != app.PressMove {
 		t.Fatalf("expected custom titlebar empty space to be draggable (PressMove), got %v", kind)
 	}
 
@@ -753,4 +755,175 @@ func TestPresetOrderCopyQuickSwitchAndScroll(t *testing.T) {
 	check(err)
 	check(w.Frame())
 	expect("网络重连后进度未更新")
+}
+
+func TestCommentPreviewUploadAndSubmit(t *testing.T) {
+	w := openMockWindow(t)
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("%v\n%v", err, w.Texts())
+		}
+	}
+	expect := func(text string) { t.Helper(); check(w.Expect("text", text, "within", "3000")) }
+	click := func(label string) { t.Helper(); check(w.ClickLabel(label)) }
+
+	expect("本周工时")
+	click("#8042 网络重连后进度未更新")
+	expect("任务属性")
+
+	// 打开写评论并引用第 8 条评论
+	click("写评论")
+	expect("发表评论")
+	click("引用评论 8")
+	click("评论内容")
+	check(w.Type("补充确认：已复测通过。"))
+
+	// 勾选私有备注并上传临时附件
+	click("私有备注")
+	tmpFile := filepath.Join(t.TempDir(), "verify.txt")
+	check(os.WriteFile(tmpFile, []byte("synthetic attachment"), 0o600))
+	check(w.Driver().QueueOpenFiles([]string{tmpFile}, nil))
+	click("添加评论附件")
+	expect("verify.txt")
+	expect("已就绪")
+
+	// 预览评论渲染
+	click("预览评论")
+	expect("补充确认：已复测通过。")
+
+	// 发送评论并确认刷新后的计数与内容
+	click("发送评论")
+	expect("评论已发送")
+	expect("评论  8")
+	expect("附件  4")
+	expect("私有备注")
+	expect("补充确认：已复测通过。")
+}
+
+func TestEditIssueConflictAndTimeEntry(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	s := mockserver.Start()
+	t.Cleanup(s.Close)
+	w, err := headless.Open(config(t.Context(), "", "", s.Client), nil, headless.Options{ReferenceText: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { w.Close() })
+
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("%v\n%v", err, w.Texts())
+		}
+	}
+	expect := func(text string) { t.Helper(); check(w.Expect("text", text, "within", "3000")) }
+	click := func(label string) { t.Helper(); check(w.ClickLabel(label)) }
+
+	expect("本周工时")
+	expect("7 h")
+	click("#8042 网络重连后进度未更新")
+	expect("任务属性")
+
+	// 1. 编辑工单标题、完成度与变更说明
+	click("编辑工单")
+	expect("编辑工单 · #8042")
+	click("编辑标题")
+	_, err = w.Driver().ShortcutChord(keymap.Primary, 'a')
+	check(err)
+	check(w.Type("网络重连后进度同步修复"))
+	click("编辑完成度")
+	click("80%")
+	// 编辑面板已占满正文区，若「变更说明」仍在视口下方则仅向下滚动一次
+	if _, err := w.Locate("变更说明"); err != nil {
+		if f, lerr := w.Locate("编辑标题"); lerr == nil {
+			check(w.Scroll(gfx.ScrollEvent{X: f.Bounds.X + 40, Y: f.Bounds.Y + 40, DeltaY: 500}))
+			check(w.Frame())
+		}
+	}
+	click("变更说明")
+	check(w.Type("调整游标同步逻辑"))
+	click("保存修改")
+	expect("工单已更新")
+	expect("网络重连后进度同步修复")
+	expect("80%")
+
+	// 2. 模拟他人并发修改 -> 冲突保留输入 -> 覆盖保存
+	click("编辑工单")
+	expect("编辑工单 · #8042")
+	click("编辑标题")
+	_, err = w.Driver().ShortcutChord(keymap.Primary, 'a')
+	check(err)
+	check(w.Type("二次并发修改标题"))
+	if err := s.Client.AddComment(t.Context(), 8042, "他人同时评论", false, nil); err != nil {
+		t.Fatal(err)
+	}
+	click("保存修改")
+	expect("检测到并发修改")
+	expect("以我的修改覆盖保存")
+	click("以我的修改覆盖保存")
+	expect("工单已更新")
+	expect("二次并发修改标题")
+
+	// 3. 登记工时 1:30 -> 实时换算 = 1.5 h -> 刷新工作台本周工时为 8.5 h
+	click("登记工时")
+	expect("登记工时 · #8042")
+	click("工时输入")
+	check(w.Type("1:30"))
+	expect("= 1.5 h")
+	click("工时备注")
+	check(w.Type("排查重连问题"))
+	click("提交工时")
+	expect("已登记工时 1.5 h")
+	click("我的工作台")
+	expect("8.5 h")
+}
+
+func TestCreateIssueAndSubtask(t *testing.T) {
+	w := openMockWindow(t)
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("%v\n%v", err, w.Texts())
+		}
+	}
+	expect := func(text string) { t.Helper(); check(w.Expect("text", text, "within", "3000")) }
+	click := func(label string) { t.Helper(); check(w.ClickLabel(label)) }
+
+	expect("本周工时")
+	// 1. 全局新建工单并带附件
+	click("新建工单")
+	expect("新建工单")
+	click("新建标题")
+	check(w.Type("全局测试新工单"))
+	click("新建描述")
+	check(w.Type("自动验证新建工单"))
+
+	tmpFile := filepath.Join(t.TempDir(), "spec.txt")
+	check(os.WriteFile(tmpFile, []byte("new issue attachment"), 0o600))
+	check(w.Driver().QueueOpenFiles([]string{tmpFile}, nil))
+	click("添加新建附件")
+	expect("spec.txt")
+	expect("已就绪")
+
+	click("创建工单")
+	expect("已创建工单 #")
+	expect("全局测试新工单")
+	expect("附件  1")
+
+	// 2. 从 #8042 建子任务并验证父单关联数增加
+	click("我的工作台")
+	click("#8042 网络重连后进度未更新")
+	expect("任务属性")
+	click("建子任务")
+	expect("父任务 #8042")
+	click("新建标题")
+	check(w.Type("验证重连子任务"))
+	click("创建工单")
+	expect("验证重连子任务")
+
+	click("#8042 网络重连后进度未更新")
+	expect("关联  4")
+	click("关联  4")
+	expect("验证重连子任务")
 }

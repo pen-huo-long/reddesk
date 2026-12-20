@@ -177,6 +177,42 @@ func (m *model) contentView(tab *workbench.Tab) {
 					m.openExternal(target)
 				}
 			}
+			if tab.Issue.ID > 0 {
+				editOpen := m.EditDraft(tab.Issue.ID).Open
+				editBtn := v.Button("编辑").Label("编辑工单")
+				if editOpen {
+					editBtn = editBtn.Primary()
+				} else {
+					editBtn = editBtn.Outline()
+				}
+				if components.Hand(editBtn).Clicked() {
+					if editOpen {
+						m.CloseIssueEdit(tab.Issue.ID)
+					} else {
+						m.OpenIssueEdit(tab.Issue)
+					}
+				}
+				timeOpen := m.TimeDraft(tab.Issue.ID).Open
+				timeBtn := v.Button("登记工时").Label("登记工时")
+				if timeOpen {
+					timeBtn = timeBtn.Primary()
+				} else {
+					timeBtn = timeBtn.Outline()
+				}
+				if components.Hand(timeBtn).Clicked() {
+					if timeOpen {
+						m.CloseTimeEntry(tab.Issue.ID)
+					} else {
+						m.OpenTimeEntry(tab.Issue)
+					}
+				}
+				if components.Hand(v.Button("写评论").Outline()).Clicked() {
+					state.tab = "评论"
+				}
+				if components.Hand(v.Button("建子任务").Outline().Label("建子任务")).Clicked() {
+					m.OpenNewIssue(&tab.Issue)
+				}
+			}
 			v.Checkbox(&state.raw, "原文")
 		})
 		if m.Message != "" {
@@ -224,6 +260,10 @@ func (m *model) contentView(tab *workbench.Tab) {
 			})
 			return
 		}
+		if m.EditDraft(x.ID).Open {
+			m.issueEditPanel(x)
+			return
+		}
 		v.TextSelectionArea(&state.headerSelection).FillWidth().PadRight(12).Gap(10).Children(func() {
 			v.Paragraph(x.Subject, 3).FontSize(22).Bold().FillWidth()
 			components.Small(fmt.Sprintf("%s    创建于 %s    ·    更新于 %s", x.Author.Name, date(x.Created), date(x.Updated)))
@@ -233,6 +273,10 @@ func (m *model) contentView(tab *workbench.Tab) {
 				pair("完成度", fmt.Sprintf("%d%%", x.Progress), "已用 / 预估", hours(x.Spent)+" / "+hours(x.Estimate))
 			})
 		})
+
+		if m.TimeDraft(x.ID).Open {
+			m.timeEntryPanel(x)
+		}
 
 		commentCount := 0
 		for _, j := range x.Journals {
@@ -326,7 +370,13 @@ func (m *model) relationsTab(x *r.Issue) {
 	})
 
 	v.Column().FillWidth().Background(theme.Faint).Radius(9).Pad(12).Gap(8).Children(func() {
-		components.Title(fmt.Sprintf("子任务 (%d)", len(x.Children)))
+		components.Row(func() {
+			components.Title(fmt.Sprintf("子任务 (%d)", len(x.Children)))
+			v.Spacer()
+			if components.Hand(v.Button("+ 建子任务").Outline().Label("添加子任务")).Clicked() {
+				m.OpenNewIssue(x)
+			}
+		})
 		if len(x.Children) == 0 {
 			components.Small("无子任务")
 		} else {
@@ -378,6 +428,7 @@ func (m *model) relatedRow(label string, id int, subject, status string) {
 }
 
 func (m *model) history(state *tabViewState, x *r.Issue, rctx richContext) {
+	m.commentComposer(state, x, rctx)
 	shown := 0
 	for i := len(x.Journals) - 1; i >= 0; i-- {
 		j := x.Journals[i]
@@ -411,7 +462,14 @@ func (m *model) history(state *tabViewState, x *r.Issue, rctx richContext) {
 		if j.Private {
 			label += "   ·   私有备注"
 		}
-		v.Wrap(label).Bold().Color(theme.Accent).FillWidth()
+		components.Row(func() {
+			v.Wrap(label).Bold().Color(theme.Accent).Basis(0).Grow(1)
+			if hasNote {
+				if components.Hand(v.Button("引用").Ghost().Label(fmt.Sprintf("引用评论 %d", j.ID))).Clicked() {
+					m.QuoteJournal(x.ID, j.User.Name, j.Notes)
+				}
+			}
+		})
 		if state.showActivity && text != "" {
 			v.Wrap(text).Muted().FillWidth()
 		}

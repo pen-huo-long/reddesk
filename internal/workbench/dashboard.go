@@ -41,6 +41,22 @@ func (m *Model) RefreshAllWidgets() {
 	}
 }
 
+func (m *Model) RefreshWeekTimeWidgets() {
+	for _, w := range m.Widgets {
+		if w.Kind == store.WidgetWeekTime {
+			m.RefreshWidget(w.ID)
+		}
+	}
+}
+
+func (m *Model) RefreshIssueWidgets() {
+	for _, w := range m.Widgets {
+		if w.Kind != store.WidgetWeekTime {
+			m.RefreshWidget(w.ID)
+		}
+	}
+}
+
 func (m *Model) RefreshWidget(id string) {
 	c := m.client
 	if c == nil {
