@@ -2,6 +2,7 @@ package workbench
 
 import (
 	"context"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -232,5 +233,120 @@ func TestLocalFilter(t *testing.T) {
 	m.IssueResults.Rows = append(m.IssueResults.Rows, r.Row{ID: 10, Project: "Core"})
 	if len(m.IssueResults.FilteredRows("core")) != 2 {
 		t.Fatal("forgot next page")
+	}
+}
+
+func TestNavigationHistoryStack(t *testing.T) {
+	m, take := setup(t)
+	m.OpenDashboard()
+	t1 := m.OpenRow(r.Row{ID: 101, Title: "父任务"}, false)
+	take()()
+
+	m.RecordNav(NavEntry{Key: t1.Key, Kind: TabIssue, Row: t1.Row, SubTab: "详情", ScrollY: 120})
+	// 同一位置重复记录只更新 ScrollY
+	m.RecordNav(NavEntry{Key: t1.Key, Kind: TabIssue, Row: t1.Row, SubTab: "详情", ScrollY: 240})
+	if len(m.NavBack) != 1 || m.NavBack[0].ScrollY != 240 {
+		t.Fatalf("expected deduplicated nav entry with updated ScrollY=240, got %+v", m.NavBack)
+	}
+
+	t2 := m.OpenRow(r.Row{ID: 202, Title: "子任务"}, true)
+	take()()
+	// 关闭 t1 后测试后退会自动重新打开
+	if !m.CloseTab(t1.Key, false) {
+		t.Fatal("failed to close t1")
+	}
+
+	back, ok := m.GoBack(NavEntry{Key: t2.Key, Kind: TabIssue, Row: t2.Row, SubTab: "评论", ScrollY: 50})
+	if !ok || back.Key != t1.Key || back.ScrollY != 240 || back.SubTab != "详情" {
+		t.Fatalf("unexpected GoBack target: ok=%v entry=%+v", ok, back)
+	}
+	if m.ActiveKey != t1.Key || !m.CanGoForward() {
+		t.Fatalf("expected t1 reopened and forward available: active=%s fwd=%d", m.ActiveKey, len(m.NavForward))
+	}
+	take()() // t1 reload
+
+	fwd, ok := m.GoForward(NavEntry{Key: t1.Key, Kind: TabIssue, Row: t1.Row, SubTab: "详情", ScrollY: 240})
+	if !ok || fwd.Key != t2.Key || fwd.SubTab != "评论" || fwd.ScrollY != 50 {
+		t.Fatalf("unexpected GoForward target: ok=%v entry=%+v", ok, fwd)
+	}
+	if m.ActiveKey != t2.Key {
+		t.Fatalf("expected active=%s, got %s", t2.Key, m.ActiveKey)
+	}
+}
+
+func TestPresetOrderDuplicateRenameDeleteAndSnapshot(t *testing.T) {
+	m, take := setup(t)
+	tmp := t.TempDir()
+	m.file = store.File(filepath.Join(tmp, "presets.json"))
+	m.workspaceFile = store.WorkspaceStore(filepath.Join(tmp, "workspace.json"))
+
+	pA := store.Preset{Name: "Alpha", Query: r.Query{Text: "alpha"}}
+	pB := store.Preset{Name: "Beta", Query: r.Query{Text: "beta"}}
+	if !m.Save([]store.Preset{pA, pB}) {
+		t.Fatal("failed to save presets")
+	}
+	m.Widgets = []store.Widget{
+		{ID: "preset:Alpha", Kind: store.WidgetPreset, Title: "预设：Alpha", Preset: "Alpha", Col: 0, Row: 0, ColSpan: 6, RowSpan: 4},
+	}
+
+	// 复制与防重名
+	dup, ok := m.DuplicatePreset(0)
+	if !ok || dup.Name != "Alpha 副本" || len(m.Presets) != 3 {
+		t.Fatalf("duplicate failed: ok=%v dup=%+v len=%d", ok, dup, len(m.Presets))
+	}
+	dup2, ok := m.DuplicatePreset(0)
+	if !ok || dup2.Name != "Alpha 副本 2" {
+		t.Fatalf("second duplicate naming failed: ok=%v dup=%+v", ok, dup2)
+	}
+
+	// 排序
+	if !m.MovePreset(0, 1) || m.Presets[1].Name != "Alpha" {
+		t.Fatalf("move down failed: %+v", m.Presets)
+	}
+	if m.MovePreset(0, -1) {
+		t.Fatal("move up at index 0 should fail")
+	}
+	if !m.MovePreset(1, -1) || m.Presets[0].Name != "Alpha" {
+		t.Fatalf("move up failed: %+v", m.Presets)
+	}
+
+	// 首次切换到 Alpha 发起查询，然后切到 Beta，再切回 Alpha 命中快照并保留滚动偏移与分类
+	if _, hit := m.SwitchPreset("Alpha", "issues", 0, 0); hit {
+		t.Fatal("first switch to Alpha should miss snapshot")
+	}
+	take()()
+	take()()
+	m.Local = "local-a"
+	if _, hit := m.SwitchPreset("Beta", "wiki", 180, 90); hit {
+		t.Fatal("first switch to Beta should miss snapshot")
+	}
+	take()()
+	take()()
+
+	snap, hit := m.SwitchPreset("Alpha", "issues", 40, 0)
+	if !hit || snap.Category != "wiki" || snap.IssueScrollY != 180 || snap.WikiScrollY != 90 || m.Local != "local-a" {
+		t.Fatalf("expected snapshot hit for Alpha: hit=%v snap=%+v local=%q", hit, snap, m.Local)
+	}
+
+	// 改名联动快照、ActivePreset 与工作台模块
+	if !m.RenamePreset(0, "AlphaNew") {
+		t.Fatal("rename failed")
+	}
+	if m.ActivePreset != "AlphaNew" {
+		t.Fatalf("active preset not updated: %q", m.ActivePreset)
+	}
+	if _, ok := m.SearchSnapshots["AlphaNew"]; !ok {
+		t.Fatal("snapshot key not renamed")
+	}
+	if m.Widgets[0].Preset != "AlphaNew" || m.Widgets[0].Title != "预设：AlphaNew" {
+		t.Fatalf("widget not synced on rename: %+v", m.Widgets[0])
+	}
+
+	// 删除清理
+	if !m.DeletePreset(0) || m.ActivePreset != "" {
+		t.Fatalf("delete failed: active=%q", m.ActivePreset)
+	}
+	if _, ok := m.SearchSnapshots["AlphaNew"]; ok {
+		t.Fatal("deleted preset snapshot should be cleaned")
 	}
 }

@@ -88,27 +88,44 @@ func TestTitlebarAndDashboard(t *testing.T) {
 		}
 	}
 
-	// 验证工单条目包含优先级、完成度且任务号与任务名同一行
+	// 验证工单条目包含优先级、状态、完成度，任务号与任务名同一行且多行各列严格对齐
 	expect("高")
+	expect("普通")
+	expect("处理中")
+	expect("新建")
 	expect("60%")
+	expect("20%")
 	snap := w.Snapshot()
-	var yID, yTitle float32
-	var foundID, foundTitle bool
-	for _, tx := range snap.Texts {
-		if tx.Value == "#8042" {
-			yID = tx.Bounds.Y
-			foundID = true
+	findTextBounds := func(val string, prefix bool) (gfx.Rect, bool) {
+		for _, tx := range snap.Texts {
+			if (!prefix && tx.Value == val) || (prefix && strings.HasPrefix(tx.Value, val)) {
+				return tx.Bounds, true
+			}
 		}
-		if tx.Value == "网络重连后进度未更新" {
-			yTitle = tx.Bounds.Y
-			foundTitle = true
-		}
+		return gfx.Rect{}, false
 	}
-	if !foundID || !foundTitle {
-		t.Fatalf("missing #8042 or subject text in snapshot: id=%v title=%v", foundID, foundTitle)
+	bID, okID := findTextBounds("#8042", false)
+	bTitle8042, okTitle8042 := findTextBounds("网络重连后进度未更新", false)
+	bTitle8031, okTitle8031 := findTextBounds("验证快照清理逻辑", true)
+	bPct60, okPct60 := findTextBounds("60%", false)
+	bPct20, okPct20 := findTextBounds("20%", false)
+	bPrioHigh, okPrioHigh := findTextBounds("高", false)
+	bPrioNorm, okPrioNorm := findTextBounds("普通", false)
+	if !okID || !okTitle8042 || !okTitle8031 || !okPct60 || !okPct20 || !okPrioHigh || !okPrioNorm {
+		t.Fatalf("missing row alignment texts: id=%v t8042=%v t8031=%v 60%%=%v 20%%=%v 高=%v 普通=%v",
+			okID, okTitle8042, okTitle8031, okPct60, okPct20, okPrioHigh, okPrioNorm)
 	}
-	if math.Abs(float64(yID-yTitle)) > 4 {
-		t.Fatalf("expected #8042 and title on same row, got yID=%v yTitle=%v", yID, yTitle)
+	if math.Abs(float64(bID.Y-bTitle8042.Y)) > 4 {
+		t.Fatalf("expected #8042 and title on same row, got yID=%v yTitle=%v", bID.Y, bTitle8042.Y)
+	}
+	if math.Abs(float64(bTitle8042.X-bTitle8031.X)) > 1 {
+		t.Fatalf("expected issue titles X aligned: #8042=%v #8031=%v", bTitle8042.X, bTitle8031.X)
+	}
+	if math.Abs(float64(bPct60.X-bPct20.X)) > 1 {
+		t.Fatalf("expected progress percents X aligned: 60%%=%v 20%%=%v", bPct60.X, bPct20.X)
+	}
+	if math.Abs(float64(bPrioHigh.X-bPrioNorm.X)) > 1 {
+		t.Fatalf("expected priority texts X aligned: 高=%v 普通=%v", bPrioHigh.X, bPrioNorm.X)
 	}
 
 	// 2. 自定义方格布局（无旧版“工作台模块配置”）：保留模块内容可见、拖拽缩放冲突推挤/压缩与还原、添加/移除模块
@@ -549,12 +566,14 @@ func TestUpdatesSettingsAndBadge(t *testing.T) {
 
 	delivery := &app.Delivery{}
 	m := &model{
-		Model:     workbench.New(t.Context(), delivery.Post, "", "", s.Client),
-		auto:      true,
-		strip:     newTabStrip(),
-		grid:      newDashboardGrid(),
-		views:     make(map[string]*tabViewState),
-		searchCat: "issues",
+		Model:          workbench.New(t.Context(), delivery.Post, "", "", s.Client),
+		auto:           true,
+		strip:          newTabStrip(),
+		grid:           newDashboardGrid(),
+		views:          make(map[string]*tabViewState),
+		searchCat:      "issues",
+		searchScrollY:  make(map[string]float32),
+		pendingSearchY: make(map[string]float32),
 	}
 	m.updates = &updates{
 		ctx:            t.Context(),
@@ -611,4 +630,127 @@ func TestUpdatesSettingsAndBadge(t *testing.T) {
 	check(w.ClickLabel("打开更新设置"))
 	expect("更新设置")
 	expect("启动时自动检测更新")
+}
+
+func TestRichTableLinksAndBackNav(t *testing.T) {
+	w := openMockWindow(t)
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("%v\n%v", err, w.Texts())
+		}
+	}
+	expect := func(text string) { t.Helper(); check(w.Expect("text", text, "within", "3000")) }
+	clickText := func(needle string) {
+		t.Helper()
+		var rect gfx.Rect
+		for _, tx := range w.Snapshot().Texts {
+			if strings.Contains(tx.Value, needle) {
+				rect = tx.Bounds
+				break
+			}
+		}
+		if rect.Width == 0 {
+			t.Fatalf("text %q not found in snapshot:\n%v", needle, w.Texts())
+		}
+		check(w.Driver().ClickButton(rect.X+rect.Width/2, rect.Y+rect.Height/2, gfx.PointerButtonPrimary))
+		check(w.Frame())
+	}
+
+	expect("本周工时")
+	check(w.ClickLabel("#8042 网络重连后进度未更新"))
+	expect("任务属性")
+
+	// 1. 验证 Textile 表格已渲染且无修饰符残留
+	expect("阶段")
+	expect("重连检测")
+	expect("游标同步")
+	for _, tx := range w.Snapshot().Texts {
+		if strings.Contains(tx.Value, "|_.") || strings.Contains(tx.Value, "|=.") || strings.Contains(tx.Value, "|>.") {
+			t.Fatalf("raw textile table modifier leaked: %q", tx.Value)
+		}
+	}
+
+	// 2. 点击描述中 Wiki 内链 -> 打开 Wiki 页 恢复排障手册
+	check(w.Resize(1280, 950))
+	check(w.Frame())
+	// 若内链仍在视野下方，先向下滚动详情
+	if !strings.Contains(strings.Join(w.Texts(), " "), "查看排障手册") {
+		if richHit, err := w.Locate("富文本 描述"); err == nil {
+			check(w.Scroll(gfx.ScrollEvent{X: richHit.Bounds.X + 40, Y: richHit.Bounds.Y + 40, DeltaY: 600}))
+			check(w.Frame())
+		}
+	}
+	clickText("查看排障手册")
+	expect("恢复排障手册")
+	expect("检查网络重连后收到的任务事件序号")
+
+	// 3. 鼠标侧键后退 -> 回到 #8042；再侧键前进 -> 回到 Wiki
+	check(w.Driver().ClickButton(400, 400, gfx.PointerButtonBack))
+	check(w.Frame())
+	expect("任务属性")
+	expect("网络重连后进度未更新")
+
+	check(w.Driver().ClickButton(400, 400, gfx.PointerButtonForward))
+	check(w.Frame())
+	expect("恢复排障手册")
+
+	// 4. Alt+Left 也可后退回到 #8042
+	check(w.Driver().Key(gfx.KeyLeft, gfx.ModifierAlt))
+	check(w.Frame())
+	expect("任务属性")
+}
+
+func TestPresetOrderCopyQuickSwitchAndScroll(t *testing.T) {
+	w := openMockWindow(t)
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("%v\n%v", err, w.Texts())
+		}
+	}
+	expect := func(text string) { t.Helper(); check(w.Expect("text", text, "within", "3000")) }
+	click := func(label string) { t.Helper(); check(w.ClickLabel(label)) }
+
+	expect("本周工时")
+	click("搜索")
+	expect("尚未执行搜索")
+
+	// 保存预设 Alpha（关键词 网络）
+	click("textfield:搜索")
+	check(w.Type("网络"))
+	click("button:搜索")
+	expect("网络重连后进度未更新")
+	click("预设")
+	click("预设名称")
+	check(w.Type("Alpha"))
+	click("保存")
+	expect("预设已保存")
+
+	// 保存预设 Beta（关键词 快照）
+	click("textfield:搜索")
+	_, err := w.Driver().ShortcutChord(keymap.Primary, 'a')
+	check(err)
+	check(w.Type("快照"))
+	click("预设名称")
+	check(w.Type("Beta"))
+	click("保存")
+	expect("预设已保存")
+
+	// 复制 Alpha -> 生成 Alpha 副本；下移 Alpha -> 排在后面
+	click("复制 Alpha")
+	expect("已复制预设：Alpha 副本")
+	expect("切换预设 Alpha")
+	expect("切换预设 Alpha 副本")
+	expect("切换预设 Beta")
+	click("下移 Alpha")
+	check(w.Frame())
+
+	// 快捷切换：先点击快捷预设条切换到 Beta，再通过 Ctrl+1 切回列表第一项 Alpha 副本
+	click("切换预设 Beta")
+	expect("验证快照清理逻辑")
+	_, err = w.Driver().ShortcutChord(keymap.Primary, '1')
+	check(err)
+	check(w.Frame())
+	expect("网络重连后进度未更新")
 }

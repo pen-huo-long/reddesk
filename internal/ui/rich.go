@@ -23,12 +23,384 @@ var (
 	textileBold    = regexp.MustCompile(`(^|[[:space:]])\*([^*\n]+)\*([[:space:]]|$)`)
 	textileLink    = regexp.MustCompile(`"([^"]+)":(https?://[^[:space:]]+)`)
 
+	textileCellMod = regexp.MustCompile(`^(?:(?:_|<|>|=|<>|\{[^{}]*\}|\([^()]*\)|/[0-9]+|\\[0-9]+)+\.)\s*`)
+	mdTableSepCell = regexp.MustCompile(`^:?-{1,}:?$`)
+
 	htmlPreOpen   = regexp.MustCompile(`(?is)^<pre(?:\s[^>]*)?>\s*(.*)$`)
 	htmlCodeOpen  = regexp.MustCompile(`(?is)^<code(?:\s+([^>]*))?>\s*(.*)$`)
 	htmlCodeClass = regexp.MustCompile(`(?i)\bclass\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))`)
 	htmlPreClose  = regexp.MustCompile(`(?is)(?:</code>\s*)?</pre>\s*$`)
 	htmlCodeClose = regexp.MustCompile(`(?is)</code>\s*$`)
 )
+
+type richContext struct {
+	baseURL string
+	project string
+}
+
+func (c richContext) key() string {
+	return c.baseURL + "|" + c.project
+}
+
+func isPipeTableRow(trimmed string) bool {
+	return len(trimmed) >= 3 && strings.HasPrefix(trimmed, "|") && strings.HasSuffix(trimmed, "|") && strings.Count(trimmed, "|") >= 2
+}
+
+func splitTableCells(row string) []string {
+	s := strings.TrimSpace(row)
+	s = strings.TrimPrefix(s, "|")
+	s = strings.TrimSuffix(s, "|")
+	var cells []string
+	start := 0
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\\' && i+1 < len(s) {
+			i++
+			continue
+		}
+		if s[i] == '|' {
+			cells = append(cells, s[start:i])
+			start = i + 1
+		}
+	}
+	cells = append(cells, s[start:])
+	return cells
+}
+
+func isMarkdownTableSeparator(row string) bool {
+	if !isPipeTableRow(row) {
+		return false
+	}
+	cells := splitTableCells(row)
+	if len(cells) == 0 {
+		return false
+	}
+	for _, c := range cells {
+		c = strings.TrimSpace(c)
+		if !mdTableSepCell.MatchString(c) {
+			return false
+		}
+	}
+	return true
+}
+
+func parseTextileCell(raw string) (text, align string, isHeader bool) {
+	s := strings.TrimSpace(raw)
+	if m := textileCellMod.FindString(s); m != "" {
+		mod := m[:strings.IndexByte(m, '.')]
+		isHeader = strings.Contains(mod, "_")
+		switch {
+		case strings.Contains(mod, "="):
+			align = "center"
+		case strings.Contains(mod, "<>"):
+			align = "left"
+		case strings.Contains(mod, ">"):
+			align = "right"
+		case strings.Contains(mod, "<"):
+			align = "left"
+		}
+		s = strings.TrimSpace(s[len(m):])
+	}
+	return s, align, isHeader
+}
+
+func escapeTablePipe(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		if s[i] == '|' && (i == 0 || s[i-1] != '\\') {
+			b.WriteByte('\\')
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
+}
+
+func convertTextileTable(block []string, ctx richContext) []string {
+	type parsedCell struct {
+		text  string
+		align string
+	}
+	rows := make([][]parsedCell, 0, len(block))
+	cols := 0
+	for _, rawLine := range block {
+		rawCells := splitTableCells(rawLine)
+		row := make([]parsedCell, 0, len(rawCells))
+		for _, rc := range rawCells {
+			txt, align, _ := parseTextileCell(rc)
+			txt = escapeTablePipe(transformInline(txt, ctx))
+			row = append(row, parsedCell{text: txt, align: align})
+		}
+		if len(row) > cols {
+			cols = len(row)
+		}
+		rows = append(rows, row)
+	}
+	if cols == 0 || len(rows) == 0 {
+		return block
+	}
+	aligns := make([]string, cols)
+	for _, row := range rows {
+		for c := 0; c < len(row); c++ {
+			if aligns[c] == "" && row[c].align != "" {
+				aligns[c] = row[c].align
+			}
+		}
+	}
+	formatRow := func(row []parsedCell) string {
+		parts := make([]string, cols)
+		for c := 0; c < cols; c++ {
+			if c < len(row) {
+				parts[c] = strings.TrimSpace(row[c].text)
+			}
+		}
+		return "| " + strings.Join(parts, " | ") + " |"
+	}
+	sep := make([]string, cols)
+	for c := 0; c < cols; c++ {
+		switch aligns[c] {
+		case "center":
+			sep[c] = ":---:"
+		case "right":
+			sep[c] = "---:"
+		default:
+			sep[c] = "---"
+		}
+	}
+	out := make([]string, 0, len(rows)+1)
+	out = append(out, formatRow(rows[0]))
+	out = append(out, "| "+strings.Join(sep, " | ")+" |")
+	for _, row := range rows[1:] {
+		out = append(out, formatRow(row))
+	}
+	return out
+}
+
+func formatMarkdownTableBlock(block []string, ctx richContext) []string {
+	out := make([]string, 0, len(block))
+	for i, line := range block {
+		if i == 1 {
+			out = append(out, line)
+			continue
+		}
+		cells := splitTableCells(line)
+		parts := make([]string, len(cells))
+		for c, cell := range cells {
+			parts[c] = strings.TrimSpace(escapeTablePipe(transformInline(strings.TrimSpace(cell), ctx)))
+		}
+		out = append(out, "| "+strings.Join(parts, " | ")+" |")
+	}
+	return out
+}
+
+func isSafeLinkBase(raw string) bool {
+	lower := strings.ToLower(strings.TrimSpace(raw))
+	return strings.HasPrefix(lower, "https://") || strings.HasPrefix(lower, "http://")
+}
+
+func escapeMDLabel(s string) string {
+	return strings.NewReplacer("[", "\\[", "]", "\\]").Replace(s)
+}
+
+func wikiLinkURL(target string, ctx richContext) (label, dest string, ok bool) {
+	if !isSafeLinkBase(ctx.baseURL) {
+		return "", "", false
+	}
+	inner := strings.TrimSpace(target)
+	if inner == "" {
+		return "", "", false
+	}
+	customLabel := ""
+	if bar := strings.IndexByte(inner, '|'); bar >= 0 {
+		customLabel = strings.TrimSpace(inner[bar+1:])
+		inner = strings.TrimSpace(inner[:bar])
+	}
+	proj := ctx.project
+	if colon := strings.IndexByte(inner, ':'); colon >= 0 {
+		p := strings.TrimSpace(inner[:colon])
+		if p != "" {
+			proj = p
+		}
+		inner = strings.TrimSpace(inner[colon+1:])
+	}
+	anchor := ""
+	if hash := strings.IndexByte(inner, '#'); hash >= 0 {
+		anchor = strings.TrimSpace(inner[hash+1:])
+		inner = strings.TrimSpace(inner[:hash])
+	}
+	page := inner
+	if page == "" || proj == "" {
+		return "", "", false
+	}
+	if customLabel != "" {
+		label = customLabel
+	} else {
+		label = page
+	}
+	dest = strings.TrimRight(strings.TrimSpace(ctx.baseURL), "/") + "/projects/" + url.PathEscape(proj) + "/wiki/" + url.PathEscape(page)
+	if anchor != "" {
+		dest += "#" + url.PathEscape(anchor)
+	}
+	return escapeMDLabel(label), dest, true
+}
+
+func isIdentByte(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
+}
+
+func isIssuePrefixBlocked(b byte) bool {
+	return isIdentByte(b) || b == '/' || b == '&' || b == '#'
+}
+
+func expandRefs(s string, ctx richContext) string {
+	if !isSafeLinkBase(ctx.baseURL) || (!strings.Contains(s, "[[") && !strings.Contains(s, "#")) {
+		return s
+	}
+	base := strings.TrimRight(strings.TrimSpace(ctx.baseURL), "/")
+	var b strings.Builder
+	b.Grow(len(s))
+	n := len(s)
+	i := 0
+	for i < n {
+		// 跳过行内代码 `...`
+		if s[i] == '`' {
+			ticks := 1
+			for i+ticks < n && s[i+ticks] == '`' {
+				ticks++
+			}
+			end := strings.Index(s[i+ticks:], s[i:i+ticks])
+			if end >= 0 {
+				next := i + ticks + end + ticks
+				b.WriteString(s[i:next])
+				i = next
+				continue
+			}
+			b.WriteString(s[i : i+ticks])
+			i += ticks
+			continue
+		}
+		// 跳过 Markdown 图片 ![...](...) 与链接 [...](...)
+		if (s[i] == '[' || (s[i] == '!' && i+1 < n && s[i+1] == '[')) && !strings.HasPrefix(s[i:], "[[") {
+			start := i
+			if s[i] == '!' {
+				start = i + 1
+			}
+			if closeBr := findClosingBracket(s, start); closeBr >= 0 && closeBr+1 < n && s[closeBr+1] == '(' {
+				if closePar := findClosingParen(s, closeBr+1); closePar >= 0 {
+					b.WriteString(s[i : closePar+1])
+					i = closePar + 1
+					continue
+				}
+			}
+		}
+		// 跳过裸 URL http:// / https://
+		if strings.HasPrefix(s[i:], "http://") || strings.HasPrefix(s[i:], "https://") {
+			end := i
+			for end < n && s[end] > ' ' && s[end] != ')' && s[end] != ']' {
+				end++
+			}
+			b.WriteString(s[i:end])
+			i = end
+			continue
+		}
+		// Wiki 内链 [[...]]
+		if s[i] == '[' && i+1 < n && s[i+1] == '[' {
+			if closeIdx := strings.Index(s[i+2:], "]]"); closeIdx >= 0 {
+				inner := s[i+2 : i+2+closeIdx]
+				if !strings.ContainsAny(inner, "\r\n") {
+					if label, dest, ok := wikiLinkURL(inner, ctx); ok {
+						b.WriteByte('[')
+						b.WriteString(label)
+						b.WriteString("](")
+						b.WriteString(dest)
+						b.WriteByte(')')
+						i = i + 2 + closeIdx + 2
+						continue
+					}
+				}
+				b.WriteString(s[i : i+2+closeIdx+2])
+				i = i + 2 + closeIdx + 2
+				continue
+			}
+		}
+		// 工单号引用 #1234
+		if s[i] == '#' && (i == 0 || !isIssuePrefixBlocked(s[i-1])) {
+			j := i + 1
+			if j < n && s[j] >= '1' && s[j] <= '9' {
+				for j < n && s[j] >= '0' && s[j] <= '9' && j-(i+1) < 8 {
+					j++
+				}
+				if j == n || (!isIdentByte(s[j]) && (s[j] < '0' || s[j] > '9')) {
+					id := s[i+1 : j]
+					b.WriteString("[#")
+					b.WriteString(id)
+					b.WriteString("](")
+					b.WriteString(base)
+					b.WriteString("/issues/")
+					b.WriteString(id)
+					b.WriteByte(')')
+					i = j
+					continue
+				}
+			}
+		}
+		b.WriteByte(s[i])
+		i++
+	}
+	return b.String()
+}
+
+func findClosingBracket(s string, open int) int {
+	depth := 0
+	for i := open; i < len(s); i++ {
+		if s[i] == '\\' && i+1 < len(s) {
+			i++
+			continue
+		}
+		if s[i] == '[' {
+			depth++
+		} else if s[i] == ']' {
+			depth--
+			if depth == 0 {
+				return i
+			}
+		}
+	}
+	return -1
+}
+
+func findClosingParen(s string, open int) int {
+	depth := 0
+	for i := open; i < len(s); i++ {
+		if s[i] == '\\' && i+1 < len(s) {
+			i++
+			continue
+		}
+		if s[i] == '(' {
+			depth++
+		} else if s[i] == ')' {
+			depth--
+			if depth == 0 {
+				return i
+			}
+		}
+	}
+	return -1
+}
+
+func transformInline(line string, ctx richContext) string {
+	line = textileImage.ReplaceAllStringFunc(line, func(ref string) string {
+		name := textileImage.FindStringSubmatch(ref)[1]
+		dest := strings.ReplaceAll(name, " ", "%20")
+		if !strings.Contains(name, "/") {
+			dest = strings.NewReplacer("#", "%23", "(", "%28", ")", "%29").Replace(dest)
+		}
+		return "![" + name + "](" + dest + ")"
+	})
+	line = textileLink.ReplaceAllString(line, "[$1]($2)")
+	line = textileCode.ReplaceAllString(line, "`$1`")
+	line = textileBold.ReplaceAllString(line, "$1**$2**$3")
+	return expandRefs(line, ctx)
+}
 
 func codeFence(lines []string) string {
 	for _, line := range lines {
@@ -72,6 +444,10 @@ func formatCodeBlock(lang string, lines []string) []string {
 
 // Translate common Redmine Textile blocks without touching fenced examples.
 func markup(src string) string {
+	return markupWithContext(src, richContext{})
+}
+
+func markupWithContext(src string, ctx richContext) string {
 	lines := strings.Split(strings.ReplaceAll(src, "\r\n", "\n"), "\n")
 	out := make([]string, 0, len(lines))
 	fence := ""
@@ -86,7 +462,8 @@ func markup(src string) string {
 		preLines = nil
 	}
 
-	for i, line := range lines {
+	for i := 0; i < len(lines); i++ {
+		line := lines[i]
 		t := strings.TrimSpace(line)
 		if inPre {
 			if htmlPreClose.MatchString(t) {
@@ -152,6 +529,31 @@ func markup(src string) string {
 			}
 			continue
 		}
+		if isPipeTableRow(t) {
+			j := i
+			var block []string
+			for j < len(lines) {
+				jt := strings.TrimSpace(lines[j])
+				if !isPipeTableRow(jt) {
+					break
+				}
+				block = append(block, jt)
+				j++
+			}
+			if len(out) > 0 && strings.TrimSpace(out[len(out)-1]) != "" {
+				out = append(out, "")
+			}
+			if len(block) >= 2 && isMarkdownTableSeparator(block[1]) {
+				out = append(out, formatMarkdownTableBlock(block, ctx)...)
+			} else {
+				out = append(out, convertTextileTable(block, ctx)...)
+			}
+			if j < len(lines) && strings.TrimSpace(lines[j]) != "" {
+				out = append(out, "")
+			}
+			i = j - 1
+			continue
+		}
 		if h := heading.FindStringSubmatch(line); h != nil {
 			line = strings.Repeat("#", int(h[1][0]-'0')) + " " + line[len(h[0]):]
 		}
@@ -161,17 +563,7 @@ func markup(src string) string {
 		if strings.HasPrefix(line, "# ") && ((i > 0 && strings.HasPrefix(lines[i-1], "1. ")) || (i+1 < len(lines) && strings.HasPrefix(lines[i+1], "# "))) {
 			line = "1. " + line[2:]
 		}
-		line = textileImage.ReplaceAllStringFunc(line, func(ref string) string {
-			name := textileImage.FindStringSubmatch(ref)[1]
-			dest := strings.ReplaceAll(name, " ", "%20")
-			if !strings.Contains(name, "/") {
-				dest = strings.NewReplacer("#", "%23", "(", "%28", ")", "%29").Replace(dest)
-			}
-			return "![" + name + "](" + dest + ")"
-		})
-		line = textileLink.ReplaceAllString(line, "[$1]($2)")
-		line = textileCode.ReplaceAllString(line, "`$1`")
-		out = append(out, textileBold.ReplaceAllString(line, "$1**$2**$3"))
+		out = append(out, transformInline(line, ctx))
 	}
 	if inPre {
 		flushPre()
@@ -181,6 +573,7 @@ func markup(src string) string {
 
 type richDocument struct {
 	md.State
+	ctxKey     string
 	images     map[int]bool
 	sel        v.TextSelection
 	controlID  gfx.ID
@@ -226,21 +619,26 @@ func (m *model) activateLink(dest string) {
 	}
 	if c := m.MediaClient(); c != nil {
 		if row, ok := c.ParseLink(dest); ok {
-			m.OpenRow(row, true)
+			m.navigateToRow(row, true)
 			return
 		}
 	}
 	m.openExternal(dest)
 }
 
-func (m *model) rich(state *tabViewState, id, src string, attachments []r.Attachment) {
+func (m *model) rich(state *tabViewState, id, src string, ctx richContext, attachments []r.Attachment) {
 	if state.raw || src == "" {
 		body(src)
 		return
 	}
+	ck := ctx.key()
 	doc := state.read.docs[id]
 	if doc == nil {
-		doc = &richDocument{State: md.State{Source: markup(src), Style: md.Style{Size: 15, LineHeight: 23}}, images: make(map[int]bool)}
+		doc = &richDocument{
+			State:  md.State{Source: markupWithContext(src, ctx), Style: md.Style{Size: 15, LineHeight: 23, FillTables: true}},
+			ctxKey: ck,
+			images: make(map[int]bool),
+		}
 		doc.Style.Image = func(dest string) (gfx.Bitmap, bool) {
 			if a, ok := inlineImage(dest, m.Base, attachments); ok {
 				doc.images[a.ID] = true
@@ -324,6 +722,9 @@ func (m *model) rich(state *tabViewState, id, src string, attachments []r.Attach
 			return gfx.EventResult{}
 		}
 		state.read.docs[id] = doc
+	} else if doc.ctxKey != ck {
+		doc.ctxKey = ck
+		doc.Source = markupWithContext(src, ctx)
 	}
 	h := max(float32(24), doc.Height())
 	imageCount := len(doc.images)

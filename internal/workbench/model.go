@@ -112,22 +112,45 @@ type Model struct {
 	IssueResults             SearchBucket
 	WikiResults              SearchBucket
 	SearchRan                bool
+	ActivePreset             string
+	SearchSnapshots          map[string]SearchSnapshot
 	Tabs                     []*Tab
 	ActiveKey                string
 	mru                      []string
 	ClosedTabs               []ClosedTab
+	NavBack                  []NavEntry
+	NavForward               []NavEntry
+}
+
+type SearchSnapshot struct {
+	Query        r.Query
+	Applied      r.Query
+	Local        string
+	SearchRan    bool
+	Category     string
+	IssueRows    []r.Row
+	IssueTotal   int
+	IssueOffset  int
+	IssueMore    bool
+	WikiRows     []r.Row
+	WikiTotal    int
+	WikiOffset   int
+	WikiMore     bool
+	IssueScrollY float32
+	WikiScrollY  float32
 }
 
 type postFunc = func(func()) bool
 
 func New(ctx context.Context, post func(func()) bool, base, key string, fixture *r.Client) *Model {
 	return &Model{
-		ctx:          ctx,
-		post:         post,
-		Base:         base,
-		Key:          key,
-		fixture:      fixture,
-		WidgetStates: make(map[string]*WidgetData),
+		ctx:             ctx,
+		post:            post,
+		Base:            base,
+		Key:             key,
+		fixture:         fixture,
+		WidgetStates:    make(map[string]*WidgetData),
+		SearchSnapshots: make(map[string]SearchSnapshot),
 	}
 }
 
@@ -147,14 +170,15 @@ func (m *Model) Disconnect(msg string) {
 	}
 	// Keep generation counters so even a late result for the same account is rejected.
 	*m = Model{
-		ctx:          m.ctx,
-		post:         m.post,
-		Base:         m.Base,
-		Err:          msg,
-		fixture:      m.fixture,
-		connect:      m.connect,
-		projectOpt:   m.projectOpt,
-		WidgetStates: make(map[string]*WidgetData),
+		ctx:             m.ctx,
+		post:            m.post,
+		Base:            m.Base,
+		Err:             msg,
+		fixture:         m.fixture,
+		connect:         m.connect,
+		projectOpt:      m.projectOpt,
+		WidgetStates:    make(map[string]*WidgetData),
+		SearchSnapshots: make(map[string]SearchSnapshot),
 	}
 }
 
@@ -307,6 +331,10 @@ func (m *Model) ClearSearch() {
 	m.WikiResults.Busy = false
 	m.IssueResults.reset()
 	m.WikiResults.reset()
+	if m.SearchSnapshots != nil {
+		delete(m.SearchSnapshots, m.ActivePreset)
+	}
+	m.ActivePreset = ""
 	m.Query = r.Query{}
 	m.Applied = r.Query{}
 	m.Local = ""
@@ -320,6 +348,18 @@ func (m *Model) RunSearch(target string, next bool) {
 	}
 	if !next {
 		q := m.Query.Clone()
+		if m.ActivePreset != "" {
+			matches := false
+			for _, p := range m.Presets {
+				if p.Name == m.ActivePreset && p.Query.Equal(q) {
+					matches = true
+					break
+				}
+			}
+			if !matches {
+				m.ActivePreset = ""
+			}
+		}
 		m.Applied = q.Clone()
 		m.Local = ""
 		m.SearchRan = true
@@ -448,6 +488,192 @@ func (m *Model) Save(items []store.Preset) bool {
 	}
 	m.Presets = items
 	m.Message = "预设已保存"
+	return true
+}
+
+func (m *Model) SaveSearchSnapshot(category string, issueScrollY, wikiScrollY float32) {
+	if m.SearchSnapshots == nil {
+		m.SearchSnapshots = make(map[string]SearchSnapshot)
+	}
+	if category != "wiki" {
+		category = "issues"
+	}
+	issueRows := make([]r.Row, len(m.IssueResults.Rows))
+	copy(issueRows, m.IssueResults.Rows)
+	wikiRows := make([]r.Row, len(m.WikiResults.Rows))
+	copy(wikiRows, m.WikiResults.Rows)
+	m.SearchSnapshots[m.ActivePreset] = SearchSnapshot{
+		Query:        m.Query.Clone(),
+		Applied:      m.Applied.Clone(),
+		Local:        m.Local,
+		SearchRan:    m.SearchRan,
+		Category:     category,
+		IssueRows:    issueRows,
+		IssueTotal:   m.IssueResults.Total,
+		IssueOffset:  m.IssueResults.Offset,
+		IssueMore:    m.IssueResults.More,
+		WikiRows:     wikiRows,
+		WikiTotal:    m.WikiResults.Total,
+		WikiOffset:   m.WikiResults.Offset,
+		WikiMore:     m.WikiResults.More,
+		IssueScrollY: issueScrollY,
+		WikiScrollY:  wikiScrollY,
+	}
+}
+
+func (m *Model) SwitchPreset(name, category string, issueScrollY, wikiScrollY float32) (SearchSnapshot, bool) {
+	var target *store.Preset
+	for i := range m.Presets {
+		if m.Presets[i].Name == name {
+			target = &m.Presets[i]
+			break
+		}
+	}
+	if target == nil {
+		return SearchSnapshot{}, false
+	}
+	m.SaveSearchSnapshot(category, issueScrollY, wikiScrollY)
+	m.ActivePreset = target.Name
+	if snap, ok := m.SearchSnapshots[target.Name]; ok && snap.SearchRan && snap.Applied.Equal(target.Query) {
+		m.IssueResults.stop()
+		m.WikiResults.stop()
+		m.IssueResults.Busy = false
+		m.WikiResults.Busy = false
+		m.Query = snap.Query.Clone()
+		m.Applied = snap.Applied.Clone()
+		m.Local = snap.Local
+		m.SearchRan = snap.SearchRan
+
+		m.IssueResults.reset()
+		m.IssueResults.Rows = append([]r.Row(nil), snap.IssueRows...)
+		m.IssueResults.Total = snap.IssueTotal
+		m.IssueResults.Offset = snap.IssueOffset
+		m.IssueResults.More = snap.IssueMore
+
+		m.WikiResults.reset()
+		m.WikiResults.Rows = append([]r.Row(nil), snap.WikiRows...)
+		m.WikiResults.Total = snap.WikiTotal
+		m.WikiResults.Offset = snap.WikiOffset
+		m.WikiResults.More = snap.WikiMore
+		return snap, true
+	}
+	m.Query = target.Query.Clone()
+	m.RunSearch("all", false)
+	return SearchSnapshot{}, false
+}
+
+func (m *Model) MovePreset(index, delta int) bool {
+	dst := index + delta
+	if index < 0 || index >= len(m.Presets) || dst < 0 || dst >= len(m.Presets) || index == dst {
+		return false
+	}
+	items := make([]store.Preset, len(m.Presets))
+	copy(items, m.Presets)
+	items[index], items[dst] = items[dst], items[index]
+	return m.Save(items)
+}
+
+func (m *Model) DuplicatePreset(index int) (store.Preset, bool) {
+	if index < 0 || index >= len(m.Presets) {
+		return store.Preset{}, false
+	}
+	orig := m.Presets[index]
+	baseName := orig.Name + " 副本"
+	exists := func(name string) bool {
+		for _, p := range m.Presets {
+			if p.Name == name {
+				return true
+			}
+		}
+		return false
+	}
+	name := baseName
+	for n := 2; exists(name); n++ {
+		name = baseName + " " + strconv.Itoa(n)
+	}
+	dup := store.Preset{Name: name, Query: orig.Query.Clone()}
+	items := make([]store.Preset, 0, len(m.Presets)+1)
+	items = append(items, m.Presets[:index+1]...)
+	items = append(items, dup)
+	items = append(items, m.Presets[index+1:]...)
+	if !m.Save(items) {
+		return store.Preset{}, false
+	}
+	return dup, true
+}
+
+func (m *Model) RenamePreset(index int, newName string) bool {
+	newName = strings.TrimSpace(newName)
+	if index < 0 || index >= len(m.Presets) || newName == "" {
+		return false
+	}
+	oldName := m.Presets[index].Name
+	if oldName == newName {
+		return true
+	}
+	for i, p := range m.Presets {
+		if i != index && p.Name == newName {
+			m.Message = "名称已存在，请换一个名称"
+			return false
+		}
+	}
+	items := make([]store.Preset, len(m.Presets))
+	copy(items, m.Presets)
+	items[index].Name = newName
+	if !m.Save(items) {
+		return false
+	}
+	if m.SearchSnapshots != nil {
+		if snap, ok := m.SearchSnapshots[oldName]; ok {
+			delete(m.SearchSnapshots, oldName)
+			m.SearchSnapshots[newName] = snap
+		}
+	}
+	if m.ActivePreset == oldName {
+		m.ActivePreset = newName
+	}
+	// 同步工作台里引用该预设的模块
+	changedWidgets := false
+	nextWidgets := make([]store.Widget, len(m.Widgets))
+	copy(nextWidgets, m.Widgets)
+	for i := range nextWidgets {
+		if nextWidgets[i].Kind == store.WidgetPreset && nextWidgets[i].Preset == oldName {
+			nextWidgets[i].Preset = newName
+			if nextWidgets[i].Title == "预设："+oldName {
+				nextWidgets[i].Title = "预设：" + newName
+			}
+			if nextWidgets[i].ID == "preset:"+oldName {
+				nextWidgets[i].ID = "preset:" + newName
+			}
+			changedWidgets = true
+		}
+	}
+	if changedWidgets {
+		m.Widgets = nextWidgets
+		if m.workspaceFile != "" {
+			_ = m.workspaceFile.Save(nextWidgets)
+		}
+	}
+	return true
+}
+
+func (m *Model) DeletePreset(index int) bool {
+	if index < 0 || index >= len(m.Presets) {
+		return false
+	}
+	oldName := m.Presets[index].Name
+	items := make([]store.Preset, 0, len(m.Presets)-1)
+	items = append(items, m.Presets[:index]...)
+	items = append(items, m.Presets[index+1:]...)
+	if !m.Save(items) {
+		return false
+	}
+	if m.SearchSnapshots != nil {
+		delete(m.SearchSnapshots, oldName)
+	}
+	if m.ActivePreset == oldName {
+		m.ActivePreset = ""
+	}
 	return true
 }
 

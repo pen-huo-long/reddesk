@@ -33,7 +33,13 @@ func (m *model) page() {
 			m.ReopenClosed(0)
 		}
 		if v.Shortcut(v.Primary, "k") {
-			m.OpenSearch()
+			m.navigateToSearch()
+		}
+		if shortcutTriggered(ActionNavBack) {
+			m.navigateBack()
+		}
+		if shortcutTriggered(ActionNavForward) {
+			m.navigateForward()
 		}
 	}
 
@@ -74,12 +80,14 @@ func (m *model) page() {
 
 func (m *model) resetUIOnDisconnect() {
 	*m = model{
-		Model:     m.Model,
-		updates:   m.updates,
-		strip:     m.strip,
-		grid:      m.grid,
-		views:     make(map[string]*tabViewState),
-		searchCat: "issues",
+		Model:          m.Model,
+		updates:        m.updates,
+		strip:          m.strip,
+		grid:           m.grid,
+		views:          make(map[string]*tabViewState),
+		searchCat:      "issues",
+		searchScrollY:  make(map[string]float32),
+		pendingSearchY: make(map[string]float32),
 	}
 }
 

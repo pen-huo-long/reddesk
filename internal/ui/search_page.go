@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 
 	v "github.com/vivaui/viva/ui"
@@ -13,6 +14,15 @@ import (
 )
 
 func (m *model) searchView() {
+	if m.Connected() && !m.updates.modalOpen && !m.updates.settingsOpen {
+		for i := range min(len(m.Presets), 9) {
+			if v.Shortcut(v.Primary, strconv.Itoa(i+1)) {
+				m.switchToPreset(m.Presets[i].Name)
+				break
+			}
+		}
+	}
+
 	v.Column().Fill().PadX(24).PadY(18).Gap(12).Children(func() {
 		components.Row(func() {
 			submitted := v.TextField(&m.Query.Text, "搜索", "关键词、#编号、工单或 Wiki 链接").Grow(1).Submitted()
@@ -38,8 +48,38 @@ func (m *model) searchView() {
 				m.searchPanel = ""
 				m.filterOpens = filterOpens{}
 				m.filterSearch = ""
+				if m.searchScrollY != nil {
+					m.searchScrollY["issues"] = 0
+					m.searchScrollY["wiki"] = 0
+				}
+				if m.pendingSearchY != nil {
+					m.pendingSearchY["issues"] = 0
+					m.pendingSearchY["wiki"] = 0
+				}
 			}
 		})
+
+		if len(m.Presets) > 0 {
+			components.Row(func() {
+				components.Small("快捷预设")
+				for i, p := range m.Presets {
+					v.Key("quick-preset/" + p.Name)
+					active := m.ActivePreset == p.Name
+					btn := v.Button(p.Name).Label("切换预设 " + p.Name)
+					if i < 9 {
+						btn = btn.Tooltip(fmt.Sprintf("%s (Ctrl+%d)", p.Name, i+1))
+					}
+					if active {
+						btn = btn.Primary()
+					} else {
+						btn = btn.Outline()
+					}
+					if components.Hand(btn).Clicked() {
+						m.switchToPreset(p.Name)
+					}
+				}
+			})
+		}
 
 		if m.Message != "" {
 			components.Row(func() {
@@ -119,7 +159,16 @@ func (m *model) searchBucketView(target string, b *workbench.SearchBucket) {
 		components.Small(fmt.Sprintf("本地匹配 %d / %d", len(rows), len(b.Rows)))
 	}
 
-	v.Scroll().Basis(0).Grow(1).FillWidth().AlwaysScrollbars().PadRight(12).Gap(8).Children(func() {
+	if m.searchScrollY == nil {
+		m.searchScrollY = make(map[string]float32)
+	}
+	if m.pendingSearchY == nil {
+		m.pendingSearchY = make(map[string]float32)
+	}
+	v.Key("search-scroll/" + target)
+	scroll := v.Scroll().Basis(0).Grow(1).FillWidth().AlwaysScrollbars().PadRight(12).Gap(8)
+	bindScrollOffset(scroll, m.searchScrollY, m.pendingSearchY, target, !b.Busy)
+	scroll.Children(func() {
 		if len(rows) == 0 {
 			if m.SearchRan && !b.Busy && b.Err == "" {
 				if b.More {

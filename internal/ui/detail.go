@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -101,6 +102,48 @@ func nonempty(ss ...string) []string {
 	return slices.DeleteFunc(ss, func(s string) bool { return s == "" })
 }
 
+func (m *model) richContextFor(tab *workbench.Tab) richContext {
+	baseURL := m.Base
+	if c := m.MediaClient(); c != nil {
+		baseURL = c.Base()
+	}
+	proj := ""
+	if tab != nil {
+		if tab.Wiki.Title != "" || tab.Kind == workbench.TabWiki {
+			proj = tab.Row.Project
+		} else if tab.Issue.Project.ID > 0 {
+			for _, p := range m.Catalog.Projects {
+				if p.ID == tab.Issue.Project.ID && p.Identifier != "" {
+					proj = p.Identifier
+					break
+				}
+			}
+			if proj == "" {
+				proj = strconv.Itoa(tab.Issue.Project.ID)
+			}
+		}
+	}
+	return richContext{baseURL: baseURL, project: proj}
+}
+
+func (m *model) bindTabScroll(area v.Box, state *tabViewState, key string, loaded bool) {
+	if state.scrollOffset == nil {
+		state.scrollOffset = make(map[string]float32)
+	}
+	pending := map[string]float32{}
+	if state.hasPending && state.pendingSubTab == key {
+		pending[key] = state.pendingScroll
+	}
+	bindScrollOffset(area, state.scrollOffset, pending, key, loaded)
+	if state.hasPending && state.pendingSubTab == key {
+		if _, stillPending := pending[key]; !stillPending {
+			state.hasPending = false
+			state.pendingSubTab = ""
+			state.pendingScroll = 0
+		}
+	}
+}
+
 func (m *model) contentView(tab *workbench.Tab) {
 	if tab == nil {
 		return
@@ -160,6 +203,7 @@ func (m *model) contentView(tab *workbench.Tab) {
 			components.Small("未能载入详情")
 			return
 		}
+		rctx := m.richContextFor(tab)
 		if w := tab.Wiki; w.Title != "" {
 			v.TextSelectionArea(&state.headerSelection).FillWidth().Gap(6).Children(func() {
 				v.Wrap(w.Title).FontSize(23).Bold().FillWidth()
@@ -167,9 +211,11 @@ func (m *model) contentView(tab *workbench.Tab) {
 			})
 			v.Divider()
 			v.Key(tab.Key)
-			v.Scroll().Basis(0).Grow(1).FillWidth().AlwaysScrollbars().PadRight(12).Children(func() {
+			scroll := v.Scroll().Basis(0).Grow(1).FillWidth().AlwaysScrollbars().PadRight(12)
+			m.bindTabScroll(scroll, state, "Wiki", !tab.Loading)
+			scroll.Children(func() {
 				v.TextSelectionArea(&state.selection).FillWidth().Children(func() {
-					m.rich(state, "Wiki", w.Text, w.Attachments)
+					m.rich(state, "Wiki", w.Text, rctx, w.Attachments)
 					for _, a := range w.Attachments {
 						body(a.Filename)
 						m.media(state, a)
@@ -220,11 +266,13 @@ func (m *model) contentView(tab *workbench.Tab) {
 			})
 		}
 		v.Key(tab.Key + "/" + state.tab)
-		v.Scroll().Basis(0).Grow(1).FillWidth().AlwaysScrollbars().PadRight(12).Children(func() {
+		scroll := v.Scroll().Basis(0).Grow(1).FillWidth().AlwaysScrollbars().PadRight(12)
+		m.bindTabScroll(scroll, state, state.tab, !tab.Loading)
+		scroll.Children(func() {
 			v.TextSelectionArea(&state.selection).FillWidth().Gap(12).Children(func() {
 				switch state.tab {
 				case "评论":
-					m.history(state, x)
+					m.history(state, x, rctx)
 				case "附件":
 					if len(x.Attachments) == 0 {
 						components.Small("没有可见附件")
@@ -242,7 +290,7 @@ func (m *model) contentView(tab *workbench.Tab) {
 					m.relationsTab(x)
 				default:
 					components.Title("描述")
-					m.rich(state, "描述", x.Description, x.Attachments)
+					m.rich(state, "描述", x.Description, rctx, x.Attachments)
 					v.Divider()
 					components.Title("任务属性")
 					v.Column().FillWidth().Background(theme.Faint).Radius(9).Pad(14).Gap(10).Children(func() {
@@ -320,7 +368,7 @@ func (m *model) relatedRow(label string, id int, subject, status string) {
 	}
 	v.Row().FillWidth().Items(v.Center).Gap(10).Children(func() {
 		if components.Secondary(fmt.Sprintf("%s  #%d", label, id)) {
-			m.OpenRow(r.Row{ID: id, Title: subject}, true)
+			m.navigateToRow(r.Row{ID: id, Title: subject}, true)
 		}
 		v.Wrap(title).Basis(0).Grow(1).Bold()
 		if status != "" {
@@ -329,7 +377,7 @@ func (m *model) relatedRow(label string, id int, subject, status string) {
 	})
 }
 
-func (m *model) history(state *tabViewState, x *r.Issue) {
+func (m *model) history(state *tabViewState, x *r.Issue, rctx richContext) {
 	shown := 0
 	for i := len(x.Journals) - 1; i >= 0; i-- {
 		j := x.Journals[i]
@@ -368,7 +416,7 @@ func (m *model) history(state *tabViewState, x *r.Issue) {
 			v.Wrap(text).Muted().FillWidth()
 		}
 		if j.Notes != "" {
-			m.rich(state, fmt.Sprintf("评论 %d", i), j.Notes, x.Attachments)
+			m.rich(state, fmt.Sprintf("评论 %d", i), j.Notes, rctx, x.Attachments)
 		}
 		v.Divider()
 	}

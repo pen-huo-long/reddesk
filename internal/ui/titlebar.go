@@ -515,7 +515,7 @@ func (m *model) titlebar() {
 		case tabActionActivate:
 			m.updates.modalOpen = false
 			m.updates.settingsOpen = false
-			m.ActivateTab(ev.key)
+			m.navigateToTab(ev.key)
 		case tabActionClose:
 			m.closeTab(ev.key, false)
 		case tabActionContext:
@@ -556,7 +556,7 @@ func (m *model) titlebar() {
 		if searchBtn.Clicked() {
 			m.updates.modalOpen = false
 			m.updates.settingsOpen = false
-			m.OpenSearch()
+			m.navigateToSearch()
 		}
 
 		if len(m.ClosedTabs) > 0 {

@@ -92,10 +92,11 @@ func (c *Client) get(ctx context.Context, path string, q url.Values, to any) err
 }
 
 type Ref struct {
-	ID      int
-	Name    string
-	Subject string
-	Value   any
+	ID         int
+	Name       string
+	Identifier string `json:"identifier,omitempty"`
+	Subject    string
+	Value      any
 }
 
 type Relation struct {

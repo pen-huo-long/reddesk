@@ -30,6 +30,10 @@ type tabViewState struct {
 	raw             bool
 	selection       v.TextSelectionState
 	headerSelection v.TextSelectionState
+	scrollOffset    map[string]float32
+	pendingScroll   float32
+	pendingSubTab   string
+	hasPending      bool
 }
 
 type model struct {
@@ -49,6 +53,8 @@ type model struct {
 	selectedTimeDay string
 	searchCat       string
 	searchPanel     string
+	searchScrollY   map[string]float32
+	pendingSearchY  map[string]float32
 	presetName      string
 	editing         int
 	deleting        int
@@ -70,12 +76,14 @@ func Run(base, key string, fixture *r.Client) error {
 func config(ctx context.Context, base, key string, fixture *r.Client) app.Config {
 	delivery := &app.Delivery{}
 	m := &model{
-		Model:     workbench.New(ctx, delivery.Post, base, key, fixture),
-		auto:      key != "" || fixture != nil,
-		strip:     newTabStrip(),
-		grid:      newDashboardGrid(),
-		views:     make(map[string]*tabViewState),
-		searchCat: "issues",
+		Model:          workbench.New(ctx, delivery.Post, base, key, fixture),
+		auto:           key != "" || fixture != nil,
+		strip:          newTabStrip(),
+		grid:           newDashboardGrid(),
+		views:          make(map[string]*tabViewState),
+		searchCat:      "issues",
+		searchScrollY:  make(map[string]float32),
+		pendingSearchY: make(map[string]float32),
 	}
 	if base == "" && key == "" && fixture == nil {
 		m.restore = true
@@ -108,8 +116,10 @@ func config(ctx context.Context, base, key string, fixture *r.Client) app.Config
 func (m *model) viewState(key string) *tabViewState {
 	st := m.views[key]
 	if st == nil {
-		st = &tabViewState{tab: "详情"}
+		st = &tabViewState{tab: "详情", scrollOffset: make(map[string]float32)}
 		m.views[key] = st
+	} else if st.scrollOffset == nil {
+		st.scrollOffset = make(map[string]float32)
 	}
 	return st
 }

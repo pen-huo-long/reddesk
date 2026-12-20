@@ -44,13 +44,14 @@ var issues = []record{
 	{7994, 1, 1, 3, 1, 1, 100, "恢复任务事件重复", "重连时去重。"},
 }
 var projects = []string{"示例项目", "基础设施"}
+var projectIDs = []string{"demo", "infra"}
 var trackers = []string{"Bug", "Task"}
 var states = []string{"处理中", "新建", "已关闭"}
 var priorities = []string{"普通", "高", "紧急", "低"}
 var people = []string{"林舟", "周宁"}
 
 const wikiTitle = "恢复排障手册"
-const wikiBody = "检查网络重连后收到的任务事件序号。"
+const wikiBody = "检查网络重连后收到的任务事件序号，详见 #8042。"
 
 func ref(id int, name string) object { return object{"id": id, "name": name} }
 func refs(names ...string) []object {
@@ -76,7 +77,11 @@ func (x record) json() object {
 		}}
 	if x.id == 8042 {
 		d["description"] = "h2. 复现步骤\n" + x.description +
-			"\n\n!{width: 80%}progress.png(进度)!\n\n!{width: 334px}.clipboard-202612021115-udogd.png!\n\n<pre><code class=\"shell\">\necho \"hello reddesk\"\n</code></pre>"
+			"\n\n!{width: 80%}progress.png(进度)!\n\n!{width: 334px}.clipboard-202612021115-udogd.png!\n\n<pre><code class=\"shell\">\necho \"hello reddesk\"\n</code></pre>\n\n" +
+			"|_. 阶段 |_. 状态 |_. 耗时 |\n" +
+			"| 重连检测 |=. 通过 |>. 120ms |\n" +
+			"| 游标同步 |=. 待验证 |>. 45ms |\n\n" +
+			"参考 [[恢复排障手册|查看排障手册]] 与关联工单 #8031。"
 		d["parent"] = object{"id": 8029}
 		d["children"] = []object{{"id": 8031, "subject": issues[1].title}}
 		d["relations"] = []object{{"issue_id": 8042, "issue_to_id": 8026, "relation_type": "relates"}}
@@ -206,7 +211,11 @@ func serve(w http.ResponseWriter, req *http.Request) {
 	case "users/current.json":
 		write(object{"user": object{"id": 1, "login": people[0]}})
 	case "projects.json":
-		write(object{"projects": refs(projects...), "total_count": len(projects)})
+		projs := make([]object, 0, len(projects))
+		for i, n := range projects {
+			projs = append(projs, object{"id": i + 1, "name": n, "identifier": projectIDs[i]})
+		}
+		write(object{"projects": projs, "total_count": len(projs)})
 	case "trackers.json":
 		write(object{"trackers": refs(trackers...)})
 	case "issue_statuses.json":
@@ -239,9 +248,9 @@ func serve(w http.ResponseWriter, req *http.Request) {
 			}
 		}
 		write(object{"time_entries": matched, "total_count": len(matched), "offset": 0, "limit": 100})
-	case "projects/1/wiki/index.json":
+	case "projects/1/wiki/index.json", "projects/demo/wiki/index.json":
 		write(object{"wiki_pages": []object{{"title": wikiTitle}}})
-	case "projects/1/wiki/" + wikiTitle + ".json":
+	case "projects/1/wiki/" + wikiTitle + ".json", "projects/demo/wiki/" + wikiTitle + ".json":
 		write(object{"wiki_page": object{"title": wikiTitle, "text": wikiBody, "version": 3, "author": ref(1, people[0])}})
 	case "issues.json", "search.json", "projects/1/search.json":
 		rows := []object{}
