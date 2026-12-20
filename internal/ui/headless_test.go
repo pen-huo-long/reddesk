@@ -3,7 +3,11 @@
 package ui
 
 import (
+	"bytes"
 	"context"
+	"image"
+	"image/color"
+	"image/png"
 	"math"
 	"os"
 	"path/filepath"
@@ -195,7 +199,7 @@ func TestTitlebarAndDashboard(t *testing.T) {
 		t.Fatalf("expected #8042 row cursor PointerCursorHand, got %v", rowHit.Cursor)
 	}
 	click("#8042 网络重连后进度未更新")
-	expect("任务属性")
+	expect("状态")
 }
 
 func TestSearchCategoriesAndPresets(t *testing.T) {
@@ -290,10 +294,15 @@ func TestTabsLifecycleAndCleanup(t *testing.T) {
 	expect("本周工时")
 	expect("网络重连后进度未更新")
 	click("#8042 网络重连后进度未更新")
-	expect("任务属性")
+	expect("子任务 (1)")
 
-	// 点击关联任务 #8031 -> 新开标签页 -> Ctrl+W 关闭自动按 MRU 回到 #8042
-	click("关联  3")
+	// 滚动详情页并点击下方的子任务 #8031 -> 新开标签页 -> Ctrl+W 关闭自动按 MRU 回到 #8042
+	if _, err := w.Locate("子任务  #8031"); err != nil {
+		if richHit, lerr := w.Locate("富文本 描述"); lerr == nil {
+			check(w.Scroll(gfx.ScrollEvent{X: richHit.Bounds.X + 40, Y: richHit.Bounds.Y + 40, DeltaY: 900}))
+			check(w.Frame())
+		}
+	}
 	click("子任务  #8031")
 	expect("验证快照清理逻辑")
 	if _, err := w.Locate("#8042 网络重连后进度未更新"); err != nil {
@@ -304,7 +313,7 @@ func TestTabsLifecycleAndCleanup(t *testing.T) {
 	check(err)
 	check(w.Frame())
 	// 关闭 #8031 后应回到 #8042 且顶栏不再有 #8031，右侧出现最近关闭图标与计数 1
-	expect("父任务")
+	expect("子任务 (1)")
 	if _, err := w.Locate("最近关闭"); err != nil {
 		t.Fatalf("expected 最近关闭 button: %v", err)
 	}
@@ -450,7 +459,7 @@ func TestRichReadingAndDetails(t *testing.T) {
 	expect := func(text string) { t.Helper(); check(w.Expect("text", text, "within", "3000")) }
 	check(w.Expect("text", "网络重连后进度未更新", "within", "3000"))
 	check(w.ClickLabel("#8042 网络重连后进度未更新"))
-	expect("任务属性")
+	expect("相关的问题 (1)")
 
 	// 浏览器打开按钮
 	check(w.ClickLabel("浏览器打开"))
@@ -472,7 +481,7 @@ func TestRichReadingAndDetails(t *testing.T) {
 		return sawProgress && sawClipboard
 	}, 3*time.Second))
 
-	// 2. 验证任务卡片与任务属性第二列 X 坐标完全对齐
+	// 2. 验证统一属性面板第二列 X 坐标对齐（状态/开始日期、优先级/计划完成日期）
 	snap := w.Snapshot()
 	findTextX := func(val string) float32 {
 		for _, tx := range snap.Texts {
@@ -483,10 +492,10 @@ func TestRichReadingAndDetails(t *testing.T) {
 		t.Fatalf("text %q not found in snapshot", val)
 		return 0
 	}
-	xAssignee := findTextX("指派给")
-	xDue := findTextX("截止日期")
-	if math.Abs(float64(xAssignee-xDue)) > 0.5 {
-		t.Fatalf("second column not aligned: 指派给 X=%v, 截止日期 X=%v", xAssignee, xDue)
+	xStart := findTextX("开始日期")
+	xDue := findTextX("计划完成日期")
+	if math.Abs(float64(xStart-xDue)) > 0.5 {
+		t.Fatalf("second column not aligned: 开始日期 X=%v, 计划完成日期 X=%v", xStart, xDue)
 	}
 
 	// 3. 验证 <pre><code class="shell"> 代码块已渲染出内容（无原始 HTML 标签）
@@ -543,22 +552,19 @@ func TestRichReadingAndDetails(t *testing.T) {
 	check(w.ClickLabel("展开动态 (8)"))
 	expect("status_id")
 
-	// 6. 验证关联栏分栏展示父任务 / 子任务 / 相关任务及标题
-	check(w.ClickLabel("关联  3"))
-	expect("父任务")
-	expect("增加备份一致性检查")
-	expect("子任务 (1)")
-	expect("相关任务 (1)")
-	expect("资源池筛选异常")
-
-	// 7. 验证原文切换与附件页
-	check(w.ClickLabel("原文"))
+	// 6. 验证单页详情下方的子任务 / 相关的问题与附件单行条目
 	check(w.ClickLabel("详情"))
-	expect("!{width: 80%}progress.png(进度)!")
-	check(w.ClickLabel("原文"))
-	check(w.ClickLabel("附件  3"))
+	expect("子任务 (1)")
+	expect("相关的问题 (1)")
+	expect("资源池筛选异常")
+	expect("附件 (3)")
 	expect("progress.png")
 	expect("clipboard-202612021115-udogd.png")
+
+	// 7. 验证原文切换
+	check(w.ClickLabel("原文"))
+	expect("!{width: 80%}progress.png(进度)!")
+	check(w.ClickLabel("原文"))
 }
 
 func TestUpdatesSettingsAndBadge(t *testing.T) {
@@ -662,7 +668,7 @@ func TestRichTableLinksAndBackNav(t *testing.T) {
 	expect("本周工时")
 	expect("网络重连后进度未更新")
 	check(w.ClickLabel("#8042 网络重连后进度未更新"))
-	expect("任务属性")
+	expect("相关的问题 (1)")
 
 	// 1. 验证 Textile 表格已渲染且无修饰符残留
 	expect("阶段")
@@ -691,17 +697,25 @@ func TestRichTableLinksAndBackNav(t *testing.T) {
 	// 3. 鼠标侧键后退 -> 回到 #8042；再侧键前进 -> 回到 Wiki
 	check(w.Driver().ClickButton(400, 400, gfx.PointerButtonBack))
 	check(w.Frame())
-	expect("任务属性")
+	expect("相关的问题 (1)")
 	expect("网络重连后进度未更新")
 
 	check(w.Driver().ClickButton(400, 400, gfx.PointerButtonForward))
 	check(w.Frame())
 	expect("恢复排障手册")
 
-	// 4. Alt+Left 也可后退回到 #8042
+	// 4. Alt+Left 也可后退回到 #8042，并验证 ##8029 双井号快链可跳转
 	check(w.Driver().Key(gfx.KeyLeft, gfx.ModifierAlt))
 	check(w.Frame())
-	expect("任务属性")
+	expect("相关的问题 (1)")
+	if !strings.Contains(strings.Join(w.Texts(), " "), "##8029") {
+		if richHit, err := w.Locate("富文本 描述"); err == nil {
+			check(w.Scroll(gfx.ScrollEvent{X: richHit.Bounds.X + 40, Y: richHit.Bounds.Y + 40, DeltaY: 600}))
+			check(w.Frame())
+		}
+	}
+	clickText("##8029")
+	expect("增加备份一致性检查")
 }
 
 func TestPresetOrderCopyQuickSwitchAndScroll(t *testing.T) {
@@ -772,17 +786,46 @@ func TestCommentPreviewUploadAndSubmit(t *testing.T) {
 	expect("本周工时")
 	expect("网络重连后进度未更新")
 	click("#8042 网络重连后进度未更新")
-	expect("任务属性")
+	expect("相关的问题 (1)")
 
-	// 打开写评论并引用第 8 条评论
+	// 打开写评论，确认已去掉“私有备注”
 	click("写评论")
 	expect("发表评论")
+	if _, err := w.Locate("私有备注"); err == nil {
+		t.Fatal("私有备注 checkbox should be removed from comment composer")
+	}
+
+	// 使用 Textile 工具栏按钮 + 编辑+预览分栏模式
+	click("工具 B 评论")
+	click("分栏模式 评论")
+	expect("粗体")
+
 	click("引用评论 8")
 	click("评论内容")
 	check(w.Type("补充确认：已复测通过。"))
 
-	// 勾选私有备注并上传临时附件
-	click("私有备注")
+	// 剪贴板粘贴图片直接上传并插入预览
+	var pngBuf bytes.Buffer
+	pic := image.NewNRGBA(image.Rect(0, 0, 12, 12))
+	pic.Set(1, 1, color.NRGBA{40, 120, 220, 255})
+	check(png.Encode(&pngBuf, pic))
+	check(w.Driver().SetClipboardImage(pngBuf.Bytes()))
+	_, err := w.Driver().ShortcutChord(keymap.Primary, 'v')
+	check(err)
+	check(w.Frame())
+	expect("clipboard-")
+	expect("已就绪")
+
+	// 剪贴板粘贴文件直接上传
+	pasteFile := filepath.Join(t.TempDir(), "pasted.log")
+	check(os.WriteFile(pasteFile, []byte("pasted log"), 0o600))
+	w.Driver().SetClipboardFiles([]string{pasteFile})
+	_, err = w.Driver().ShortcutChord(keymap.Primary, 'v')
+	check(err)
+	check(w.Frame())
+	expect("pasted.log")
+
+	// 再通过按钮上传临时附件
 	tmpFile := filepath.Join(t.TempDir(), "verify.txt")
 	check(os.WriteFile(tmpFile, []byte("synthetic attachment"), 0o600))
 	check(w.Driver().QueueOpenFiles([]string{tmpFile}, nil))
@@ -791,16 +834,16 @@ func TestCommentPreviewUploadAndSubmit(t *testing.T) {
 	expect("已就绪")
 
 	// 预览评论渲染
-	click("预览评论")
+	click("预览模式 评论")
 	expect("补充确认：已复测通过。")
 
 	// 发送评论并确认刷新后的计数与内容
 	click("发送评论")
 	expect("评论已发送")
 	expect("评论  8")
-	expect("附件  4")
-	expect("私有备注")
 	expect("补充确认：已复测通过。")
+	click("详情")
+	expect("附件 (6)")
 }
 
 func TestEditIssueConflictAndTimeEntry(t *testing.T) {
@@ -826,11 +869,30 @@ func TestEditIssueConflictAndTimeEntry(t *testing.T) {
 	expect("7 h")
 	expect("网络重连后进度未更新")
 	click("#8042 网络重连后进度未更新")
-	expect("任务属性")
+	expect("相关的问题 (1)")
 
-	// 1. 编辑工单标题、完成度与变更说明
+	// 0. 验证在编辑界面点击「登记工时」「写评论」可立即响应且不丢草稿
 	click("编辑工单")
 	expect("编辑工单 · #8042")
+	click("登记工时")
+	expect("登记工时 · #8042")
+	click("编辑工单")
+	expect("编辑工单 · #8042")
+	click("写评论")
+	expect("发表评论")
+
+	// 1. 编辑工单标题、可搜索指派选择器（第一项 << 我 >>）、完成度与变更说明
+	click("编辑工单")
+	expect("编辑工单 · #8042")
+	click("选择指派给 编辑")
+	expect("<< 我 >>")
+	click("搜索指派人")
+	check(w.Type("周"))
+	expect("周宁")
+	click("指派给 周宁")
+	click("指派给我 编辑")
+	expect("林舟")
+
 	click("编辑标题")
 	_, err = w.Driver().ShortcutChord(keymap.Primary, 'a')
 	check(err)
@@ -849,6 +911,7 @@ func TestEditIssueConflictAndTimeEntry(t *testing.T) {
 	click("保存修改")
 	expect("工单已更新")
 	expect("网络重连后进度同步修复")
+	click("详情")
 	expect("80%")
 
 	// 2. 模拟他人并发修改 -> 冲突保留输入 -> 覆盖保存
@@ -896,10 +959,29 @@ func TestCreateIssueAndSubtask(t *testing.T) {
 
 	expect("本周工时")
 	expect("网络重连后进度未更新")
-	// 1. 全局新建工单并带附件
+	// 1. 全局新建工单：无“私有工单”、按跟踪动态切换字段、无类别项目隐藏类别、带附件创建
 	click("新建工单")
 	expect("新建工单")
 	expect("示例项目")
+	if _, err := w.Locate("私有工单"); err == nil {
+		t.Fatal("私有工单 checkbox should be removed from new issue form")
+	}
+	// 默认项目 1 + Bug 显示「测试任务类型」；切换 Task 动态显示「实际完成日期」
+	expect("测试任务类型")
+	click("新建跟踪")
+	click("Task")
+	expect("实际完成日期")
+	// 切换无类别的项目 2 -> 自动隐藏「类别」
+	click("新建项目")
+	click("基础设施")
+	check(w.Frame())
+	if _, err := w.Locate("新建类别"); err == nil {
+		t.Fatal("expected category selector hidden when project has no categories")
+	}
+	click("新建项目")
+	click("示例项目")
+	expect("类别")
+
 	click("新建标题")
 	check(w.Type("全局测试新工单"))
 	click("新建描述")
@@ -908,6 +990,12 @@ func TestCreateIssueAndSubtask(t *testing.T) {
 	tmpFile := filepath.Join(t.TempDir(), "spec.txt")
 	check(os.WriteFile(tmpFile, []byte("new issue attachment"), 0o600))
 	check(w.Driver().QueueOpenFiles([]string{tmpFile}, nil))
+	if _, err := w.Locate("添加新建附件"); err != nil {
+		if f, lerr := w.Locate("新建标题"); lerr == nil {
+			check(w.Scroll(gfx.ScrollEvent{X: f.Bounds.X + 40, Y: f.Bounds.Y + 40, DeltaY: 600}))
+			check(w.Frame())
+		}
+	}
 	click("添加新建附件")
 	expect("spec.txt")
 	expect("已就绪")
@@ -915,13 +1003,13 @@ func TestCreateIssueAndSubtask(t *testing.T) {
 	click("创建工单")
 	expect("已创建工单 #")
 	expect("全局测试新工单")
-	expect("附件  1")
+	expect("附件 (1)")
 
-	// 2. 从 #8042 建子任务并验证父单关联数增加
+	// 2. 从 #8042 建子任务并验证父单子任务数增加
 	click("我的工作台")
 	expect("网络重连后进度未更新")
 	click("#8042 网络重连后进度未更新")
-	expect("任务属性")
+	expect("相关的问题 (1)")
 	click("建子任务")
 	expect("父任务 #8042")
 	click("新建标题")
@@ -930,7 +1018,6 @@ func TestCreateIssueAndSubtask(t *testing.T) {
 	expect("验证重连子任务")
 
 	click("#8042 网络重连后进度未更新")
-	expect("关联  4")
-	click("关联  4")
+	expect("子任务 (2)")
 	expect("验证重连子任务")
 }

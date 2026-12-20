@@ -101,6 +101,17 @@ type Ref struct {
 	Identifier string `json:"identifier,omitempty"`
 	Subject    string
 	Value      any
+	Multiple   bool `json:"multiple,omitempty"`
+}
+
+type CustomFieldDef struct {
+	ID             int
+	Name           string
+	Format         string
+	PossibleValues []string
+	Required       bool
+	Multiple       bool
+	DefaultValue   string
 }
 
 type Relation struct {
@@ -268,6 +279,7 @@ func (c *Client) Wiki(ctx context.Context, r Row) (Wiki, error) {
 
 type Catalog struct {
 	Projects, Trackers, Priorities, Statuses, Activities []Ref
+	CustomFields                                         map[int]CustomFieldDef
 	Partial                                              bool
 }
 
@@ -299,13 +311,52 @@ func (c *Client) Catalog(ctx context.Context) Catalog {
 			}
 		}
 	}
+	// 非管理员账号调用 custom_fields.json 常返回 403，静默忽略且不影响 Partial 标记。
+	var cfResp struct {
+		CustomFields []struct {
+			ID             int    `json:"id"`
+			Name           string `json:"name"`
+			FieldFormat    string `json:"field_format"`
+			IsRequired     bool   `json:"is_required"`
+			Multiple       bool   `json:"multiple"`
+			DefaultValue   string `json:"default_value"`
+			PossibleValues []struct {
+				Value string `json:"value"`
+			} `json:"possible_values"`
+		} `json:"custom_fields"`
+	}
+	if c.get(ctx, "custom_fields.json", nil, &cfResp) == nil && len(cfResp.CustomFields) > 0 {
+		a.CustomFields = make(map[int]CustomFieldDef, len(cfResp.CustomFields))
+		for _, f := range cfResp.CustomFields {
+			if f.ID <= 0 {
+				continue
+			}
+			var vals []string
+			for _, pv := range f.PossibleValues {
+				if pv.Value != "" {
+					vals = append(vals, pv.Value)
+				}
+			}
+			a.CustomFields[f.ID] = CustomFieldDef{
+				ID:             f.ID,
+				Name:           f.Name,
+				Format:         f.FieldFormat,
+				PossibleValues: vals,
+				Required:       f.IsRequired,
+				Multiple:       f.Multiple,
+				DefaultValue:   f.DefaultValue,
+			}
+		}
+	}
 	return a
 }
 
 type ProjectCatalog struct {
-	Versions   []Ref
-	Categories []Ref
-	Members    []Ref
+	Trackers     []Ref
+	Versions     []Ref
+	Categories   []Ref
+	Members      []Ref
+	CustomFields []Ref
 }
 
 func (c *Client) ProjectOptions(ctx context.Context, projectID int) ProjectCatalog {
@@ -313,31 +364,86 @@ func (c *Client) ProjectOptions(ctx context.Context, projectID int) ProjectCatal
 	if projectID <= 0 {
 		return out
 	}
+	var pd struct {
+		Project struct {
+			Trackers     []Ref `json:"trackers"`
+			Categories   []Ref `json:"issue_categories"`
+			CustomFields []Ref `json:"issue_custom_fields"`
+		} `json:"project"`
+	}
+	if c.get(ctx, fmt.Sprintf("projects/%d.json", projectID), url.Values{"include": {"trackers,issue_categories,issue_custom_fields"}}, &pd) == nil {
+		out.Trackers = pd.Project.Trackers
+		out.Categories = pd.Project.Categories
+		out.CustomFields = pd.Project.CustomFields
+	}
 	var vd struct {
 		Versions []Ref `json:"versions"`
 	}
 	if c.get(ctx, fmt.Sprintf("projects/%d/versions.json", projectID), nil, &vd) == nil {
 		out.Versions = vd.Versions
 	}
-	var cd struct {
-		Categories []Ref `json:"issue_categories"`
+	if len(out.Categories) == 0 {
+		var cd struct {
+			Categories []Ref `json:"issue_categories"`
+		}
+		if c.get(ctx, fmt.Sprintf("projects/%d/issue_categories.json", projectID), nil, &cd) == nil {
+			out.Categories = cd.Categories
+		}
 	}
-	if c.get(ctx, fmt.Sprintf("projects/%d/issue_categories.json", projectID), nil, &cd) == nil {
-		out.Categories = cd.Categories
-	}
-	var md struct {
-		Memberships []struct {
-			User Ref `json:"user"`
-		} `json:"memberships"`
-	}
-	if c.get(ctx, fmt.Sprintf("projects/%d/memberships.json", projectID), url.Values{"limit": {"100"}}, &md) == nil {
-		seen := make(map[int]bool)
+	seen := make(map[int]bool)
+	for offset := 0; offset < 5000; {
+		var md struct {
+			Memberships []struct {
+				User  Ref `json:"user"`
+				Group Ref `json:"group"`
+			} `json:"memberships"`
+			TotalCount int `json:"total_count"`
+		}
+		if c.get(ctx, fmt.Sprintf("projects/%d/memberships.json", projectID), url.Values{"limit": {"100"}, "offset": {strconv.Itoa(offset)}}, &md) != nil {
+			break
+		}
 		for _, m := range md.Memberships {
 			if m.User.ID > 0 && !seen[m.User.ID] {
 				seen[m.User.ID] = true
 				out.Members = append(out.Members, m.User)
 			}
+			if m.Group.ID > 0 && !seen[m.Group.ID] {
+				seen[m.Group.ID] = true
+				out.Members = append(out.Members, m.Group)
+			}
 		}
+		offset += len(md.Memberships)
+		if len(md.Memberships) == 0 || (md.TotalCount > 0 && offset >= md.TotalCount) || (md.TotalCount == 0 && len(md.Memberships) < 100) {
+			break
+		}
+	}
+	return out
+}
+
+// TrackerCustomFields inspects the latest issue of (projectID, trackerID) to discover
+// the exact custom fields enabled for that tracker without extra admin permissions.
+func (c *Client) TrackerCustomFields(ctx context.Context, projectID, trackerID int) []Ref {
+	if projectID <= 0 || trackerID <= 0 {
+		return nil
+	}
+	var d struct {
+		Issues []Issue `json:"issues"`
+	}
+	if c.get(ctx, "issues.json", url.Values{
+		"project_id": {strconv.Itoa(projectID)},
+		"tracker_id": {strconv.Itoa(trackerID)},
+		"status_id":  {"*"},
+		"limit":      {"1"},
+		"sort":       {"updated_on:desc"},
+	}, &d) != nil || len(d.Issues) == 0 || len(d.Issues[0].Fields) == 0 {
+		return nil
+	}
+	out := make([]Ref, 0, len(d.Issues[0].Fields))
+	for _, f := range d.Issues[0].Fields {
+		if f.ID <= 0 && strings.TrimSpace(f.Name) == "" {
+			continue
+		}
+		out = append(out, Ref{ID: f.ID, Name: f.Name, Multiple: f.Multiple})
 	}
 	return out
 }

@@ -35,6 +35,7 @@ type reader interface {
 	Issue(context.Context, int) (r.Issue, error)
 	Wiki(context.Context, r.Row) (r.Wiki, error)
 	ProjectOptions(context.Context, int) r.ProjectCatalog
+	TrackerCustomFields(context.Context, int, int) []r.Ref
 	TimeEntries(context.Context, string, string) ([]r.TimeEntry, error)
 	ParseLink(string) (r.Row, bool)
 	UploadAttachment(context.Context, string, []byte) (r.UploadToken, error)
@@ -94,42 +95,45 @@ func (b *SearchBucket) FilteredRows(local string) []r.Row {
 
 // Model belongs to the window thread. Only post delivers worker results.
 type Model struct {
-	post                     postFunc
-	ctx                      context.Context
-	connect, projectOpt      task
-	fixture                  *r.Client
-	client                   reader
-	Base, Key, Username, Err string
-	Connecting, Remember     bool
-	saved                    bool
-	Catalog                  r.Catalog
-	CatalogDone              bool
-	ProjectCatalog           r.ProjectCatalog
-	ProjectCatalogID         int
-	file                     store.File
-	workspaceFile            store.WorkspaceStore
-	Presets                  []store.Preset
-	Widgets                  []store.Widget
-	WidgetStates             map[string]*WidgetData
-	Message                  string
-	Query, Applied           r.Query
-	Local                    string
-	IssueResults             SearchBucket
-	WikiResults              SearchBucket
-	SearchRan                bool
-	ActivePreset             string
-	SearchSnapshots          map[string]SearchSnapshot
-	Tabs                     []*Tab
-	ActiveKey                string
-	mru                      []string
-	ClosedTabs               []ClosedTab
-	NavBack                  []NavEntry
-	NavForward               []NavEntry
-	CommentDrafts            map[int]*CommentDraft
-	EditDrafts               map[int]*IssueEditDraft
-	TimeDrafts               map[int]*TimeEntryDraft
-	NewIssue                 *NewIssueDraft
-	uploadSeq                uint64
+	post                            postFunc
+	ctx                             context.Context
+	connect, projectOpt, trackerOpt task
+	fixture                         *r.Client
+	client                          reader
+	Base, Key, Username, Err        string
+	UserID                          int
+	Connecting, Remember            bool
+	saved                           bool
+	Catalog                         r.Catalog
+	CatalogDone                     bool
+	ProjectCatalog                  r.ProjectCatalog
+	ProjectCatalogID                int
+	TrackerFields                   map[string][]r.Ref
+	trackerLoading                  string
+	file                            store.File
+	workspaceFile                   store.WorkspaceStore
+	Presets                         []store.Preset
+	Widgets                         []store.Widget
+	WidgetStates                    map[string]*WidgetData
+	Message                         string
+	Query, Applied                  r.Query
+	Local                           string
+	IssueResults                    SearchBucket
+	WikiResults                     SearchBucket
+	SearchRan                       bool
+	ActivePreset                    string
+	SearchSnapshots                 map[string]SearchSnapshot
+	Tabs                            []*Tab
+	ActiveKey                       string
+	mru                             []string
+	ClosedTabs                      []ClosedTab
+	NavBack                         []NavEntry
+	NavForward                      []NavEntry
+	CommentDrafts                   map[int]*CommentDraft
+	EditDrafts                      map[int]*IssueEditDraft
+	TimeDrafts                      map[int]*TimeEntryDraft
+	NewIssue                        *NewIssueDraft
+	uploadSeq                       uint64
 }
 
 type SearchSnapshot struct {
@@ -164,6 +168,7 @@ func New(ctx context.Context, post func(func()) bool, base, key string, fixture 
 		CommentDrafts:   make(map[int]*CommentDraft),
 		EditDrafts:      make(map[int]*IssueEditDraft),
 		TimeDrafts:      make(map[int]*TimeEntryDraft),
+		TrackerFields:   make(map[string][]r.Ref),
 	}
 }
 
@@ -173,6 +178,7 @@ func (m *Model) Mock() bool      { return m.fixture != nil }
 func (m *Model) Disconnect(msg string) {
 	m.connect.stop()
 	m.projectOpt.stop()
+	m.trackerOpt.stop()
 	m.IssueResults.stop()
 	m.WikiResults.stop()
 	for _, tab := range m.Tabs {
@@ -190,11 +196,13 @@ func (m *Model) Disconnect(msg string) {
 		fixture:         m.fixture,
 		connect:         m.connect,
 		projectOpt:      m.projectOpt,
+		trackerOpt:      m.trackerOpt,
 		WidgetStates:    make(map[string]*WidgetData),
 		SearchSnapshots: make(map[string]SearchSnapshot),
 		CommentDrafts:   make(map[int]*CommentDraft),
 		EditDrafts:      make(map[int]*IssueEditDraft),
 		TimeDrafts:      make(map[int]*TimeEntryDraft),
+		TrackerFields:   make(map[string][]r.Ref),
 	}
 }
 
@@ -293,6 +301,7 @@ func (m *Model) login(restoring bool) {
 				m.Message = "系统密钥环不可用，未能更新登录信息"
 			}
 			m.client = c
+			m.UserID = u.ID
 			m.Username = strings.TrimSpace(u.Lastname + u.Firstname)
 			if m.Username == "" {
 				m.Username = u.Login
@@ -715,6 +724,43 @@ func (m *Model) LoadProjectOptions(projectID int) {
 				return
 			}
 			m.ProjectCatalog = cat
+		})
+	}()
+}
+
+func (m *Model) TrackerFieldKey(projectID, trackerID int) string {
+	return strconv.Itoa(projectID) + ":" + strconv.Itoa(trackerID)
+}
+
+func (m *Model) LoadTrackerFields(projectID, trackerID int) {
+	if projectID <= 0 || trackerID <= 0 || m.client == nil {
+		return
+	}
+	if m.TrackerFields == nil {
+		m.TrackerFields = make(map[string][]r.Ref)
+	}
+	key := m.TrackerFieldKey(projectID, trackerID)
+	if _, loaded := m.TrackerFields[key]; loaded {
+		return
+	}
+	if m.trackerLoading == key {
+		return
+	}
+	m.trackerLoading = key
+	c := m.client
+	ctx, seq := m.trackerOpt.begin(m.ctx)
+	post := m.post
+	go func() {
+		fields := c.TrackerCustomFields(ctx, projectID, trackerID)
+		post(func() {
+			if m.trackerOpt.seq != seq || m.client != c {
+				return
+			}
+			m.trackerLoading = ""
+			if m.TrackerFields == nil {
+				m.TrackerFields = make(map[string][]r.Ref)
+			}
+			m.TrackerFields[key] = fields
 		})
 	}()
 }

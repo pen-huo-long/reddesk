@@ -172,7 +172,10 @@ func (c *Client) ParseLink(raw string) (Row, bool) {
 
 func (c *Client) parseLink(raw string) (Row, bool) {
 	u, e := url.Parse(raw)
-	if e != nil || u.User != nil || u.Host != "" && !strings.EqualFold(u.Host, c.base.Host) || u.Scheme != "" && u.Scheme != "https" {
+	if e != nil || u.User != nil || u.Host != "" && !strings.EqualFold(u.Host, c.base.Host) {
+		return Row{}, false
+	}
+	if u.Scheme != "" && u.Scheme != "https" && !(u.Scheme == "http" && strings.EqualFold(u.Host, c.base.Host)) {
 		return Row{}, false
 	}
 	prefix := c.base.Path + "/"

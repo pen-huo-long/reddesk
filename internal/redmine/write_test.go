@@ -134,3 +134,72 @@ func TestWriteOperationsAndErrors(t *testing.T) {
 		t.Fatalf("expected 403, got %v", err)
 	}
 }
+
+func TestMembersPaginationTrackerFieldsAndCustomFieldWrite(t *testing.T) {
+	var putBody map[string]any
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case req.Method == http.MethodGet && req.URL.Path == "/demo/projects/1.json":
+			_ = json.NewEncoder(w).Encode(map[string]any{"project": map[string]any{
+				"trackers":            []map[string]any{{"id": 1, "name": "Bug"}, {"id": 2, "name": "Task"}},
+				"issue_categories":    []map[string]any{},
+				"issue_custom_fields": []map[string]any{{"id": 10, "name": "分支名称"}},
+			}})
+		case req.Method == http.MethodGet && req.URL.Path == "/demo/projects/1/memberships.json":
+			if req.URL.Query().Get("offset") == "0" {
+				items := make([]map[string]any, 0, 100)
+				for i := 1; i <= 100; i++ {
+					items = append(items, map[string]any{"user": map[string]any{"id": i, "name": "成员"}})
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"memberships": items, "total_count": 101})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"memberships": []map[string]any{{"user": map[string]any{"id": 1023, "name": "我本人"}}},
+				"total_count": 101,
+			})
+		case req.Method == http.MethodGet && req.URL.Path == "/demo/issues.json":
+			_ = json.NewEncoder(w).Encode(map[string]any{"issues": []map[string]any{
+				{"id": 7, "custom_fields": []map[string]any{{"id": 10, "name": "分支名称", "value": "x"}, {"id": 11, "name": "测试任务类型", "value": "回归"}}},
+			}})
+		case req.Method == http.MethodPut && req.URL.Path == "/demo/issues/42.json":
+			_ = json.NewDecoder(req.Body).Decode(&putBody)
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			_ = json.NewEncoder(w).Encode(map[string]any{})
+		}
+	}))
+	defer srv.Close()
+
+	c, err := New(srv.URL+"/demo", "secret-key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.http = srv.Client()
+
+	pc := c.ProjectOptions(t.Context(), 1)
+	if len(pc.Members) != 101 || pc.Members[100].ID != 1023 || pc.Members[100].Name != "我本人" {
+		t.Fatalf("members pagination failed: count=%d last=%+v", len(pc.Members), pc.Members[len(pc.Members)-1])
+	}
+	if len(pc.Trackers) != 2 {
+		t.Fatalf("expected 2 project trackers, got %+v", pc.Trackers)
+	}
+
+	tf := c.TrackerCustomFields(t.Context(), 1, 1)
+	if len(tf) != 2 || tf[1].Name != "测试任务类型" || tf[1].Value != nil {
+		t.Fatalf("unexpected tracker custom fields: %+v", tf)
+	}
+
+	parentID := 167209
+	if err := c.UpdateIssue(t.Context(), 42, "", IssuePatch{
+		ParentID:     &parentID,
+		CustomFields: map[int]any{10: "hotfix/test"},
+	}); err != nil {
+		t.Fatalf("UpdateIssue custom fields: %v", err)
+	}
+	iss := putBody["issue"].(map[string]any)
+	if int(iss["parent_issue_id"].(float64)) != 167209 || len(iss["custom_fields"].([]any)) != 1 {
+		t.Fatalf("unexpected update payload: %+v", iss)
+	}
+}

@@ -11,6 +11,7 @@ import (
 	r "reddesk/internal/redmine"
 	"reddesk/internal/ui/components"
 	"reddesk/internal/ui/theme"
+	"reddesk/internal/workbench"
 )
 
 func (m *model) pickCommentFiles(issueID int) {
@@ -57,44 +58,37 @@ func formatDraftBytes(n int64) string {
 
 func (m *model) commentComposer(state *tabViewState, x *r.Issue, rctx richContext) {
 	draft := m.CommentDraft(x.ID)
+	localImgs, localVer := workbench.LocalImages(draft.Attachments)
+	editorCtx := rctx
+	editorCtx.localImages = localImgs
+	editorCtx.localVer = localVer
+
 	v.Column().FillWidth().Background(theme.Faint).Radius(9).Pad(12).Gap(8).Children(func() {
 		components.Row(func() {
 			components.Title("发表评论")
 			v.Spacer()
-			editBtn := v.Button("编辑").Label("编辑评论")
-			if !draft.Preview {
-				editBtn = editBtn.Primary()
-			} else {
-				editBtn = editBtn.Outline()
-			}
-			if components.Hand(editBtn).Clicked() {
-				draft.Preview = false
-			}
-			previewBtn := v.Button("预览").Label("预览评论")
-			if draft.Preview {
-				previewBtn = previewBtn.Primary()
-			} else {
-				previewBtn = previewBtn.Outline()
-			}
-			if components.Hand(previewBtn).Clicked() {
-				draft.Preview = true
-			}
 			if components.Hand(v.Button("添加附件").Outline().Disabled(draft.Submitting).Label("添加评论附件")).Clicked() {
 				m.pickCommentFiles(x.ID)
 			}
 		})
 
-		if !draft.Preview {
-			v.TextArea(&draft.Notes, "评论内容", "输入评论内容，支持 Markdown 与常用 Textile…").FillWidth().Height(108)
-		} else {
-			v.Column().FillWidth().Background(theme.White).Radius(7).Pad(10).Children(func() {
-				if strings.TrimSpace(draft.Notes) == "" {
-					components.Small("暂无可预览内容")
-				} else {
-					m.rich(state, "评论预览", draft.Notes, rctx, x.Attachments)
-				}
-			})
-		}
+		m.richEditor(richEditorConfig{
+			ID:          "评论",
+			FieldLabel:  "评论内容",
+			Placeholder: "输入评论内容，支持 Textile 语法；可直接粘贴截图或文件上传…",
+			Text:        &draft.Notes,
+			Mode:        &draft.Mode,
+			Height:      116,
+			State:       state,
+			Ctx:         editorCtx,
+			Attachments: x.Attachments,
+			OnPasteFiles: func(paths []string) {
+				m.AddCommentFiles(x.ID, paths)
+			},
+			OnPasteImage: func(filename string, data []byte) {
+				m.AddCommentBytes(x.ID, filename, data)
+			},
+		})
 
 		if len(draft.Attachments) > 0 {
 			v.Column().FillWidth().Gap(6).Children(func() {
@@ -129,9 +123,8 @@ func (m *model) commentComposer(state *tabViewState, x *r.Issue, rctx richContex
 		}
 
 		components.Row(func() {
-			v.Checkbox(&draft.Private, "私有备注")
 			v.Spacer()
-			hasDraft := strings.TrimSpace(draft.Notes) != "" || len(draft.Attachments) > 0 || draft.Private || draft.Err != ""
+			hasDraft := strings.TrimSpace(draft.Notes) != "" || len(draft.Attachments) > 0 || draft.Err != ""
 			if components.Hand(v.Button("清空草稿").Outline().Disabled(!hasDraft || draft.Submitting)).Clicked() {
 				m.ClearCommentDraft(x.ID)
 			}

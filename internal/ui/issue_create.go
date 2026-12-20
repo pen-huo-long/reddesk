@@ -3,12 +3,14 @@ package ui
 import (
 	"errors"
 	"fmt"
+	"strconv"
 
 	"github.com/vivaui/viva/app"
 	v "github.com/vivaui/viva/ui"
 
 	"reddesk/internal/ui/components"
 	"reddesk/internal/ui/theme"
+	"reddesk/internal/workbench"
 )
 
 func (m *model) pickNewIssueFiles() {
@@ -40,6 +42,24 @@ func (m *model) pickNewIssueFiles() {
 	}()
 }
 
+func (m *model) newIssueContext(projectID int) richContext {
+	baseURL := m.Base
+	if c := m.MediaClient(); c != nil {
+		baseURL = c.Base()
+	}
+	proj := ""
+	for _, p := range m.Catalog.Projects {
+		if p.ID == projectID && p.Identifier != "" {
+			proj = p.Identifier
+			break
+		}
+	}
+	if proj == "" && projectID > 0 {
+		proj = strconv.Itoa(projectID)
+	}
+	return richContext{baseURL: baseURL, project: proj}
+}
+
 func (m *model) newIssueView() {
 	d := m.NewIssue
 	if d == nil {
@@ -49,7 +69,7 @@ func (m *model) newIssueView() {
 		m.SetNewIssueProject(m.Catalog.Projects[0].ID)
 	}
 	if d.TrackerID == 0 && len(m.Catalog.Trackers) > 0 {
-		d.TrackerID = m.Catalog.Trackers[0].ID
+		m.SetNewIssueTracker(m.Catalog.Trackers[0].ID)
 	}
 	if d.StatusID == 0 && len(m.Catalog.Statuses) > 0 {
 		d.StatusID = m.Catalog.Statuses[0].ID
@@ -57,6 +77,22 @@ func (m *model) newIssueView() {
 	if d.PriorityID == 0 && len(m.Catalog.Priorities) > 0 {
 		d.PriorityID = m.Catalog.Priorities[0].ID
 	}
+	m.SyncNewIssueCustomFields()
+
+	if m.newPreviewState == nil {
+		m.newPreviewState = &tabViewState{tab: "详情", scrollOffset: make(map[string]float32), openAttachments: make(map[int]bool)}
+	}
+	if m.newPreviewState.read.docs == nil {
+		m.newPreviewState.read = reading{docs: make(map[string]*richDocument), previews: make(map[int]*preview), slots: make(chan struct{}, 2)}
+	}
+	editorCtx := m.newIssueContext(d.ProjectID)
+	editorCtx.localImages, editorCtx.localVer = workbench.LocalImages(d.Attachments)
+
+	trackerRefs := m.ProjectCatalog.Trackers
+	if len(trackerRefs) == 0 {
+		trackerRefs = m.Catalog.Trackers
+	}
+
 	v.Column().Fill().PadX(28).PadY(18).Gap(12).Children(func() {
 		components.Row(func() {
 			title := "新建工单"
@@ -71,9 +107,10 @@ func (m *model) newIssueView() {
 		v.Divider()
 
 		v.Scroll().Basis(0).Grow(1).FillWidth().AlwaysScrollbars().PadRight(12).Gap(10).Children(func() {
+			// 项目 & 跟踪
 			v.Row().FillWidth().Gap(12).Children(func() {
 				v.Column().Basis(0).Grow(1).Gap(4).Children(func() {
-					components.Small("项目")
+					components.Small("项目 *")
 					projID := d.ProjectID
 					selectRef("新建项目", &projID, m.Catalog.Projects, false, "选择项目", len(m.Catalog.Projects) == 0)
 					if projID != d.ProjectID {
@@ -81,45 +118,96 @@ func (m *model) newIssueView() {
 					}
 				})
 				v.Column().Basis(0).Grow(1).Gap(4).Children(func() {
-					components.Small("类型")
-					selectRef("新建类型", &d.TrackerID, m.Catalog.Trackers, false, "选择类型", len(m.Catalog.Trackers) == 0)
+					components.Small("跟踪 *")
+					trackerID := d.TrackerID
+					selectRef("新建跟踪", &trackerID, trackerRefs, false, "选择跟踪", len(trackerRefs) == 0)
+					if trackerID != d.TrackerID {
+						m.SetNewIssueTracker(trackerID)
+					}
 				})
 			})
 
+			// 主题
 			v.Column().FillWidth().Gap(4).Children(func() {
-				components.Small("标题")
-				v.TextField(&d.Subject, "新建标题", "输入工单标题").FillWidth()
+				components.Small("主题 *")
+				v.TextField(&d.Subject, "新建标题", "输入工单主题").FillWidth()
+			})
+
+			// 描述（Textile 工具栏 + 编辑/预览/编辑+预览 + 剪贴板粘贴上传）
+			v.Column().FillWidth().Gap(4).Children(func() {
+				components.Small("描述")
+				m.richEditor(richEditorConfig{
+					ID:          "新建描述",
+					FieldLabel:  "新建描述",
+					Placeholder: "输入工单描述，支持 Textile 语法；可直接粘贴截图或文件上传…",
+					Text:        &d.Description,
+					Mode:        &d.DescMode,
+					Height:      132,
+					State:       m.newPreviewState,
+					Ctx:         editorCtx,
+					OnPasteFiles: func(paths []string) {
+						m.AddNewIssueFiles(paths)
+					},
+					OnPasteImage: func(filename string, data []byte) {
+						m.AddNewIssueBytes(filename, data)
+					},
+				})
+			})
+
+			// 左列（状态/优先级/指派给/目标版本） 右列（父任务/开始日期/计划完成日期/预期时间/% 完成）
+			v.Row().FillWidth().Gap(12).Children(func() {
+				v.Column().Basis(0).Grow(1).Gap(4).Children(func() {
+					components.Small("状态 *")
+					selectRef("新建状态", &d.StatusID, m.Catalog.Statuses, false, "选择状态", len(m.Catalog.Statuses) == 0)
+				})
+				v.Column().Basis(0).Grow(1).Gap(4).Children(func() {
+					components.Small("父任务")
+					v.TextField(&d.ParentText, "新建父任务", "父任务编号（可选）").FillWidth()
+				})
 			})
 
 			v.Row().FillWidth().Gap(12).Children(func() {
 				v.Column().Basis(0).Grow(1).Gap(4).Children(func() {
-					components.Small("状态")
-					selectRef("新建状态", &d.StatusID, m.Catalog.Statuses, false, "选择状态", len(m.Catalog.Statuses) == 0)
+					components.Small("优先级 *")
+					selectRef("新建优先级", &d.PriorityID, m.Catalog.Priorities, false, "选择优先级", len(m.Catalog.Priorities) == 0)
 				})
 				v.Column().Basis(0).Grow(1).Gap(4).Children(func() {
-					components.Small("优先级")
-					selectRef("新建优先级", &d.PriorityID, m.Catalog.Priorities, false, "选择优先级", len(m.Catalog.Priorities) == 0)
+					components.Small("开始日期")
+					v.TextField(&d.Start, "新建开始日期", "YYYY-MM-DD").FillWidth()
 				})
 			})
 
 			v.Row().FillWidth().Gap(12).Children(func() {
 				v.Column().Basis(0).Grow(1).Gap(4).Children(func() {
 					components.Small("指派给")
-					selectRef("新建指派给", &d.AssignedToID, m.ProjectCatalog.Members, true, "未指派", false)
+					m.assigneePicker("新建", &m.newAssigneeOpen, &m.newAssigneeSearch, &d.AssignedToID, "", false)
 				})
 				v.Column().Basis(0).Grow(1).Gap(4).Children(func() {
-					components.Small("目标版本")
-					selectRef("新建目标版本", &d.VersionID, m.ProjectCatalog.Versions, true, "无", false)
+					components.Small("计划完成日期")
+					v.TextField(&d.Due, "新建计划完成日期", "YYYY-MM-DD").FillWidth()
 				})
 			})
 
 			v.Row().FillWidth().Gap(12).Children(func() {
 				v.Column().Basis(0).Grow(1).Gap(4).Children(func() {
-					components.Small("类别")
-					selectRef("新建类别", &d.CategoryID, m.ProjectCatalog.Categories, true, "无", false)
+					components.Small("目标版本")
+					selectRef("新建目标版本", &d.VersionID, m.ProjectCatalog.Versions, true, "无", false)
 				})
 				v.Column().Basis(0).Grow(1).Gap(4).Children(func() {
-					components.Small("完成度")
+					components.Small("预期时间 (h:mm)")
+					v.TextField(&d.Estimate, "新建预期时间", "如 1:30 或 4").FillWidth()
+				})
+			})
+
+			v.Row().FillWidth().Gap(12).Children(func() {
+				v.Column().Basis(0).Grow(1).Gap(4).Children(func() {
+					if len(m.ProjectCatalog.Categories) > 0 {
+						components.Small("类别")
+						selectRef("新建类别", &d.CategoryID, m.ProjectCatalog.Categories, true, "无", false)
+					}
+				})
+				v.Column().Basis(0).Grow(1).Gap(4).Children(func() {
+					components.Small("% 完成")
 					percents := []int{0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100}
 					v.Select(&d.Progress, percents, func(p int) string {
 						return fmt.Sprintf("%d%%", p)
@@ -127,31 +215,15 @@ func (m *model) newIssueView() {
 				})
 			})
 
-			v.Row().FillWidth().Gap(12).Children(func() {
-				v.Column().Basis(0).Grow(1).Gap(4).Children(func() {
-					components.Small("开始日期")
-					v.TextField(&d.Start, "新建开始日期", "YYYY-MM-DD").FillWidth()
-				})
-				v.Column().Basis(0).Grow(1).Gap(4).Children(func() {
-					components.Small("截止日期")
-					v.TextField(&d.Due, "新建截止日期", "YYYY-MM-DD").FillWidth()
-				})
-				v.Column().Basis(0).Grow(1).Gap(4).Children(func() {
-					components.Small("预估工时 (h)")
-					v.TextField(&d.Estimate, "新建预估工时", "如 4 或 1.5").FillWidth()
-				})
-			})
-
-			v.Column().FillWidth().Gap(4).Children(func() {
-				components.Small("描述")
-				v.TextArea(&d.Description, "新建描述", "输入工单描述，支持 Markdown 与常用 Textile…").FillWidth().Height(130)
-			})
+			if len(d.CustomFields) > 0 {
+				v.Divider()
+				renderCustomFieldInputs("新建字段 ", d.CustomFields)
+			}
 
 			components.Row(func() {
 				if components.Hand(v.Button("添加附件").Outline().Disabled(d.Submitting).Label("添加新建附件")).Clicked() {
 					m.pickNewIssueFiles()
 				}
-				v.Checkbox(&d.Private, "私有工单")
 			})
 
 			if len(d.Attachments) > 0 {

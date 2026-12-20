@@ -48,7 +48,7 @@ func hours(x *float64) string {
 
 func attr(k string, x any) {
 	v.Row().FillWidth().Gap(10).Children(func() {
-		v.Wrap(k).Width(106).Shrink(0).FontSize(13).Muted()
+		v.Wrap(k).Width(118).Shrink(0).FontSize(13).Muted()
 		v.Wrap(value(x)).Basis(0).Grow(1)
 	})
 }
@@ -144,6 +144,14 @@ func (m *model) bindTabScroll(area v.Box, state *tabViewState, key string, loade
 	}
 }
 
+func formatSpentText(spent, total *float64) string {
+	base := hours(spent)
+	if total != nil && (spent == nil || *total != *spent) {
+		return fmt.Sprintf("%s（合计 %s）", base, hours(total))
+	}
+	return base
+}
+
 func (m *model) contentView(tab *workbench.Tab) {
 	if tab == nil {
 		return
@@ -152,7 +160,7 @@ func (m *model) contentView(tab *workbench.Tab) {
 	if state.read.ctx != tab.DetailContext {
 		state.read = reading{ctx: tab.DetailContext, docs: make(map[string]*richDocument), previews: make(map[int]*preview), slots: make(chan struct{}, 2)}
 	}
-	v.Column().Fill().PadX(28).PadY(16).Gap(13).Children(func() {
+	v.Column().Fill().PadX(28).PadY(16).Gap(12).Children(func() {
 		components.Row(func() {
 			breadcrumb := "Redmine"
 			if x := tab.Issue; x.ID != 0 {
@@ -187,8 +195,9 @@ func (m *model) contentView(tab *workbench.Tab) {
 				}
 				if components.Hand(editBtn).Clicked() {
 					if editOpen {
-						m.CloseIssueEdit(tab.Issue.ID)
+						m.HideIssueEdit(tab.Issue.ID)
 					} else {
+						m.CloseTimeEntry(tab.Issue.ID)
 						m.OpenIssueEdit(tab.Issue)
 					}
 				}
@@ -203,13 +212,19 @@ func (m *model) contentView(tab *workbench.Tab) {
 					if timeOpen {
 						m.CloseTimeEntry(tab.Issue.ID)
 					} else {
+						// 在编辑界面点击登记工时：保留编辑草稿并立即切出工时面板
+						m.HideIssueEdit(tab.Issue.ID)
 						m.OpenTimeEntry(tab.Issue)
 					}
 				}
-				if components.Hand(v.Button("写评论").Outline()).Clicked() {
+				if components.Hand(v.Button("写评论").Outline().Label("写评论")).Clicked() {
+					// 在编辑界面点击写评论：保留编辑草稿并立即切到评论页签
+					m.HideIssueEdit(tab.Issue.ID)
+					m.CloseTimeEntry(tab.Issue.ID)
 					state.tab = "评论"
 				}
 				if components.Hand(v.Button("建子任务").Outline().Label("建子任务")).Clicked() {
+					m.HideIssueEdit(tab.Issue.ID)
 					m.OpenNewIssue(&tab.Issue)
 				}
 			}
@@ -264,14 +279,18 @@ func (m *model) contentView(tab *workbench.Tab) {
 			m.issueEditPanel(x)
 			return
 		}
-		v.TextSelectionArea(&state.headerSelection).FillWidth().PadRight(12).Gap(10).Children(func() {
+		v.TextSelectionArea(&state.headerSelection).FillWidth().PadRight(12).Gap(6).Children(func() {
+			if x.Parent.ID > 0 {
+				parentText := fmt.Sprintf("父任务 #%d", x.Parent.ID)
+				if strings.TrimSpace(x.Parent.Subject) != "" {
+					parentText += "：" + x.Parent.Subject
+				}
+				if components.Hand(v.Button(parentText).Ghost().Label(fmt.Sprintf("父任务 #%d", x.Parent.ID))).Clicked() {
+					m.navigateToRow(r.Row{ID: x.Parent.ID, Title: x.Parent.Subject}, true)
+				}
+			}
 			v.Paragraph(x.Subject, 3).FontSize(22).Bold().FillWidth()
-			components.Small(fmt.Sprintf("%s    创建于 %s    ·    更新于 %s", x.Author.Name, date(x.Created), date(x.Updated)))
-			v.Column().FillWidth().Background(theme.Faint).Radius(9).Pad(14).Gap(10).Children(func() {
-				pair("状态", x.Status.Name, "指派给", x.Assignee.Name)
-				pair("优先级", x.Priority.Name, "目标版本", x.Version.Name)
-				pair("完成度", fmt.Sprintf("%d%%", x.Progress), "已用 / 预估", hours(x.Spent)+" / "+hours(x.Estimate))
-			})
+			components.Small(fmt.Sprintf("由 %s 创建于 %s    ·    更新于 %s", x.Author.Name, date(x.Created), date(x.Updated)))
 		})
 
 		if m.TimeDraft(x.ID).Open {
@@ -288,11 +307,11 @@ func (m *model) contentView(tab *workbench.Tab) {
 		if state.showActivity {
 			activityCount = len(x.Journals)
 		}
-		tabs := []string{"详情", "评论", "关联", "附件"}
-		counts := map[string]int{"评论": activityCount, "关联": len(x.Children) + len(x.Relations), "附件": len(x.Attachments)}
-		if x.Parent.ID != 0 {
-			counts["关联"]++
+		if state.tab != "评论" {
+			state.tab = "详情"
 		}
+		tabs := []string{"详情", "评论"}
+		counts := map[string]int{"评论": activityCount}
 		old := state.tab
 		v.Tabs(&state.tab, tabs, func(t string) string {
 			if n := counts[t]; n > 0 {
@@ -314,66 +333,119 @@ func (m *model) contentView(tab *workbench.Tab) {
 		m.bindTabScroll(scroll, state, state.tab, !tab.Loading)
 		scroll.Children(func() {
 			v.TextSelectionArea(&state.selection).FillWidth().Gap(12).Children(func() {
-				switch state.tab {
-				case "评论":
+				if state.tab == "评论" {
 					m.history(state, x, rctx)
-				case "附件":
-					if len(x.Attachments) == 0 {
-						components.Small("没有可见附件")
-					}
-					for _, a := range x.Attachments {
-						body(a.Filename)
-						m.media(state, a)
-						components.Small(fmt.Sprintf("%d 字节    %s    %s", a.Filesize, a.Author.Name, date(a.Created)))
-						if a.Description != "" {
-							body(a.Description)
+					return
+				}
+
+				// 1. 统一属性卡片：基础属性 + 任务属性 + 自定义字段（对照图 4）
+				v.Column().FillWidth().Background(theme.Faint).Radius(9).Pad(14).Gap(9).Children(func() {
+					pair("状态", x.Status.Name, "开始日期", x.Start)
+					pair("优先级", x.Priority.Name, "计划完成日期", x.Due)
+					pair("指派给", x.Assignee.Name, "% 完成", fmt.Sprintf("%d%%", x.Progress))
+					pair("目标版本", x.Version.Name, "预期时间", hours(x.Estimate))
+					if x.Category.Name != "" || x.Closed != "" || x.Spent != nil || x.TotalSpent != nil {
+						rightLabel, rightVal := "关闭于", any(date(x.Closed))
+						if x.Category.Name != "" && x.Closed == "" {
+							rightLabel, rightVal = "类别", x.Category.Name
 						}
-						v.Divider()
+						if x.Category.Name != "" && x.Closed != "" {
+							pair("耗时", formatSpentText(x.Spent, x.TotalSpent), "类别", x.Category.Name)
+							attr("关闭于", date(x.Closed))
+						} else {
+							pair("耗时", formatSpentText(x.Spent, x.TotalSpent), rightLabel, rightVal)
+						}
 					}
-				case "关联":
-					m.relationsTab(x)
-				default:
-					components.Title("描述")
-					m.rich(state, "描述", x.Description, rctx, x.Attachments)
-					v.Divider()
-					components.Title("任务属性")
-					v.Column().FillWidth().Background(theme.Faint).Radius(9).Pad(14).Gap(10).Children(func() {
-						pair("开始日期", x.Start, "截止日期", x.Due)
-						pair("类别", x.Category.Name, "关闭于", date(x.Closed))
-						pair("含子项已用", hours(x.TotalSpent), "含子项预估", hours(x.TotalEstimate))
+					if len(x.Watchers) > 0 {
 						attr("关注者", names(x.Watchers))
-						if len(x.Allowed) > 0 {
-							attr("允许的状态", names(x.Allowed))
-						}
-					})
+					}
 					if len(x.Fields) > 0 {
 						v.Divider()
-						components.Title("自定义字段")
-						for _, field := range x.Fields {
-							attr(field.Name, field.Value)
+						for i := 0; i < len(x.Fields); i += 2 {
+							if i+1 < len(x.Fields) {
+								pair(x.Fields[i].Name, x.Fields[i].Value, x.Fields[i+1].Name, x.Fields[i+1].Value)
+							} else {
+								attr(x.Fields[i].Name, x.Fields[i].Value)
+							}
 						}
 					}
+				})
+
+				// 2. 描述区（含引用按钮）
+				v.Divider()
+				components.Row(func() {
+					components.Title("描述")
+					v.Spacer()
+					if strings.TrimSpace(x.Description) != "" {
+						if components.Hand(v.Button("引用").Ghost().Label("引用描述")).Clicked() {
+							m.QuoteJournal(x.ID, x.Author.Name, x.Description)
+							state.tab = "评论"
+						}
+					}
+				})
+				m.rich(state, "描述", x.Description, rctx, x.Attachments)
+
+				// 3. 附件区（单行紧凑条目列举，按需展开媒体预览）
+				if len(x.Attachments) > 0 {
+					v.Divider()
+					components.Title(fmt.Sprintf("附件 (%d)", len(x.Attachments)))
+					v.Column().FillWidth().Gap(6).Children(func() {
+						for idx, a := range x.Attachments {
+							v.Key(fmt.Sprintf("att-row-%d-%d", a.ID, idx))
+							m.attachmentRow(state, a)
+						}
+					})
 				}
+
+				// 4. 子任务与相关的问题（对照图 4 放在详情页下方）
+				v.Divider()
+				m.relationsSection(x)
 			})
 		})
 	})
 }
 
-func (m *model) relationsTab(x *r.Issue) {
-	v.Column().FillWidth().Background(theme.Faint).Radius(9).Pad(12).Gap(8).Children(func() {
-		components.Title("父任务")
-		if x.Parent.ID != 0 {
-			m.relatedRow("父任务", x.Parent.ID, x.Parent.Subject, x.ParentStatus)
-		} else {
-			components.Small("无父任务")
+func (m *model) attachmentRow(state *tabViewState, a r.Attachment) {
+	if state.openAttachments == nil {
+		state.openAttachments = make(map[int]bool)
+	}
+	v.Column().FillWidth().Background(theme.Faint).Radius(7).PadX(10).PadY(7).Gap(6).Children(func() {
+		v.Row().FillWidth().Items(v.Center).Gap(10).Children(func() {
+			v.Text(a.Filename).Bold().Ellipsis().Basis(0).Grow(1)
+			meta := strings.Join(nonempty(
+				formatDraftBytes(int64(a.Filesize)),
+				a.Author.Name,
+				date(a.Created),
+			), " · ")
+			if meta != "" {
+				components.Small(meta)
+			}
+			if a.ID > 0 && (a.Kind() == "image" || a.Kind() == "video") {
+				expanded := state.openAttachments[a.ID]
+				btnTxt := "预览"
+				if expanded {
+					btnTxt = "收起"
+				}
+				if components.Hand(v.Button(btnTxt).Outline().Label(btnTxt + " " + a.Filename)).Clicked() {
+					state.openAttachments[a.ID] = !expanded
+				}
+			}
+		})
+		if a.Description != "" {
+			components.Small(a.Description)
+		}
+		if a.ID > 0 && state.openAttachments[a.ID] {
+			m.media(state, a)
 		}
 	})
+}
 
+func (m *model) relationsSection(x *r.Issue) {
 	v.Column().FillWidth().Background(theme.Faint).Radius(9).Pad(12).Gap(8).Children(func() {
 		components.Row(func() {
 			components.Title(fmt.Sprintf("子任务 (%d)", len(x.Children)))
 			v.Spacer()
-			if components.Hand(v.Button("+ 建子任务").Outline().Label("添加子任务")).Clicked() {
+			if components.Hand(v.Button("+ 新增").Outline().Label("添加子任务")).Clicked() {
 				m.OpenNewIssue(x)
 			}
 		})
@@ -387,7 +459,7 @@ func (m *model) relationsTab(x *r.Issue) {
 	})
 
 	v.Column().FillWidth().Background(theme.Faint).Radius(9).Pad(12).Gap(8).Children(func() {
-		components.Title(fmt.Sprintf("相关任务 (%d)", len(x.Relations)))
+		components.Title(fmt.Sprintf("相关的问题 (%d)", len(x.Relations)))
 		if len(x.Relations) == 0 {
 			components.Small("无相关任务")
 		} else {

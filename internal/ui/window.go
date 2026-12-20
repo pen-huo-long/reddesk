@@ -84,14 +84,15 @@ func (m *model) page() {
 
 func (m *model) resetUIOnDisconnect() {
 	*m = model{
-		Model:          m.Model,
-		updates:        m.updates,
-		strip:          m.strip,
-		grid:           m.grid,
-		views:          make(map[string]*tabViewState),
-		searchCat:      "issues",
-		searchScrollY:  make(map[string]float32),
-		pendingSearchY: make(map[string]float32),
+		Model:           m.Model,
+		updates:         m.updates,
+		strip:           m.strip,
+		grid:            m.grid,
+		views:           make(map[string]*tabViewState),
+		searchCat:       "issues",
+		searchScrollY:   make(map[string]float32),
+		pendingSearchY:  make(map[string]float32),
+		newPreviewState: &tabViewState{tab: "详情", scrollOffset: make(map[string]float32), openAttachments: make(map[int]bool)},
 	}
 }
 

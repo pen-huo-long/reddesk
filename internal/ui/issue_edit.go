@@ -46,6 +46,50 @@ func selectRef(label string, val *int, refs []r.Ref, allowEmpty bool, emptyLabel
 	}).Label(label).Disabled(disabled).FillWidth()
 }
 
+func renderCustomFieldInputs(prefix string, fields []workbench.CustomFieldInput) {
+	for i := 0; i < len(fields); i += 2 {
+		v.Row().FillWidth().Gap(12).Children(func() {
+			for j := range 2 {
+				idx := i + j
+				v.Column().Basis(0).Grow(1).Gap(4).Children(func() {
+					if idx >= len(fields) {
+						return
+					}
+					f := &fields[idx]
+					label := f.Name
+					if f.Required {
+						label += " *"
+					}
+					components.Small(label)
+					controlLabel := prefix + f.Name
+					if len(f.PossibleValues) > 0 && !f.Multiple {
+						opts := make([]string, 0, len(f.PossibleValues)+2)
+						opts = append(opts, "")
+						opts = append(opts, f.PossibleValues...)
+						if f.Value != "" && !slices.Contains(opts, f.Value) {
+							opts = append(opts, f.Value)
+						}
+						v.Select(&f.Value, opts, func(val string) string {
+							if val == "" {
+								return "--- 请选择 ---"
+							}
+							return val
+						}).Label(controlLabel).FillWidth()
+						return
+					}
+					placeholder := f.Name
+					if f.Format == "date" || strings.Contains(f.Name, "日期") || strings.Contains(f.Name, "时间") {
+						placeholder = "YYYY-MM-DD"
+					} else if f.Multiple {
+						placeholder = "多个值用逗号分隔"
+					}
+					v.TextField(&f.Value, controlLabel, placeholder).FillWidth()
+				})
+			}
+		})
+	}
+}
+
 func (m *model) pickEditFiles(issueID int) {
 	post := m.updates.post
 	go func() {
@@ -77,12 +121,25 @@ func (m *model) pickEditFiles(issueID int) {
 
 func (m *model) issueEditPanel(x *r.Issue) {
 	d := m.EditDraft(x.ID)
+	tab := m.ActiveTab()
+	state := m.viewState(fmt.Sprintf("issue:%d", x.ID))
+	rctx := m.richContextFor(tab)
+	localImgs, localVer := workbench.LocalImages(d.Attachments)
+	editorCtx := rctx
+	editorCtx.localImages = localImgs
+	editorCtx.localVer = localVer
+
+	trackerRefs := m.ProjectCatalog.Trackers
+	if len(trackerRefs) == 0 {
+		trackerRefs = m.Catalog.Trackers
+	}
+
 	v.Column().Basis(0).Grow(1).FillWidth().Background(theme.Faint).Border(1, theme.Border).Radius(10).Pad(14).Gap(10).Children(func() {
 		components.Row(func() {
 			components.Title(fmt.Sprintf("编辑工单 · #%d", x.ID))
 			v.Spacer()
 			if components.Hand(v.Button("收起").Ghost().Disabled(d.Submitting).Label("收起编辑")).Clicked() {
-				m.CloseIssueEdit(x.ID)
+				m.HideIssueEdit(x.ID)
 			}
 		})
 
@@ -91,7 +148,7 @@ func (m *model) issueEditPanel(x *r.Issue) {
 			v.Column().FillWidth().Background(gfx.RGB(254, 249, 195)).Border(1, gfx.RGB(217, 119, 6)).Radius(8).Pad(10).Gap(6).Children(func() {
 				v.Text("检测到并发修改（服务器已更新于 " + date(d.Conflict.ActualUpdated) + "）").Bold().Color(gfx.RGB(146, 64, 14))
 				components.Small(fmt.Sprintf("最新状态：%s · 指派：%s · 优先级：%s · 完成度：%d%%", ci.Status.Name, ci.Assignee.Name, ci.Priority.Name, ci.Progress))
-				components.Small("最新标题：" + ci.Subject)
+				components.Small("最新主题：" + ci.Subject)
 				components.Row(func() {
 					if components.Hand(v.Button("加载最新（放弃修改）").Outline().Disabled(d.Submitting)).Clicked() {
 						m.AcceptConflictRefresh(x.ID)
@@ -104,35 +161,82 @@ func (m *model) issueEditPanel(x *r.Issue) {
 		}
 
 		v.Scroll().Basis(0).Grow(1).FillWidth().AlwaysScrollbars().PadRight(10).Gap(10).Children(func() {
-			v.Column().FillWidth().Gap(4).Children(func() {
-				components.Small("标题")
-				v.TextField(&d.Subject, "编辑标题", "输入工单标题").FillWidth()
+			// 项目 & 跟踪
+			v.Row().FillWidth().Gap(12).Children(func() {
+				v.Column().Basis(0).Grow(1).Gap(4).Children(func() {
+					components.Small("项目 *")
+					v.Text(x.Project.Name).Bold()
+				})
+				v.Column().Basis(0).Grow(1).Gap(4).Children(func() {
+					components.Small("跟踪 *")
+					selectRef("编辑跟踪", &d.TrackerID, trackerRefs, false, x.Tracker.Name, len(trackerRefs) == 0)
+				})
 			})
 
+			// 主题
+			v.Column().FillWidth().Gap(4).Children(func() {
+				components.Small("主题 *")
+				v.TextField(&d.Subject, "编辑标题", "输入工单主题").FillWidth()
+			})
+
+			// 描述（Textile 工具栏 + 编辑/预览/编辑+预览 + 剪贴板粘贴上传）
+			v.Column().FillWidth().Gap(4).Children(func() {
+				components.Small("描述")
+				m.richEditor(richEditorConfig{
+					ID:          "编辑描述",
+					FieldLabel:  "编辑描述",
+					Placeholder: "工单描述，支持 Textile 语法；可直接粘贴截图或文件上传…",
+					Text:        &d.Description,
+					Mode:        &d.DescMode,
+					Height:      120,
+					State:       state,
+					Ctx:         editorCtx,
+					Attachments: x.Attachments,
+					OnPasteFiles: func(paths []string) {
+						m.AddEditFiles(x.ID, paths)
+					},
+					OnPasteImage: func(filename string, data []byte) {
+						m.AddEditBytes(x.ID, filename, data)
+					},
+				})
+			})
+
+			// 左列（状态/优先级/指派给/目标版本） 右列（父任务/开始日期/计划完成日期/预期时间/% 完成）
 			v.Row().FillWidth().Gap(12).Children(func() {
 				v.Column().Basis(0).Grow(1).Gap(4).Children(func() {
 					if len(x.Allowed) == 0 {
-						components.Small("状态（未返回允许状态）")
+						components.Small("状态 *（未返回允许状态）")
 						selectRef("编辑状态", &d.StatusID, []r.Ref{x.Status}, false, x.Status.Name, true)
 					} else {
-						components.Small("状态")
+						components.Small("状态 *")
 						selectRef("编辑状态", &d.StatusID, x.Allowed, false, "选择状态", false)
 					}
 				})
 				v.Column().Basis(0).Grow(1).Gap(4).Children(func() {
-					components.Small("指派给")
-					selectRef("编辑指派给", &d.AssignedToID, m.ProjectCatalog.Members, true, "未指派", false)
+					components.Small("父任务")
+					v.TextField(&d.ParentID, "编辑父任务", "父任务编号（可选）").FillWidth()
 				})
 			})
 
 			v.Row().FillWidth().Gap(12).Children(func() {
 				v.Column().Basis(0).Grow(1).Gap(4).Children(func() {
-					components.Small("类型")
-					selectRef("编辑类型", &d.TrackerID, m.Catalog.Trackers, false, x.Tracker.Name, len(m.Catalog.Trackers) == 0)
+					components.Small("优先级 *")
+					selectRef("编辑优先级", &d.PriorityID, m.Catalog.Priorities, false, x.Priority.Name, len(m.Catalog.Priorities) == 0)
 				})
 				v.Column().Basis(0).Grow(1).Gap(4).Children(func() {
-					components.Small("优先级")
-					selectRef("编辑优先级", &d.PriorityID, m.Catalog.Priorities, false, x.Priority.Name, len(m.Catalog.Priorities) == 0)
+					components.Small("开始日期")
+					v.TextField(&d.Start, "编辑开始日期", "YYYY-MM-DD").FillWidth()
+				})
+			})
+
+			v.Row().FillWidth().Gap(12).Children(func() {
+				v.Column().Basis(0).Grow(1).Gap(4).Children(func() {
+					components.Small("指派给")
+					m.assigneePicker("编辑", &m.editAssigneeOpen, &m.editAssigneeSearch, &d.AssignedToID, d.AssigneeName, false)
+				})
+				v.Column().Basis(0).Grow(1).Gap(4).Children(func() {
+					components.Small("计划完成日期")
+					v.TextField(&d.Due, "编辑计划完成日期", "YYYY-MM-DD").FillWidth()
 				})
 			})
 
@@ -142,14 +246,20 @@ func (m *model) issueEditPanel(x *r.Issue) {
 					selectRef("编辑目标版本", &d.VersionID, m.ProjectCatalog.Versions, true, "无", false)
 				})
 				v.Column().Basis(0).Grow(1).Gap(4).Children(func() {
-					components.Small("类别")
-					selectRef("编辑类别", &d.CategoryID, m.ProjectCatalog.Categories, true, "无", false)
+					components.Small("预期时间 (h:mm)")
+					v.TextField(&d.Estimate, "编辑预期时间", "如 1:30 或 4").FillWidth()
 				})
 			})
 
 			v.Row().FillWidth().Gap(12).Children(func() {
 				v.Column().Basis(0).Grow(1).Gap(4).Children(func() {
-					components.Small("完成度")
+					if len(m.ProjectCatalog.Categories) > 0 || d.CategoryID > 0 {
+						components.Small("类别")
+						selectRef("编辑类别", &d.CategoryID, m.ProjectCatalog.Categories, true, "无", false)
+					}
+				})
+				v.Column().Basis(0).Grow(1).Gap(4).Children(func() {
+					components.Small("% 完成")
 					percents := []int{0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100}
 					if !slices.Contains(percents, d.Progress) {
 						percents = append(percents, d.Progress)
@@ -159,38 +269,39 @@ func (m *model) issueEditPanel(x *r.Issue) {
 						return fmt.Sprintf("%d%%", p)
 					}).Label("编辑完成度").FillWidth()
 				})
-				v.Column().Basis(0).Grow(1).Gap(4).Children(func() {
-					components.Small("预估工时 (h)")
-					v.TextField(&d.Estimate, "编辑预估工时", "如 4 或 1.5").FillWidth()
-				})
 			})
 
-			v.Row().FillWidth().Gap(12).Children(func() {
-				v.Column().Basis(0).Grow(1).Gap(4).Children(func() {
-					components.Small("开始日期")
-					v.TextField(&d.Start, "编辑开始日期", "YYYY-MM-DD").FillWidth()
-				})
-				v.Column().Basis(0).Grow(1).Gap(4).Children(func() {
-					components.Small("截止日期")
-					v.TextField(&d.Due, "编辑截止日期", "YYYY-MM-DD").FillWidth()
-				})
-			})
+			if len(d.CustomFields) > 0 {
+				v.Divider()
+				renderCustomFieldInputs("编辑字段 ", d.CustomFields)
+			}
 
+			v.Divider()
 			v.Column().FillWidth().Gap(4).Children(func() {
-				components.Small("描述")
-				v.TextArea(&d.Description, "编辑描述", "工单描述…").FillWidth().Height(96)
-			})
-
-			v.Column().FillWidth().Gap(4).Children(func() {
-				components.Small("变更说明（可选）")
-				v.TextArea(&d.Notes, "变更说明", "可选：附带说明此次变更原因…").FillWidth().Height(64)
+				components.Small("说明（可选）")
+				m.richEditor(richEditorConfig{
+					ID:          "变更说明",
+					FieldLabel:  "变更说明",
+					Placeholder: "可选：附带说明此次变更原因…",
+					Text:        &d.Notes,
+					Mode:        &d.NotesMode,
+					Height:      88,
+					State:       state,
+					Ctx:         editorCtx,
+					Attachments: x.Attachments,
+					OnPasteFiles: func(paths []string) {
+						m.AddEditFiles(x.ID, paths)
+					},
+					OnPasteImage: func(filename string, data []byte) {
+						m.AddEditBytes(x.ID, filename, data)
+					},
+				})
 			})
 
 			components.Row(func() {
 				if components.Hand(v.Button("添加附件").Outline().Disabled(d.Submitting).Label("添加编辑附件")).Clicked() {
 					m.pickEditFiles(x.ID)
 				}
-				v.Checkbox(&d.PrivateNotes, "私有备注")
 			})
 
 			if len(d.Attachments) > 0 {

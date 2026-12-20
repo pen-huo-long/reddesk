@@ -73,17 +73,24 @@ func TestTextileTableAndLinks(t *testing.T) {
 		t.Errorf("wiki link without project should stay raw, got %s", out)
 	}
 
-	// 4. 工单号引用与保护规则
+	// 4. 工单号引用与保护规则（含 ## 双井号快链及 Textile 扩展样式）
 	issueCases := []struct {
 		src, want string
 	}{
 		{"详见 #8042。", "详见 [#8042](https://example.invalid/redmine/issues/8042)。"},
-		{"#8031 与 #8042", "[#8031](https://example.invalid/redmine/issues/8031) 与 [#8042](https://example.invalid/redmine/issues/8042)"},
-		{"代码 `#8042` 不转换", "代码 `#8042` 不转换"},
+		{"详见 ##167209。", "详见 [##167209](https://example.invalid/redmine/issues/167209)。"},
+		{"#8031 与 ##8042", "[#8031](https://example.invalid/redmine/issues/8031) 与 [##8042](https://example.invalid/redmine/issues/8042)"},
+		{"### 标题123 不转换", "### 标题123 不转换"},
+		{"###123 不转换", "###123 不转换"},
+		{"代码 `#8042` 和 `##167209` 不转换", "代码 `#8042` 和 `##167209` 不转换"},
 		{"路径 /issues/#8042 不转换", "路径 /issues/#8042 不转换"},
 		{"已有 [链接](https://other.invalid/#8042) 不转换", "已有 [链接](https://other.invalid/#8042) 不转换"},
 		{"裸链接 https://other.invalid/page#8042 不转换", "裸链接 https://other.invalid/page#8042 不转换"},
 		{"实体 &#123; 不转换", "实体 &#123; 不转换"},
+		{"%{color:red}填写说明：%", "填写说明："},
+		{"请保留 _斜体_ 与 foo_bar", "请保留 *斜体* 与 foo_bar"},
+		{"旧版 -废弃项- 与 2026-12-03", "旧版 ~~废弃项~~ 与 2026-12-03"},
+		{"高亮 +重点+ 与 C++", "高亮 重点 与 C++"},
 	}
 	for _, tc := range issueCases {
 		if out := markupWithContext(tc.src, ctx); out != tc.want {

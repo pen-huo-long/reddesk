@@ -23,6 +23,32 @@ type DraftAttachment struct {
 	ContentType string
 	Uploading   bool
 	Err         string
+	PreviewData []byte
+}
+
+func isImageFilename(name string) bool {
+	switch strings.ToLower(filepath.Ext(name)) {
+	case ".png", ".jpg", ".jpeg", ".gif", ".webp":
+		return true
+	default:
+		return false
+	}
+}
+
+// LocalImages returns preview image bytes from draft attachments keyed by filename.
+func LocalImages(list []DraftAttachment) (map[string][]byte, int) {
+	var out map[string][]byte
+	count := 0
+	for _, a := range list {
+		if len(a.PreviewData) > 0 && a.Filename != "" {
+			if out == nil {
+				out = make(map[string][]byte)
+			}
+			out[a.Filename] = a.PreviewData
+			count++
+		}
+	}
+	return out, count
 }
 
 func hasUploading(list []DraftAttachment) bool {
@@ -51,6 +77,11 @@ func collectUploadTokens(list []DraftAttachment) ([]r.UploadToken, error) {
 
 // ParseHours parses "1:30", "1.5", "2 h" or "1.5小时" into positive hours.
 func ParseHours(raw string) (float64, error) {
+	hours, err := parseHoursAllowZero(raw, false)
+	return hours, err
+}
+
+func parseHoursAllowZero(raw string, allowZero bool) (float64, error) {
 	s := strings.TrimSpace(raw)
 	s = strings.TrimSuffix(s, "小时")
 	s = strings.TrimSuffix(strings.TrimSuffix(strings.TrimSpace(s), "h"), "H")
@@ -77,11 +108,97 @@ func ParseHours(raw string) (float64, error) {
 		}
 		hours = val
 	}
-	if math.IsNaN(hours) || math.IsInf(hours, 0) || hours <= 0 || hours > 1000 {
+	if math.IsNaN(hours) || math.IsInf(hours, 0) || hours > 1000 || (!allowZero && hours <= 0) || (allowZero && hours < 0) {
+		if allowZero {
+			return 0, errors.New("时间必须为 0～1000 小时")
+		}
 		return 0, errors.New("工时必须大于 0 且不超过 1000 小时")
 	}
 	return math.Round(hours*100) / 100, nil
 }
+
+// ── 动态自定义字段 ─────────────────────────────────────────────────────────────
+
+type CustomFieldInput struct {
+	ID             int
+	Name           string
+	Format         string
+	PossibleValues []string
+	Required       bool
+	Multiple       bool
+	Value          string
+	OrigValue      string
+}
+
+func formatFieldValue(v any) string {
+	if v == nil {
+		return ""
+	}
+	switch x := v.(type) {
+	case []any:
+		parts := make([]string, 0, len(x))
+		for _, el := range x {
+			if s := strings.TrimSpace(fmt.Sprint(el)); s != "" {
+				parts = append(parts, s)
+			}
+		}
+		return strings.Join(parts, ", ")
+	case []string:
+		return strings.Join(x, ", ")
+	default:
+		return fmt.Sprint(x)
+	}
+}
+
+func parseFieldInputValue(f CustomFieldInput) any {
+	raw := strings.TrimSpace(f.Value)
+	if !f.Multiple {
+		return raw
+	}
+	if raw == "" {
+		return []string{}
+	}
+	normalized := strings.NewReplacer("、", ",", "\n", ",", "，", ",").Replace(raw)
+	var out []string
+	for _, part := range strings.Split(normalized, ",") {
+		if s := strings.TrimSpace(part); s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func buildCustomFieldInputs(refs []r.Ref, defs map[int]r.CustomFieldDef) []CustomFieldInput {
+	out := make([]CustomFieldInput, 0, len(refs))
+	for _, f := range refs {
+		if f.ID <= 0 && strings.TrimSpace(f.Name) == "" {
+			continue
+		}
+		val := formatFieldValue(f.Value)
+		item := CustomFieldInput{
+			ID:        f.ID,
+			Name:      f.Name,
+			Multiple:  f.Multiple,
+			Value:     val,
+			OrigValue: val,
+		}
+		if def, ok := defs[f.ID]; ok {
+			if item.Name == "" {
+				item.Name = def.Name
+			}
+			item.Format = def.Format
+			item.PossibleValues = slices.Clone(def.PossibleValues)
+			item.Required = def.Required
+			if def.Multiple {
+				item.Multiple = true
+			}
+		}
+		out = append(out, item)
+	}
+	return out
+}
+
+// ── 附件上传（本地路径 & 剪贴板内存字节） ─────────────────────────────────────────
 
 func (m *Model) startUploadFor(attachments func() *[]DraftAttachment, id uint64, filePath string) {
 	c := m.client
@@ -110,6 +227,10 @@ func (m *Model) startUploadFor(attachments func() *[]DraftAttachment, id uint64,
 		if err == nil {
 			tok, err = c.UploadAttachment(ctx, filepath.Base(filePath), data)
 		}
+		var previewBytes []byte
+		if isImageFilename(filePath) && len(data) > 0 && len(data) <= 12<<20 {
+			previewBytes = data
+		}
 		post(func() {
 			if m.client != c {
 				return
@@ -127,6 +248,56 @@ func (m *Model) startUploadFor(attachments func() *[]DraftAttachment, id uint64,
 			if info != nil && !info.IsDir() {
 				list[idx].Size = info.Size()
 			}
+			if len(previewBytes) > 0 {
+				list[idx].PreviewData = previewBytes
+			}
+			if err != nil {
+				if errors.Is(err, r.Status(401)) {
+					m.Logout(err.Error())
+					return
+				}
+				list[idx].Err = err.Error()
+				return
+			}
+			list[idx].Token = tok.Token
+			list[idx].ContentType = tok.ContentType
+			list[idx].Err = ""
+		})
+	}()
+}
+
+func (m *Model) startUploadBytesFor(attachments func() *[]DraftAttachment, id uint64, filename string, data []byte) {
+	c := m.client
+	if c == nil {
+		return
+	}
+	post := m.post
+	ctx := m.ctx
+	go func() {
+		var err error
+		if len(data) == 0 {
+			err = errors.New("剪贴板内容为空")
+		} else if len(data) > r.MaxUploadBytes {
+			err = errors.New("附件超过 50 MiB 上限")
+		}
+		var tok r.UploadToken
+		if err == nil {
+			tok, err = c.UploadAttachment(ctx, filename, data)
+		}
+		post(func() {
+			if m.client != c {
+				return
+			}
+			listPtr := attachments()
+			if listPtr == nil {
+				return
+			}
+			list := *listPtr
+			idx := slices.IndexFunc(list, func(a DraftAttachment) bool { return a.ID == id })
+			if idx < 0 {
+				return
+			}
+			list[idx].Uploading = false
 			if err != nil {
 				if errors.Is(err, r.Status(401)) {
 					m.Logout(err.Error())
@@ -148,6 +319,7 @@ type CommentDraft struct {
 	Notes       string
 	Private     bool
 	Preview     bool
+	Mode        string // "edit", "preview", "split"
 	Attachments []DraftAttachment
 	Submitting  bool
 	Err         string
@@ -166,8 +338,10 @@ func (m *Model) CommentDraft(issueID int) *CommentDraft {
 	}
 	d := m.CommentDrafts[issueID]
 	if d == nil {
-		d = &CommentDraft{}
+		d = &CommentDraft{Mode: "edit"}
 		m.CommentDrafts[issueID] = d
+	} else if d.Mode == "" {
+		d.Mode = "edit"
 	}
 	return d
 }
@@ -198,6 +372,9 @@ func (m *Model) QuoteJournal(issueID int, author, notes string) {
 	b.WriteByte('\n')
 	d.Notes = b.String()
 	d.Preview = false
+	if d.Mode == "preview" {
+		d.Mode = "edit"
+	}
 	d.Err = ""
 }
 
@@ -230,6 +407,35 @@ func (m *Model) AddCommentFiles(issueID int, paths []string) {
 	}
 }
 
+func (m *Model) AddCommentBytes(issueID int, filename string, data []byte) {
+	if issueID <= 0 || m.client == nil || len(data) == 0 {
+		return
+	}
+	d := m.CommentDraft(issueID)
+	d.Err = ""
+	m.uploadSeq++
+	id := m.uploadSeq
+	copied := slices.Clone(data)
+	var prev []byte
+	if isImageFilename(filename) && len(copied) <= 12<<20 {
+		prev = copied
+	}
+	d.Attachments = append(d.Attachments, DraftAttachment{
+		ID:          id,
+		Filename:    filename,
+		Size:        int64(len(copied)),
+		Uploading:   true,
+		PreviewData: prev,
+	})
+	m.startUploadBytesFor(func() *[]DraftAttachment {
+		cur := m.CommentDrafts[issueID]
+		if cur == nil {
+			return nil
+		}
+		return &cur.Attachments
+	}, id, filename, copied)
+}
+
 func (m *Model) RemoveCommentAttachment(issueID int, id uint64) {
 	d := m.CommentDrafts[issueID]
 	if d == nil {
@@ -247,16 +453,22 @@ func (m *Model) RetryCommentAttachment(issueID int, id uint64) {
 	if idx < 0 || d.Attachments[idx].Uploading {
 		return
 	}
-	d.Attachments[idx].Uploading = true
-	d.Attachments[idx].Err = ""
-	d.Attachments[idx].Token = ""
-	m.startUploadFor(func() *[]DraftAttachment {
+	att := &d.Attachments[idx]
+	att.Uploading = true
+	att.Err = ""
+	att.Token = ""
+	getter := func() *[]DraftAttachment {
 		cur := m.CommentDrafts[issueID]
 		if cur == nil {
 			return nil
 		}
 		return &cur.Attachments
-	}, id, d.Attachments[idx].Path)
+	}
+	if att.Path != "" {
+		m.startUploadFor(getter, id, att.Path)
+	} else {
+		m.startUploadBytesFor(getter, id, att.Filename, att.PreviewData)
+	}
 }
 
 func (m *Model) ClearCommentDraft(issueID int) {
@@ -264,7 +476,7 @@ func (m *Model) ClearCommentDraft(issueID int) {
 	if d == nil || d.Submitting {
 		return
 	}
-	*d = CommentDraft{}
+	*d = CommentDraft{Mode: "edit"}
 }
 
 func (m *Model) SubmitComment(issueID int) {
@@ -307,14 +519,14 @@ func (m *Model) SubmitComment(issueID int) {
 				cur.Err = err.Error()
 				return
 			}
-			*cur = CommentDraft{}
+			*cur = CommentDraft{Mode: "edit"}
 			m.Message = "评论已发送"
 			m.ReloadTab(fmt.Sprintf("issue:%d", issueID))
 		})
 	}()
 }
 
-// ── 工单编辑草稿（Diff + 并发冲突检测） ─────────────────────────────────────────
+// ── 工单编辑草稿（Diff + 并发冲突检测 + 动态自定义字段） ─────────────────────────
 
 type IssueEditDraft struct {
 	Open         bool
@@ -325,14 +537,19 @@ type IssueEditDraft struct {
 	TrackerID    int
 	PriorityID   int
 	AssignedToID int
+	AssigneeName string
 	VersionID    int
 	CategoryID   int
+	ParentID     string
 	Progress     int
 	Start        string
 	Due          string
 	Estimate     string
+	CustomFields []CustomFieldInput
 	Notes        string
 	PrivateNotes bool
+	DescMode     string
+	NotesMode    string
 	Attachments  []DraftAttachment
 	Submitting   bool
 	Err          string
@@ -352,16 +569,27 @@ func (m *Model) EditDraft(issueID int) *IssueEditDraft {
 	}
 	d := m.EditDrafts[issueID]
 	if d == nil {
-		d = &IssueEditDraft{}
+		d = &IssueEditDraft{DescMode: "edit", NotesMode: "edit"}
 		m.EditDrafts[issueID] = d
+	} else {
+		if d.DescMode == "" {
+			d.DescMode = "edit"
+		}
+		if d.NotesMode == "" {
+			d.NotesMode = "edit"
+		}
 	}
 	return d
 }
 
-func resetEditFields(d *IssueEditDraft, issue r.Issue) {
+func resetEditFields(d *IssueEditDraft, issue r.Issue, cfDefs map[int]r.CustomFieldDef) {
 	est := ""
 	if issue.Estimate != nil {
 		est = strconv.FormatFloat(*issue.Estimate, 'f', -1, 64)
+	}
+	parentID := ""
+	if issue.Parent.ID > 0 {
+		parentID = strconv.Itoa(issue.Parent.ID)
 	}
 	d.Base = issue
 	d.Subject = issue.Subject
@@ -370,12 +598,15 @@ func resetEditFields(d *IssueEditDraft, issue r.Issue) {
 	d.TrackerID = issue.Tracker.ID
 	d.PriorityID = issue.Priority.ID
 	d.AssignedToID = issue.Assignee.ID
+	d.AssigneeName = issue.Assignee.Name
 	d.VersionID = issue.Version.ID
 	d.CategoryID = issue.Category.ID
+	d.ParentID = parentID
 	d.Progress = issue.Progress
 	d.Start = issue.Start
 	d.Due = issue.Due
 	d.Estimate = est
+	d.CustomFields = buildCustomFieldInputs(issue.Fields, cfDefs)
 	d.Err = ""
 	d.Conflict = nil
 }
@@ -385,15 +616,26 @@ func (m *Model) OpenIssueEdit(issue r.Issue) {
 		return
 	}
 	d := m.EditDraft(issue.ID)
-	if !d.Open || d.Base.ID != issue.ID {
-		*d = IssueEditDraft{Open: true}
-		resetEditFields(d, issue)
+	if !d.Open && d.Base.ID != issue.ID {
+		*d = IssueEditDraft{Open: true, DescMode: "edit", NotesMode: "edit"}
+		resetEditFields(d, issue, m.Catalog.CustomFields)
 	} else {
 		d.Open = true
+		if len(d.CustomFields) == 0 && len(issue.Fields) > 0 {
+			d.CustomFields = buildCustomFieldInputs(issue.Fields, m.Catalog.CustomFields)
+		}
 	}
 	if issue.Project.ID > 0 {
 		m.LoadProjectOptions(issue.Project.ID)
 	}
+}
+
+func (m *Model) HideIssueEdit(issueID int) {
+	d := m.EditDrafts[issueID]
+	if d == nil {
+		return
+	}
+	d.Open = false
 }
 
 func (m *Model) CloseIssueEdit(issueID int) {
@@ -401,7 +643,7 @@ func (m *Model) CloseIssueEdit(issueID int) {
 	if d == nil || d.Submitting {
 		return
 	}
-	*d = IssueEditDraft{}
+	*d = IssueEditDraft{DescMode: "edit", NotesMode: "edit"}
 }
 
 func (m *Model) AddEditFiles(issueID int, paths []string) {
@@ -433,6 +675,35 @@ func (m *Model) AddEditFiles(issueID int, paths []string) {
 	}
 }
 
+func (m *Model) AddEditBytes(issueID int, filename string, data []byte) {
+	if issueID <= 0 || m.client == nil || len(data) == 0 {
+		return
+	}
+	d := m.EditDraft(issueID)
+	d.Err = ""
+	m.uploadSeq++
+	id := m.uploadSeq
+	copied := slices.Clone(data)
+	var prev []byte
+	if isImageFilename(filename) && len(copied) <= 12<<20 {
+		prev = copied
+	}
+	d.Attachments = append(d.Attachments, DraftAttachment{
+		ID:          id,
+		Filename:    filename,
+		Size:        int64(len(copied)),
+		Uploading:   true,
+		PreviewData: prev,
+	})
+	m.startUploadBytesFor(func() *[]DraftAttachment {
+		cur := m.EditDrafts[issueID]
+		if cur == nil {
+			return nil
+		}
+		return &cur.Attachments
+	}, id, filename, copied)
+}
+
 func (m *Model) RemoveEditAttachment(issueID int, id uint64) {
 	d := m.EditDrafts[issueID]
 	if d == nil {
@@ -450,16 +721,22 @@ func (m *Model) RetryEditAttachment(issueID int, id uint64) {
 	if idx < 0 || d.Attachments[idx].Uploading {
 		return
 	}
-	d.Attachments[idx].Uploading = true
-	d.Attachments[idx].Err = ""
-	d.Attachments[idx].Token = ""
-	m.startUploadFor(func() *[]DraftAttachment {
+	att := &d.Attachments[idx]
+	att.Uploading = true
+	att.Err = ""
+	att.Token = ""
+	getter := func() *[]DraftAttachment {
 		cur := m.EditDrafts[issueID]
 		if cur == nil {
 			return nil
 		}
 		return &cur.Attachments
-	}, id, d.Attachments[idx].Path)
+	}
+	if att.Path != "" {
+		m.startUploadFor(getter, id, att.Path)
+	} else {
+		m.startUploadBytesFor(getter, id, att.Filename, att.PreviewData)
+	}
 }
 
 func BuildIssuePatch(d *IssueEditDraft) (r.IssuePatch, bool, error) {
@@ -468,7 +745,7 @@ func BuildIssuePatch(d *IssueEditDraft) (r.IssuePatch, bool, error) {
 
 	subj := strings.TrimSpace(d.Subject)
 	if subj == "" {
-		return p, false, errors.New("请填写工单标题")
+		return p, false, errors.New("请填写主题")
 	}
 	if subj != d.Base.Subject {
 		p.Subject = &subj
@@ -509,6 +786,20 @@ func BuildIssuePatch(d *IssueEditDraft) (r.IssuePatch, bool, error) {
 		p.CategoryID = &v
 		changed = true
 	}
+	parentRaw := strings.TrimSpace(d.ParentID)
+	parentVal := 0
+	if parentRaw != "" {
+		parsed, err := strconv.Atoi(strings.TrimPrefix(parentRaw, "#"))
+		if err != nil || parsed <= 0 {
+			return p, false, errors.New("父任务编号应为正整数")
+		}
+		parentVal = parsed
+	}
+	if parentVal != d.Base.Parent.ID {
+		v := parentVal
+		p.ParentID = &v
+		changed = true
+	}
 	if d.Progress >= 0 && d.Progress <= 100 && d.Progress != d.Base.Progress {
 		v := d.Progress
 		p.Progress = &v
@@ -528,7 +819,7 @@ func BuildIssuePatch(d *IssueEditDraft) (r.IssuePatch, bool, error) {
 	if due != d.Base.Due {
 		if due != "" {
 			if _, err := time.Parse("2006-01-02", due); err != nil {
-				return p, false, errors.New("截止日期格式应为 YYYY-MM-DD")
+				return p, false, errors.New("计划完成日期格式应为 YYYY-MM-DD")
 			}
 		}
 		p.Due = &due
@@ -541,12 +832,24 @@ func BuildIssuePatch(d *IssueEditDraft) (r.IssuePatch, bool, error) {
 			changed = true
 		}
 	} else {
-		est, err := strconv.ParseFloat(estRaw, 64)
-		if err != nil || est < 0 || math.IsNaN(est) || math.IsInf(est, 0) {
-			return p, false, errors.New("预估工时必须为非负数字")
+		est, err := parseHoursAllowZero(estRaw, true)
+		if err != nil {
+			return p, false, err
 		}
 		if d.Base.Estimate == nil || math.Abs(est-*d.Base.Estimate) > 1e-6 {
 			p.Estimate = &est
+			changed = true
+		}
+	}
+	for _, cf := range d.CustomFields {
+		if cf.ID <= 0 {
+			continue
+		}
+		if strings.TrimSpace(cf.Value) != strings.TrimSpace(cf.OrigValue) {
+			if p.CustomFields == nil {
+				p.CustomFields = make(map[int]any)
+			}
+			p.CustomFields[cf.ID] = parseFieldInputValue(cf)
 			changed = true
 		}
 	}
@@ -614,7 +917,7 @@ func (m *Model) SubmitIssueEdit(issueID int, forceOverwrite bool) {
 				cur.Err = err.Error()
 				return
 			}
-			*cur = IssueEditDraft{}
+			*cur = IssueEditDraft{DescMode: "edit", NotesMode: "edit"}
 			m.Message = "工单已更新"
 			m.ReloadTab(fmt.Sprintf("issue:%d", issueID))
 			m.RefreshIssueWidgets()
@@ -627,7 +930,7 @@ func (m *Model) AcceptConflictRefresh(issueID int) {
 	if d == nil || d.Conflict == nil {
 		return
 	}
-	resetEditFields(d, d.Conflict.Issue)
+	resetEditFields(d, d.Conflict.Issue, m.Catalog.CustomFields)
 	d.Notes = ""
 	d.PrivateNotes = false
 	d.Attachments = nil
@@ -746,29 +1049,33 @@ func (m *Model) SubmitTimeEntry(issueID int) {
 	}()
 }
 
-// ── 新建工单 / 建子任务草稿 ─────────────────────────────────────────────────────
+// ── 新建工单 / 建子任务草稿（精确动态自定义字段） ────────────────────────────────
 
 type NewIssueDraft struct {
-	Open         bool
-	ParentID     int
-	ParentTitle  string
-	ProjectID    int
-	TrackerID    int
-	StatusID     int
-	PriorityID   int
-	Subject      string
-	Description  string
-	AssignedToID int
-	VersionID    int
-	CategoryID   int
-	Progress     int
-	Start        string
-	Due          string
-	Estimate     string
-	Private      bool
-	Attachments  []DraftAttachment
-	Submitting   bool
-	Err          string
+	Open            bool
+	ParentID        int
+	ParentText      string
+	ParentTitle     string
+	ProjectID       int
+	TrackerID       int
+	StatusID        int
+	PriorityID      int
+	Subject         string
+	Description     string
+	DescMode        string
+	AssignedToID    int
+	VersionID       int
+	CategoryID      int
+	Progress        int
+	Start           string
+	Due             string
+	Estimate        string
+	CustomFields    []CustomFieldInput
+	CustomFieldsKey string
+	Private         bool
+	Attachments     []DraftAttachment
+	Submitting      bool
+	Err             string
 }
 
 func (d *NewIssueDraft) Uploading() bool {
@@ -779,9 +1086,10 @@ func (d *NewIssueDraft) Uploading() bool {
 }
 
 func (m *Model) OpenNewIssue(parent *r.Issue) {
-	d := &NewIssueDraft{Open: true}
+	d := &NewIssueDraft{Open: true, DescMode: "edit"}
 	if parent != nil && parent.ID > 0 {
 		d.ParentID = parent.ID
+		d.ParentText = strconv.Itoa(parent.ID)
 		d.ParentTitle = parent.Subject
 		d.ProjectID = parent.Project.ID
 		d.VersionID = parent.Version.ID
@@ -803,7 +1111,11 @@ func (m *Model) OpenNewIssue(parent *r.Issue) {
 	m.NewIssue = d
 	if d.ProjectID > 0 {
 		m.LoadProjectOptions(d.ProjectID)
+		if d.TrackerID > 0 {
+			m.LoadTrackerFields(d.ProjectID, d.TrackerID)
+		}
 	}
+	m.SyncNewIssueCustomFields()
 }
 
 func (m *Model) SetNewIssueProject(projectID int) {
@@ -815,9 +1127,63 @@ func (m *Model) SetNewIssueProject(projectID int) {
 	d.AssignedToID = 0
 	d.VersionID = 0
 	d.CategoryID = 0
+	d.CustomFieldsKey = ""
 	if projectID > 0 {
 		m.LoadProjectOptions(projectID)
+		if d.TrackerID > 0 {
+			m.LoadTrackerFields(projectID, d.TrackerID)
+		}
 	}
+}
+
+func (m *Model) SetNewIssueTracker(trackerID int) {
+	d := m.NewIssue
+	if d == nil || trackerID == d.TrackerID {
+		return
+	}
+	d.TrackerID = trackerID
+	d.CustomFieldsKey = ""
+	if d.ProjectID > 0 && trackerID > 0 {
+		m.LoadTrackerFields(d.ProjectID, trackerID)
+	}
+	m.SyncNewIssueCustomFields()
+}
+
+func (m *Model) SyncNewIssueCustomFields() {
+	d := m.NewIssue
+	if d == nil || d.ProjectID <= 0 || d.TrackerID <= 0 {
+		return
+	}
+	key := m.TrackerFieldKey(d.ProjectID, d.TrackerID)
+	var refs []r.Ref
+	sourceTag := ""
+	if tf, loaded := m.TrackerFields[key]; loaded && len(tf) > 0 {
+		refs = tf
+		sourceTag = key + ":tracker:" + strconv.Itoa(len(tf))
+	} else if m.ProjectCatalogID == d.ProjectID && len(m.ProjectCatalog.CustomFields) > 0 {
+		refs = m.ProjectCatalog.CustomFields
+		sourceTag = key + ":project:" + strconv.Itoa(len(refs))
+	} else {
+		m.LoadTrackerFields(d.ProjectID, d.TrackerID)
+		return
+	}
+	if d.CustomFieldsKey == sourceTag {
+		return
+	}
+	prev := make(map[int]string, len(d.CustomFields))
+	for _, old := range d.CustomFields {
+		if old.ID > 0 && old.Value != "" {
+			prev[old.ID] = old.Value
+		}
+	}
+	next := buildCustomFieldInputs(refs, m.Catalog.CustomFields)
+	for i := range next {
+		if v, ok := prev[next[i].ID]; ok {
+			next[i].Value = v
+		}
+	}
+	d.CustomFields = next
+	d.CustomFieldsKey = sourceTag
 }
 
 func (m *Model) CloseNewIssue() {
@@ -855,6 +1221,34 @@ func (m *Model) AddNewIssueFiles(paths []string) {
 	}
 }
 
+func (m *Model) AddNewIssueBytes(filename string, data []byte) {
+	d := m.NewIssue
+	if d == nil || m.client == nil || len(data) == 0 {
+		return
+	}
+	d.Err = ""
+	m.uploadSeq++
+	id := m.uploadSeq
+	copied := slices.Clone(data)
+	var prev []byte
+	if isImageFilename(filename) && len(copied) <= 12<<20 {
+		prev = copied
+	}
+	d.Attachments = append(d.Attachments, DraftAttachment{
+		ID:          id,
+		Filename:    filename,
+		Size:        int64(len(copied)),
+		Uploading:   true,
+		PreviewData: prev,
+	})
+	m.startUploadBytesFor(func() *[]DraftAttachment {
+		if m.NewIssue == nil {
+			return nil
+		}
+		return &m.NewIssue.Attachments
+	}, id, filename, copied)
+}
+
 func (m *Model) RemoveNewIssueAttachment(id uint64) {
 	if m.NewIssue == nil {
 		return
@@ -871,15 +1265,21 @@ func (m *Model) RetryNewIssueAttachment(id uint64) {
 	if idx < 0 || d.Attachments[idx].Uploading {
 		return
 	}
-	d.Attachments[idx].Uploading = true
-	d.Attachments[idx].Err = ""
-	d.Attachments[idx].Token = ""
-	m.startUploadFor(func() *[]DraftAttachment {
+	att := &d.Attachments[idx]
+	att.Uploading = true
+	att.Err = ""
+	att.Token = ""
+	getter := func() *[]DraftAttachment {
 		if m.NewIssue == nil {
 			return nil
 		}
 		return &m.NewIssue.Attachments
-	}, id, d.Attachments[idx].Path)
+	}
+	if att.Path != "" {
+		m.startUploadFor(getter, id, att.Path)
+	} else {
+		m.startUploadBytesFor(getter, id, att.Filename, att.PreviewData)
+	}
 }
 
 func (m *Model) SubmitNewIssue() {
@@ -893,8 +1293,17 @@ func (m *Model) SubmitNewIssue() {
 	}
 	subj := strings.TrimSpace(d.Subject)
 	if subj == "" {
-		d.Err = "请填写工单标题"
+		d.Err = "请填写主题"
 		return
+	}
+	parentID := 0
+	if raw := strings.TrimSpace(d.ParentText); raw != "" {
+		parsed, err := strconv.Atoi(strings.TrimPrefix(raw, "#"))
+		if err != nil || parsed <= 0 {
+			d.Err = "父任务编号应为正整数"
+			return
+		}
+		parentID = parsed
 	}
 	start := strings.TrimSpace(d.Start)
 	if start != "" {
@@ -906,18 +1315,27 @@ func (m *Model) SubmitNewIssue() {
 	due := strings.TrimSpace(d.Due)
 	if due != "" {
 		if _, err := time.Parse("2006-01-02", due); err != nil {
-			d.Err = "截止日期格式应为 YYYY-MM-DD"
+			d.Err = "计划完成日期格式应为 YYYY-MM-DD"
 			return
 		}
 	}
 	var estPtr *float64
 	if estRaw := strings.TrimSpace(d.Estimate); estRaw != "" {
-		val, err := strconv.ParseFloat(estRaw, 64)
-		if err != nil || val < 0 || math.IsNaN(val) || math.IsInf(val, 0) {
-			d.Err = "预估工时必须为非负数字"
+		val, err := parseHoursAllowZero(estRaw, true)
+		if err != nil {
+			d.Err = err.Error()
 			return
 		}
 		estPtr = &val
+	}
+	var cfMap map[int]any
+	for _, cf := range d.CustomFields {
+		if cf.ID > 0 && strings.TrimSpace(cf.Value) != "" {
+			if cfMap == nil {
+				cfMap = make(map[int]any)
+			}
+			cfMap[cf.ID] = parseFieldInputValue(cf)
+		}
 	}
 	uploads, err := collectUploadTokens(d.Attachments)
 	if err != nil {
@@ -935,15 +1353,15 @@ func (m *Model) SubmitNewIssue() {
 		AssignedToID: d.AssignedToID,
 		VersionID:    d.VersionID,
 		CategoryID:   d.CategoryID,
-		ParentID:     d.ParentID,
+		ParentID:     parentID,
 		Start:        start,
 		Due:          due,
 		Estimate:     estPtr,
 		Progress:     &prog,
 		Private:      d.Private,
+		CustomFields: cfMap,
 		Uploads:      uploads,
 	}
-	parentID := d.ParentID
 	d.Submitting = true
 	d.Err = ""
 	c := m.client

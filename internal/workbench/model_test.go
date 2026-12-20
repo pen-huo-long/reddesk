@@ -35,6 +35,13 @@ func (*stub) Wiki(context.Context, r.Row) (r.Wiki, error) { return r.Wiki{}, r.S
 
 func (*stub) ProjectOptions(context.Context, int) r.ProjectCatalog { return r.ProjectCatalog{} }
 
+func (*stub) TrackerCustomFields(_ context.Context, _ int, trackerID int) []r.Ref {
+	if trackerID == 1 {
+		return []r.Ref{{ID: 10, Name: "分支名称"}, {ID: 11, Name: "测试任务类型"}}
+	}
+	return []r.Ref{{ID: 10, Name: "分支名称"}, {ID: 12, Name: "实际完成日期"}}
+}
+
 func (*stub) TimeEntries(context.Context, string, string) ([]r.TimeEntry, error) {
 	return []r.TimeEntry{
 		{ID: 1, IssueID: 8042, Subject: "重连", Hours: 3.5, SpentOn: "2026-12-18"},
@@ -562,6 +569,7 @@ func TestNewIssueAndSubtaskFlow(t *testing.T) {
 
 	m.OpenNewIssue(&parent)
 	take()() // LoadProjectOptions(1)
+	take()() // LoadTrackerFields(1, 1)
 	d := m.NewIssue
 	if d == nil || d.ParentID != 8042 || d.ProjectID != 1 || d.VersionID != 1 || d.PriorityID != 2 {
 		t.Fatalf("subtask not prefilled from parent: %+v", d)
@@ -569,6 +577,7 @@ func TestNewIssueAndSubtaskFlow(t *testing.T) {
 	d.AssignedToID = 1
 	m.SetNewIssueProject(2)
 	take()() // LoadProjectOptions(2)
+	take()() // LoadTrackerFields(2, 1)
 	if d.AssignedToID != 0 || d.VersionID != 0 || d.CategoryID != 0 || d.ProjectID != 2 {
 		t.Fatalf("project switch should clear project-scoped fields: %+v", d)
 	}
@@ -595,5 +604,56 @@ func TestNewIssueAndSubtaskFlow(t *testing.T) {
 	take()() // ReloadTab(8042)
 	if m.NewIssue != nil || m.ActiveKey != "issue:9001" || m.Message != "已创建工单 #9001" {
 		t.Fatalf("unexpected create success state: draft=%+v active=%q msg=%q", m.NewIssue, m.ActiveKey, m.Message)
+	}
+}
+
+func TestCustomFieldsParentEstimateAndPasteBytes(t *testing.T) {
+	m, take := setup(t)
+	m.Catalog.Projects = []r.Ref{{ID: 1, Name: "示例项目"}}
+	m.Catalog.Trackers = []r.Ref{{ID: 1, Name: "Bug"}, {ID: 2, Name: "Task"}}
+
+	// 剪贴板图片内存字节上传并保留即时预览数据
+	m.AddCommentBytes(8042, "clipboard-1.png", []byte("png-bytes"))
+	cd := m.CommentDraft(8042)
+	if len(cd.Attachments) != 1 || len(cd.Attachments[0].PreviewData) == 0 {
+		t.Fatalf("expected local preview bytes immediately: %+v", cd.Attachments)
+	}
+	imgs, count := LocalImages(cd.Attachments)
+	if count != 1 || len(imgs["clipboard-1.png"]) == 0 {
+		t.Fatalf("LocalImages failed: count=%d", count)
+	}
+	take()()
+
+	// 编辑草稿 Diff 支持 ParentID、Estimate(h:mm) 与自定义字段
+	ed := &IssueEditDraft{
+		Base: r.Issue{
+			ID: 8042, Subject: "原标题",
+			Parent: r.Ref{ID: 100},
+			Fields: []r.Ref{{ID: 10, Name: "分支名称", Value: "old"}},
+		},
+		Subject:      "原标题",
+		ParentID:     "167209",
+		Estimate:     "1:30",
+		CustomFields: []CustomFieldInput{{ID: 10, Name: "分支名称", Value: "new", OrigValue: "old"}},
+	}
+	patch, changed, err := BuildIssuePatch(ed)
+	if err != nil || !changed || patch.ParentID == nil || *patch.ParentID != 167209 || patch.Estimate == nil || *patch.Estimate != 1.5 || patch.CustomFields[10] != "new" {
+		t.Fatalf("unexpected patch: %+v changed=%v err=%v", patch, changed, err)
+	}
+
+	// 新建草稿切换跟踪动态切换精确自定义字段，并保留同名 ID 已填值
+	m.OpenNewIssue(nil)
+	take()()
+	take()()
+	m.SyncNewIssueCustomFields()
+	if len(m.NewIssue.CustomFields) != 2 || m.NewIssue.CustomFields[1].Name != "测试任务类型" {
+		t.Fatalf("expected tracker 1 fields, got %+v (trackerFields=%+v projID=%d trackerID=%d)", m.NewIssue.CustomFields, m.TrackerFields, m.NewIssue.ProjectID, m.NewIssue.TrackerID)
+	}
+	m.NewIssue.CustomFields[0].Value = "feature/keep"
+	m.SetNewIssueTracker(2)
+	take()()
+	m.SyncNewIssueCustomFields()
+	if len(m.NewIssue.CustomFields) != 2 || m.NewIssue.CustomFields[1].Name != "实际完成日期" || m.NewIssue.CustomFields[0].Value != "feature/keep" {
+		t.Fatalf("expected tracker 2 fields keeping branch value, got %+v", m.NewIssue.CustomFields)
 	}
 }

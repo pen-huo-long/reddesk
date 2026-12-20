@@ -52,6 +52,7 @@ type mockIssue struct {
 	relations                                                                            []object
 	attachments                                                                          []object
 	journals                                                                             []object
+	customFields                                                                         []object
 }
 
 type mockState struct {
@@ -112,12 +113,16 @@ func newMockState() *mockState {
 			"|_. 阶段 |_. 状态 |_. 耗时 |\n" +
 			"| 重连检测 |=. 通过 |>. 120ms |\n" +
 			"| 游标同步 |=. 待验证 |>. 45ms |\n\n" +
-			"参考 [[恢复排障手册|查看排障手册]] 与关联工单 #8031。",
+			"参考 [[恢复排障手册|查看排障手册]] 与关联工单 #8031、##8029。",
 		created: "2026-12-15T01:30:00Z", updated: "2026-12-18T02:20:00Z",
 		estimate: 5, hasEstimate: true, spent: 3,
 		parentID:  8029,
 		children:  []object{{"id": 8031, "subject": "验证快照清理逻辑（并行备份与恢复场景中跨多个节点处理异常退出、任务取消和资源回收后的重试与状态刷新）"}},
 		relations: []object{{"issue_id": 8042, "issue_to_id": 8026, "relation_type": "relates"}},
+		customFields: []object{
+			{"id": 10, "name": "分支名称", "value": "feature/demo-8042"},
+			{"id": 11, "name": "测试任务类型", "value": "功能测试"},
+		},
 		attachments: []object{
 			{"id": 17, "filename": "progress.png"},
 			{"id": 18, "filename": "clipboard-202612021115-udogd.png"},
@@ -137,11 +142,20 @@ func newMockState() *mockState {
 	}
 
 	makeSimple := func(id, proj, tracker, status, prio, owner, progress int, title, desc string) *mockIssue {
+		cf := []object{
+			{"id": 10, "name": "分支名称", "value": fmt.Sprintf("feature/demo-%d", id)},
+		}
+		if tracker == 1 {
+			cf = append(cf, object{"id": 11, "name": "测试任务类型", "value": "功能测试"})
+		} else {
+			cf = append(cf, object{"id": 12, "name": "实际完成日期", "value": "2026-12-18"})
+		}
 		return &mockIssue{
 			id: id, project: proj, tracker: tracker, status: status, priority: prio, owner: owner, version: 1, category: 1, progress: progress,
 			title: title, description: desc,
 			created: "2026-12-15T01:30:00Z", updated: "2026-12-18T02:20:00Z",
 			estimate: 5, hasEstimate: true, spent: 3,
+			customFields: cf,
 			journals: []object{
 				{"id": 1, "user": ref(2, people[1]), "notes": "", "created_on": "2026-12-17T08:10:00Z",
 					"details": []object{{"property": "attr", "name": "status_id", "old_value": "2", "new_value": "1"}}},
@@ -186,7 +200,7 @@ func (x *mockIssue) json() object {
 		"spent_hours":      x.spent,
 		"is_private":       x.private,
 		"allowed_statuses": refs(states...),
-		"custom_fields":    []object{{"name": "分支名称", "value": fmt.Sprintf("feature/demo-%d", x.id)}},
+		"custom_fields":    x.customFields,
 		"journals":         x.journals,
 	}
 	if x.owner > 0 {
@@ -349,6 +363,44 @@ func asFloat(v any) (float64, bool) {
 	}
 }
 
+func applyCustomFields(dst *[]object, raw any) {
+	list, ok := raw.([]any)
+	if !ok {
+		return
+	}
+	for _, el := range list {
+		m, ok := el.(map[string]any)
+		if !ok {
+			continue
+		}
+		id, okID := asInt(m["id"])
+		if !okID || id <= 0 {
+			continue
+		}
+		val := m["value"]
+		found := false
+		for i := range *dst {
+			if cid, _ := asInt((*dst)[i]["id"]); cid == id {
+				(*dst)[i]["value"] = val
+				found = true
+				break
+			}
+		}
+		if !found {
+			name := fmt.Sprintf("字段 %d", id)
+			switch id {
+			case 10:
+				name = "分支名称"
+			case 11:
+				name = "测试任务类型"
+			case 12:
+				name = "实际完成日期"
+			}
+			*dst = append(*dst, object{"id": id, "name": name, "value": val})
+		}
+	}
+}
+
 func (st *mockState) attachUploadsLocked(issue *mockIssue, raw any) {
 	list, ok := raw.([]any)
 	if !ok {
@@ -469,6 +521,7 @@ func (st *mockState) serve(w http.ResponseWriter, req *http.Request) {
 				estimate: est, hasEstimate: hasEst, private: priv,
 			}
 			st.attachUploadsLocked(ni, body.Issue["uploads"])
+			applyCustomFields(&ni.customFields, body.Issue["custom_fields"])
 			st.issues = append([]*mockIssue{ni}, st.issues...)
 			if parentID > 0 {
 				if p := st.findIssue(parentID); p != nil {
@@ -587,6 +640,12 @@ func (st *mockState) serve(w http.ResponseWriter, req *http.Request) {
 						x.category = id
 					}
 				}
+				if raw, ok := iss["parent_issue_id"]; ok {
+					if id, ok := asInt(raw); ok {
+						x.parentID = id
+					}
+				}
+				applyCustomFields(&x.customFields, iss["custom_fields"])
 				if raw, ok := iss["done_ratio"]; ok {
 					if p, ok := asInt(raw); ok {
 						x.progress = min(max(p, 0), 100)
@@ -666,12 +725,40 @@ func (st *mockState) serve(w http.ResponseWriter, req *http.Request) {
 		write(object{"issue_priorities": refs(priorities...)})
 	case "enumerations/time_entry_activities.json":
 		write(object{"time_entry_activities": refs(activities...)})
+	case "projects/1.json":
+		write(object{"project": object{
+			"id":                  1,
+			"name":                projects[0],
+			"identifier":          projectIDs[0],
+			"trackers":            refs(trackers...),
+			"issue_categories":    refs(categories...),
+			"issue_custom_fields": []object{{"id": 10, "name": "分支名称"}, {"id": 11, "name": "测试任务类型"}, {"id": 12, "name": "实际完成日期"}},
+		}})
+	case "projects/2.json":
+		write(object{"project": object{
+			"id":                  2,
+			"name":                projects[1],
+			"identifier":          projectIDs[1],
+			"trackers":            refs(trackers...),
+			"issue_categories":    []object{},
+			"issue_custom_fields": []object{{"id": 10, "name": "分支名称"}},
+		}})
 	case "projects/1/versions.json":
 		write(object{"versions": refs(versions...)})
 	case "projects/1/issue_categories.json":
 		write(object{"issue_categories": refs(categories...)})
-	case "projects/1/memberships.json":
-		write(object{"memberships": []object{{"user": ref(1, people[0])}, {"user": ref(2, people[1])}}})
+	case "projects/2/issue_categories.json":
+		write(object{"issue_categories": []object{}})
+	case "projects/1/memberships.json", "projects/2/memberships.json":
+		allMembers := []object{{"user": ref(1, people[0])}, {"user": ref(2, people[1])}}
+		off, _ := strconv.Atoi(q.Get("offset"))
+		lim, _ := strconv.Atoi(q.Get("limit"))
+		if lim <= 0 {
+			lim = 100
+		}
+		off = min(max(0, off), len(allMembers))
+		end := min(off+lim, len(allMembers))
+		write(object{"memberships": allMembers[off:end], "total_count": len(allMembers), "offset": off, "limit": lim})
 	case "time_entries.json":
 		from, to := q.Get("from"), q.Get("to")
 		var matched []object

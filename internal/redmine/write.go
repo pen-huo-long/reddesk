@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -53,11 +54,13 @@ type IssuePatch struct {
 	AssignedToID  *int // 0 表示清空
 	VersionID     *int // 0 表示清空
 	CategoryID    *int // 0 表示清空
+	ParentID      *int // 0 表示清空
 	Progress      *int
 	Start         *string
 	Due           *string
 	Estimate      *float64
 	ClearEstimate bool
+	CustomFields  map[int]any
 	Notes         string
 	PrivateNotes  bool
 	Uploads       []UploadToken
@@ -79,6 +82,7 @@ type CreateIssueRequest struct {
 	Estimate     *float64
 	Progress     *int
 	Private      bool
+	CustomFields map[int]any
 	Uploads      []UploadToken
 }
 
@@ -319,6 +323,16 @@ func (c *Client) UpdateIssue(ctx context.Context, issueID int, expectedUpdated s
 			issue["category_id"] = ""
 		}
 	}
+	if patch.ParentID != nil {
+		if *patch.ParentID > 0 {
+			issue["parent_issue_id"] = *patch.ParentID
+		} else {
+			issue["parent_issue_id"] = ""
+		}
+	}
+	if cf := customFieldsPayload(patch.CustomFields); len(cf) > 0 {
+		issue["custom_fields"] = cf
+	}
 	if patch.Progress != nil {
 		issue["done_ratio"] = *patch.Progress
 	}
@@ -399,6 +413,9 @@ func (c *Client) CreateIssue(ctx context.Context, req CreateIssueRequest) (Issue
 	if req.Private {
 		issue["is_private"] = true
 	}
+	if cf := customFieldsPayload(req.CustomFields); len(cf) > 0 {
+		issue["custom_fields"] = cf
+	}
 	if up := uploadsPayload(req.Uploads); len(up) > 0 {
 		issue["uploads"] = up
 	}
@@ -409,6 +426,27 @@ func (c *Client) CreateIssue(ctx context.Context, req CreateIssueRequest) (Issue
 		return Issue{}, err
 	}
 	return d.Issue, nil
+}
+
+func customFieldsPayload(fields map[int]any) []map[string]any {
+	if len(fields) == 0 {
+		return nil
+	}
+	ids := make([]int, 0, len(fields))
+	for id := range fields {
+		if id > 0 {
+			ids = append(ids, id)
+		}
+	}
+	slices.Sort(ids)
+	out := make([]map[string]any, 0, len(ids))
+	for _, id := range ids {
+		out = append(out, map[string]any{
+			"id":    id,
+			"value": fields[id],
+		})
+	}
+	return out
 }
 
 func (c *Client) CreateTimeEntry(ctx context.Context, req CreateTimeEntryRequest) (TimeEntry, error) {

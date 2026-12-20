@@ -34,36 +34,43 @@ type tabViewState struct {
 	pendingScroll   float32
 	pendingSubTab   string
 	hasPending      bool
+	openAttachments map[int]bool
 }
 
 type model struct {
 	*workbench.Model
-	updates         *updates
-	restore, auto   bool
-	strip           *tabStrip
-	views           map[string]*tabViewState
-	recentMenu      bool
-	userMenu        bool
-	tabCtxMenu      bool
-	tabCtxRect      gfx.Rect
-	tabCtxKey       string
-	customizeOpen   bool
-	addWidgetMenu   bool
-	grid            *dashboardGrid
-	selectedTimeDay string
-	searchCat       string
-	searchPanel     string
-	searchScrollY   map[string]float32
-	pendingSearchY  map[string]float32
-	presetName      string
-	editing         int
-	deleting        int
-	filterSearch    string
-	filterOpens     filterOpens
-	issueListVer    uint64
-	wikiListVer     uint64
-	issueList       v.ListState
-	wikiList        v.ListState
+	updates            *updates
+	restore, auto      bool
+	strip              *tabStrip
+	views              map[string]*tabViewState
+	recentMenu         bool
+	userMenu           bool
+	tabCtxMenu         bool
+	tabCtxRect         gfx.Rect
+	tabCtxKey          string
+	customizeOpen      bool
+	addWidgetMenu      bool
+	grid               *dashboardGrid
+	selectedTimeDay    string
+	searchCat          string
+	searchPanel        string
+	searchScrollY      map[string]float32
+	pendingSearchY     map[string]float32
+	presetName         string
+	editing            int
+	deleting           int
+	filterSearch       string
+	filterOpens        filterOpens
+	issueListVer       uint64
+	wikiListVer        uint64
+	issueList          v.ListState
+	wikiList           v.ListState
+	newPreviewState    *tabViewState
+	editAssigneeOpen   bool
+	editAssigneeSearch string
+	newAssigneeOpen    bool
+	newAssigneeSearch  string
+	pasteSeq           uint64
 }
 
 func Run(base, key string, fixture *r.Client) error {
@@ -76,14 +83,15 @@ func Run(base, key string, fixture *r.Client) error {
 func config(ctx context.Context, base, key string, fixture *r.Client) app.Config {
 	delivery := &app.Delivery{}
 	m := &model{
-		Model:          workbench.New(ctx, delivery.Post, base, key, fixture),
-		auto:           key != "" || fixture != nil,
-		strip:          newTabStrip(),
-		grid:           newDashboardGrid(),
-		views:          make(map[string]*tabViewState),
-		searchCat:      "issues",
-		searchScrollY:  make(map[string]float32),
-		pendingSearchY: make(map[string]float32),
+		Model:           workbench.New(ctx, delivery.Post, base, key, fixture),
+		auto:            key != "" || fixture != nil,
+		strip:           newTabStrip(),
+		grid:            newDashboardGrid(),
+		views:           make(map[string]*tabViewState),
+		searchCat:       "issues",
+		searchScrollY:   make(map[string]float32),
+		pendingSearchY:  make(map[string]float32),
+		newPreviewState: &tabViewState{tab: "详情", scrollOffset: make(map[string]float32), openAttachments: make(map[int]bool)},
 	}
 	if base == "" && key == "" && fixture == nil {
 		m.restore = true
@@ -116,10 +124,15 @@ func config(ctx context.Context, base, key string, fixture *r.Client) app.Config
 func (m *model) viewState(key string) *tabViewState {
 	st := m.views[key]
 	if st == nil {
-		st = &tabViewState{tab: "详情", scrollOffset: make(map[string]float32)}
+		st = &tabViewState{tab: "详情", scrollOffset: make(map[string]float32), openAttachments: make(map[int]bool)}
 		m.views[key] = st
-	} else if st.scrollOffset == nil {
-		st.scrollOffset = make(map[string]float32)
+	} else {
+		if st.scrollOffset == nil {
+			st.scrollOffset = make(map[string]float32)
+		}
+		if st.openAttachments == nil {
+			st.openAttachments = make(map[int]bool)
+		}
 	}
 	return st
 }

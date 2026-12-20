@@ -21,6 +21,10 @@ var (
 	attachmentPath = regexp.MustCompile(`(?:^|/)attachments/(?:download/|thumbnail/)?([0-9]+)(?:/[^/]*)?$`)
 	textileCode    = regexp.MustCompile(`@([^@\n]+)@`)
 	textileBold    = regexp.MustCompile(`(^|[[:space:]])\*([^*\n]+)\*([[:space:]]|$)`)
+	textileItalic  = regexp.MustCompile(`(^|[[:space:]\(（])_([^_\n]+)_([[:space:]\)），。；：、,.!?;:]|$)`)
+	textileStrike  = regexp.MustCompile(`(^|[[:space:]])-([^\s-][^\n-]*[^\s-]|[^\s-])-([[:space:]，。；：、,.!?;:]|$)`)
+	textileUnder   = regexp.MustCompile(`(^|[[:space:]])\+([^\s+][^\n+]*[^\s+]|[^\s+])\+([[:space:]，。；：、,.!?;:]|$)`)
+	textileSpan    = regexp.MustCompile(`%\{[^{}\n]*\}([^%\n]+)%`)
 	textileLink    = regexp.MustCompile(`"([^"]+)":(https?://[^[:space:]]+)`)
 
 	textileCellMod = regexp.MustCompile(`^(?:(?:_|<|>|=|<>|\{[^{}]*\}|\([^()]*\)|/[0-9]+|\\[0-9]+)+\.)\s*`)
@@ -34,12 +38,14 @@ var (
 )
 
 type richContext struct {
-	baseURL string
-	project string
+	baseURL     string
+	project     string
+	localImages map[string][]byte
+	localVer    int
 }
 
 func (c richContext) key() string {
-	return c.baseURL + "|" + c.project
+	return c.baseURL + "|" + c.project + "|" + strconv.Itoa(c.localVer)
 }
 
 func isPipeTableRow(trimmed string) bool {
@@ -248,7 +254,7 @@ func isIdentByte(b byte) bool {
 }
 
 func isIssuePrefixBlocked(b byte) bool {
-	return isIdentByte(b) || b == '/' || b == '&' || b == '#'
+	return isIdentByte(b) || b == '/' || b == '&'
 }
 
 func expandRefs(s string, ctx richContext) string {
@@ -322,16 +328,27 @@ func expandRefs(s string, ctx richContext) string {
 				continue
 			}
 		}
-		// 工单号引用 #1234
+		// 工单号引用 #1234 或 ##1234（跳过 >=3 个连续 # 以免影响标题）
 		if s[i] == '#' && (i == 0 || !isIssuePrefixBlocked(s[i-1])) {
-			j := i + 1
+			hashes := 0
+			for i+hashes < n && s[i+hashes] == '#' {
+				hashes++
+			}
+			if hashes >= 3 {
+				b.WriteString(s[i : i+hashes])
+				i += hashes
+				continue
+			}
+			j := i + hashes
 			if j < n && s[j] >= '1' && s[j] <= '9' {
-				for j < n && s[j] >= '0' && s[j] <= '9' && j-(i+1) < 8 {
+				for j < n && s[j] >= '0' && s[j] <= '9' && j-(i+hashes) < 8 {
 					j++
 				}
 				if j == n || (!isIdentByte(s[j]) && (s[j] < '0' || s[j] > '9')) {
-					id := s[i+1 : j]
-					b.WriteString("[#")
+					prefix := s[i : i+hashes]
+					id := s[i+hashes : j]
+					b.WriteByte('[')
+					b.WriteString(prefix)
 					b.WriteString(id)
 					b.WriteString("](")
 					b.WriteString(base)
@@ -342,6 +359,9 @@ func expandRefs(s string, ctx richContext) string {
 					continue
 				}
 			}
+			b.WriteString(s[i : i+hashes])
+			i += hashes
+			continue
 		}
 		b.WriteByte(s[i])
 		i++
@@ -398,8 +418,67 @@ func transformInline(line string, ctx richContext) string {
 	})
 	line = textileLink.ReplaceAllString(line, "[$1]($2)")
 	line = textileCode.ReplaceAllString(line, "`$1`")
-	line = textileBold.ReplaceAllString(line, "$1**$2**$3")
+	line = applyTextileStyles(line)
 	return expandRefs(line, ctx)
+}
+
+func applyTextileStyles(s string) string {
+	if !strings.ContainsAny(s, "*_+-}%") {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	n := len(s)
+	i := 0
+	for i < n {
+		// 跳过行内代码 `...`
+		if s[i] == '`' {
+			ticks := 1
+			for i+ticks < n && s[i+ticks] == '`' {
+				ticks++
+			}
+			end := strings.Index(s[i+ticks:], s[i:i+ticks])
+			if end >= 0 {
+				next := i + ticks + end + ticks
+				b.WriteString(s[i:next])
+				i = next
+				continue
+			}
+			b.WriteString(s[i : i+ticks])
+			i += ticks
+			continue
+		}
+		// 跳过 Markdown 图片 ![...](...) 与链接 [...](...)
+		if (s[i] == '[' || (s[i] == '!' && i+1 < n && s[i+1] == '[')) && !strings.HasPrefix(s[i:], "[[") {
+			start := i
+			if s[i] == '!' {
+				start = i + 1
+			}
+			if closeBr := findClosingBracket(s, start); closeBr >= 0 && closeBr+1 < n && s[closeBr+1] == '(' {
+				if closePar := findClosingParen(s, closeBr+1); closePar >= 0 {
+					b.WriteString(s[i : closePar+1])
+					i = closePar + 1
+					continue
+				}
+			}
+		}
+		next := n
+		for j := i; j < n; j++ {
+			if s[j] == '`' || s[j] == '[' || (s[j] == '!' && j+1 < n && s[j+1] == '[') {
+				next = j
+				break
+			}
+		}
+		chunk := s[i:next]
+		chunk = textileSpan.ReplaceAllString(chunk, "$1")
+		chunk = textileBold.ReplaceAllString(chunk, "$1**$2**$3")
+		chunk = textileItalic.ReplaceAllString(chunk, "$1*$2*$3")
+		chunk = textileStrike.ReplaceAllString(chunk, "$1~~$2~~$3")
+		chunk = textileUnder.ReplaceAllString(chunk, "$1$2$3")
+		b.WriteString(chunk)
+		i = next
+	}
+	return b.String()
 }
 
 func codeFence(lines []string) string {
@@ -573,17 +652,19 @@ func markupWithContext(src string, ctx richContext) string {
 
 type richDocument struct {
 	md.State
-	ctxKey     string
-	rawSrc     string
-	images     map[int]bool
-	sel        v.TextSelection
-	controlID  gfx.ID
-	menuOpen   bool
-	menuAt     gfx.Rect
-	downOnLink bool
-	downLink   int
-	moved      bool
-	press      gfx.Point
+	ctxKey      string
+	rawSrc      string
+	images      map[int]bool
+	localBitMap map[string]gfx.Bitmap
+	localImgs   map[string][]byte
+	sel         v.TextSelection
+	controlID   gfx.ID
+	menuOpen    bool
+	menuAt      gfx.Rect
+	downOnLink  bool
+	downLink    int
+	moved       bool
+	press       gfx.Point
 }
 
 func (d *richDocument) clearSelection() {
@@ -636,16 +717,36 @@ func (m *model) rich(state *tabViewState, id, src string, ctx richContext, attac
 	doc := state.read.docs[id]
 	if doc == nil {
 		doc = &richDocument{
-			State:  md.State{Source: markupWithContext(src, ctx), Style: md.Style{Size: 15, LineHeight: 23, FillTables: true}},
-			ctxKey: ck,
-			rawSrc: src,
-			images: make(map[int]bool),
+			State:       md.State{Source: markupWithContext(src, ctx), Style: md.Style{Size: 15, LineHeight: 23, FillTables: true}},
+			ctxKey:      ck,
+			rawSrc:      src,
+			images:      make(map[int]bool),
+			localBitMap: make(map[string]gfx.Bitmap),
+			localImgs:   ctx.localImages,
 		}
 		doc.Style.Image = func(dest string) (gfx.Bitmap, bool) {
 			if a, ok := inlineImage(dest, m.Base, attachments); ok {
 				doc.images[a.ID] = true
 				p := m.previewFor(state, a)
 				return p.bitmap, p.bitmap.Width > 0
+			}
+			if len(doc.localImgs) > 0 {
+				name := strings.TrimPrefix(path.Base(strings.TrimPrefix(dest, "attachment:")), ".")
+				if decoded, err := url.PathUnescape(name); err == nil {
+					name = decoded
+				}
+				if bm, ok := doc.localBitMap[name]; ok {
+					return bm, bm.Width > 0
+				}
+				for fname, raw := range doc.localImgs {
+					if strings.EqualFold(fname, name) && len(raw) > 0 {
+						bm, err := decodePicture(raw)
+						if err == nil {
+							doc.localBitMap[name] = bm
+							return bm, bm.Width > 0
+						}
+					}
+				}
 			}
 			return gfx.Bitmap{}, false
 		}
@@ -727,6 +828,7 @@ func (m *model) rich(state *tabViewState, id, src string, ctx richContext, attac
 	} else if doc.ctxKey != ck || doc.rawSrc != src {
 		doc.ctxKey = ck
 		doc.rawSrc = src
+		doc.localImgs = ctx.localImages
 		doc.Source = markupWithContext(src, ctx)
 	}
 	h := max(float32(24), doc.Height())
