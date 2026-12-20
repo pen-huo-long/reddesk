@@ -1138,6 +1138,7 @@ type richDocument struct {
 	localBitMap map[string]gfx.Bitmap
 	localImgs   map[string][]byte
 	localVer    int
+	paintY      float32
 	sel         v.TextSelection
 	controlID   gfx.ID
 	menuOpen    bool
@@ -1339,6 +1340,7 @@ func (m *model) rich(state *tabViewState, id, src string, ctx richContext, attac
 		Cursor: gfx.PointerCursorText,
 	}).DrawOver(func(d *v.DrawContext) {
 		doc.controlID = d.Node.ID
+		doc.paintY = d.Rect.Y
 		if max(float32(24), doc.Height()) != h || imageCount != len(doc.images) {
 			d.Frame.RequestRelayout()
 		}

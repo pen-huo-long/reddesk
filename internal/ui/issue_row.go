@@ -19,6 +19,97 @@ const (
 	rowPriorityWidth float32 = 72
 )
 
+type issueRowLayout struct {
+	kindW  float32
+	idW    float32
+	stateW float32
+	prioW  float32
+}
+
+func defaultIssueRowLayout() issueRowLayout {
+	return issueRowLayout{
+		kindW:  rowBadgeWidth,
+		idW:    rowIssueIDWidth,
+		stateW: rowBadgeWidth,
+		prioW:  rowPriorityWidth,
+	}
+}
+
+func estimateTextWidth(s string, size float32) float32 {
+	var w float32
+	for _, rn := range s {
+		if rn <= 0x7f {
+			w += size * 0.62
+		} else {
+			w += size * 1.05
+		}
+	}
+	return w
+}
+
+func measureStyledWidth(canvas *gfx.Canvas, s string, size float32, bold bool) float32 {
+	if s == "" {
+		return 0
+	}
+	if canvas != nil {
+		weight := gfx.WeightRegular
+		if bold {
+			weight = gfx.WeightBold
+		}
+		if w := canvas.TextWidthStyle(s, gfx.TextStyle{Size: size, Weight: weight}); w > 0 {
+			return w
+		}
+	}
+	return estimateTextWidth(s, size)
+}
+
+func measureIssueRowLayout(rows []r.Row) issueRowLayout {
+	return measureIssueRowLayoutWithCanvas(rows, v.Canvas())
+}
+
+func measureIssueRowLayoutWithCanvas(rows []r.Row, canvas *gfx.Canvas) issueRowLayout {
+	if len(rows) == 0 {
+		return defaultIssueRowLayout()
+	}
+	var maxKind, maxID, maxState, maxPrio float32
+	for _, row := range rows {
+		if row.Kind != "" {
+			if w := measureStyledWidth(canvas, row.Kind, 12, true); w > maxKind {
+				maxKind = w
+			}
+		}
+		if row.Wiki == "" && row.ID > 0 {
+			if w := measureStyledWidth(canvas, fmt.Sprintf("#%d", row.ID), 13, true); w > maxID {
+				maxID = w
+			}
+		}
+		if row.State != "" {
+			if w := measureStyledWidth(canvas, row.State, 11, true); w > maxState {
+				maxState = w
+			}
+		}
+		if row.Priority != "" {
+			if w := measureStyledWidth(canvas, row.Priority, 12, true); w > maxPrio {
+				maxPrio = w
+			}
+		}
+	}
+	var l issueRowLayout
+	if maxKind > 0 {
+		l.kindW = min(max(maxKind+6, 28), 84)
+	}
+	if maxID > 0 {
+		l.idW = min(max(maxID+6, 38), 76)
+	}
+	if maxState > 0 {
+		l.stateW = min(max(maxState+14, 44), 88)
+	}
+	if maxPrio > 0 {
+		l.prioW = min(max(maxPrio+6, 24), 76)
+	}
+	return l
+}
+
 func trackerBadgeStyle(kind string) (bg, fg gfx.Color) {
 	k := strings.ToLower(strings.TrimSpace(kind))
 	switch {
@@ -69,23 +160,25 @@ func priorityTextColor(priority string) (fg gfx.Color, bold bool) {
 	}
 }
 
-func (m *model) issueRowCard(row r.Row, bg gfx.Color) {
+func (m *model) issueRowCard(row r.Row, bg gfx.Color, layout issueRowLayout) {
 	label := row.Title
 	if row.ID > 0 {
 		label = fmt.Sprintf("#%d %s", row.ID, row.Title)
 	}
 	btn := components.HoverCard(v.ButtonBase(label).FillWidth().Background(bg).Radius(7).PadX(10).PadY(8)).Children(func() {
 		v.Column().FillWidth().Gap(5).Children(func() {
-			// 第 1 行：定宽无背景类型文字 + 定宽任务号 + 任务名
+			// 第 1 行：动态定宽无背景类型文字 + 动态定宽任务号 + 任务名
 			v.Row().FillWidth().Items(v.Center).Gap(8).Children(func() {
-				v.Row().Width(rowBadgeWidth).Shrink(0).Items(v.Center).Children(func() {
-					if row.Kind != "" {
-						_, kfg := trackerBadgeStyle(row.Kind)
-						v.Text(row.Kind).FontSize(12).Bold().Color(kfg).Ellipsis()
-					}
-				})
-				if row.Wiki == "" {
-					v.Row().Width(rowIssueIDWidth).Shrink(0).Items(v.Center).Children(func() {
+				if layout.kindW > 0 {
+					v.Row().Width(layout.kindW).Shrink(0).Items(v.Center).Children(func() {
+						if row.Kind != "" {
+							_, kfg := trackerBadgeStyle(row.Kind)
+							v.Text(row.Kind).FontSize(12).Bold().Color(kfg).Ellipsis()
+						}
+					})
+				}
+				if row.Wiki == "" && layout.idW > 0 {
+					v.Row().Width(layout.idW).Shrink(0).Items(v.Center).Children(func() {
 						if row.ID > 0 {
 							v.Text(fmt.Sprintf("#%d", row.ID)).FontSize(13).Bold().Color(theme.Accent)
 						}
@@ -93,16 +186,18 @@ func (m *model) issueRowCard(row r.Row, bg gfx.Color) {
 				}
 				v.Text(row.Title).FontSize(14).Bold().Ellipsis().Basis(0).Grow(1)
 			})
-			// 第 2 行：定宽状态徽章 + 定宽进度 + 定宽纯色优先级 + 其余元信息
+			// 第 2 行：动态定宽状态徽章 + 定宽进度 + 动态定宽纯色优先级 + 其余元信息
 			v.Row().FillWidth().Items(v.Center).Gap(8).Children(func() {
-				v.Row().Width(rowBadgeWidth).Shrink(0).Items(v.Center).Justify(v.Center).Children(func() {
-					if row.State != "" {
-						sbg, sfg := statusBadgeStyle(row.State)
-						v.Row().FillWidth().Background(sbg).Radius(4).PadX(4).PadY(1).Items(v.Center).Justify(v.Center).Children(func() {
-							v.Text(row.State).FontSize(11).Bold().Color(sfg).Ellipsis()
-						})
-					}
-				})
+				if layout.stateW > 0 {
+					v.Row().Width(layout.stateW).Shrink(0).Items(v.Center).Justify(v.Center).Children(func() {
+						if row.State != "" {
+							sbg, sfg := statusBadgeStyle(row.State)
+							v.Row().FillWidth().Background(sbg).Radius(4).PadX(4).PadY(1).Items(v.Center).Justify(v.Center).Children(func() {
+								v.Text(row.State).FontSize(11).Bold().Color(sfg).Ellipsis()
+							})
+						}
+					})
+				}
 				if row.Wiki == "" {
 					pct := min(max(row.Progress, 0), 100)
 					v.Row().Width(rowProgressWidth).Shrink(0).Items(v.Center).Gap(6).Children(func() {
@@ -119,21 +214,15 @@ func (m *model) issueRowCard(row r.Row, bg gfx.Color) {
 						})
 						v.Text(fmt.Sprintf("%d%%", pct)).FontSize(11).Color(theme.InkMuted).Width(34).Shrink(0)
 					})
-					v.Row().Width(rowPriorityWidth).Shrink(0).Items(v.Center).Children(func() {
+				}
+				if layout.prioW > 0 {
+					v.Row().Width(layout.prioW).Shrink(0).Items(v.Center).Children(func() {
 						if row.Priority != "" {
 							pfg, pbold := priorityTextColor(row.Priority)
 							txt := v.Text(row.Priority).FontSize(12).Color(pfg).Ellipsis()
 							if pbold {
 								txt.Bold()
 							}
-						}
-					})
-				} else if row.Priority != "" {
-					v.Row().Width(rowPriorityWidth).Shrink(0).Items(v.Center).Children(func() {
-						pfg, pbold := priorityTextColor(row.Priority)
-						txt := v.Text(row.Priority).FontSize(12).Color(pfg).Ellipsis()
-						if pbold {
-							txt.Bold()
 						}
 					})
 				}

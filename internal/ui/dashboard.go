@@ -567,17 +567,18 @@ func (m *model) widgetCardBox(w store.Widget, x, y, width, height float32) {
 			components.Small("暂无待处理任务")
 			return
 		}
+		layout := measureIssueRowLayout(ws.Rows)
 		v.Scroll().Basis(0).Grow(1).FillWidth().PadRight(6).Gap(8).Children(func() {
 			for _, row := range ws.Rows {
 				v.Key(row.Key())
-				m.issueCompactRow(row)
+				m.issueCompactRow(row, layout)
 			}
 		})
 	})
 }
 
-func (m *model) issueCompactRow(row r.Row) {
-	m.issueRowCard(row, theme.White)
+func (m *model) issueCompactRow(row r.Row, layout issueRowLayout) {
+	m.issueRowCard(row, theme.White, layout)
 }
 
 func (m *model) weekTimeBody(ws *workbench.WidgetData) {

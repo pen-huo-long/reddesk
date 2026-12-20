@@ -93,6 +93,7 @@ func (m *model) resetUIOnDisconnect() {
 		searchScrollY:   make(map[string]float32),
 		pendingSearchY:  make(map[string]float32),
 		datePickers:     make(map[string]*datePickerState),
+		editorStates:    make(map[string]*editorSyncState),
 		editorHeights:   make(map[string]float32),
 		newPreviewState: &tabViewState{tab: "详情", scrollOffset: make(map[string]float32), openAttachments: make(map[int]bool)},
 	}

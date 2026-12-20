@@ -72,6 +72,7 @@ type model struct {
 	newAssigneeOpen    bool
 	newAssigneeSearch  string
 	datePickers        map[string]*datePickerState
+	editorStates       map[string]*editorSyncState
 	editorHeights      map[string]float32
 	editorResizeID     string
 	editorResizeStartY float32
@@ -99,6 +100,7 @@ func config(ctx context.Context, base, key string, fixture *r.Client) app.Config
 		searchScrollY:   make(map[string]float32),
 		pendingSearchY:  make(map[string]float32),
 		datePickers:     make(map[string]*datePickerState),
+		editorStates:    make(map[string]*editorSyncState),
 		editorHeights:   make(map[string]float32),
 		newPreviewState: &tabViewState{tab: "详情", scrollOffset: make(map[string]float32), openAttachments: make(map[int]bool)},
 	}

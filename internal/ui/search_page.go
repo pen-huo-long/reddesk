@@ -181,9 +181,10 @@ func (m *model) searchBucketView(target string, b *workbench.SearchBucket) {
 			}
 			return
 		}
+		layout := measureIssueRowLayout(rows)
 		for _, row := range rows {
 			v.Key(row.Key())
-			m.searchResultRow(row)
+			m.searchResultRow(row, layout)
 		}
 		if b.More {
 			if components.Hand(v.Button("加载下一页").Outline().Disabled(b.Busy).FillWidth()).Clicked() {
@@ -193,6 +194,6 @@ func (m *model) searchBucketView(target string, b *workbench.SearchBucket) {
 	})
 }
 
-func (m *model) searchResultRow(row r.Row) {
-	m.issueRowCard(row, theme.Faint)
+func (m *model) searchResultRow(row r.Row, layout issueRowLayout) {
+	m.issueRowCard(row, theme.Faint, layout)
 }

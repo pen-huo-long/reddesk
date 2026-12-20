@@ -133,6 +133,14 @@ func TestTitlebarAndDashboard(t *testing.T) {
 	if math.Abs(float64(bPrioHigh.X-bPrioNorm.X)) > 1 {
 		t.Fatalf("expected priority texts X aligned: 高=%v 普通=%v", bPrioHigh.X, bPrioNorm.X)
 	}
+	// 验证任务类型列紧凑不浪费空白（Bug/Task 后 ID 紧跟）
+	if bID.X-bTitle8042.X >= 0 {
+		t.Fatalf("unexpected column ordering: id=%v title=%v", bID.X, bTitle8042.X)
+	}
+	bKindBug, okKindBug := findTextBounds("Bug", false)
+	if !okKindBug || bID.X-bKindBug.X > 60 {
+		t.Fatalf("expected compact tracker column before #8042: ok=%v kindX=%v idX=%v", okKindBug, bKindBug.X, bID.X)
+	}
 
 	// 2. 自定义方格布局（无旧版“工作台模块配置”）：保留模块内容可见、拖拽缩放冲突推挤/压缩与还原、添加/移除模块
 	click("自定义布局")
@@ -981,6 +989,25 @@ func TestCommentPreviewUploadAndSubmit(t *testing.T) {
 		}
 		return sawClip && sawLocal
 	}, 3*time.Second))
+
+	// 切回分栏模式并追加多段文本，验证编辑/预览同步滚动
+	click("分栏模式 评论")
+	click("评论内容")
+	var longLines strings.Builder
+	for i := 1; i <= 20; i++ {
+		longLines.WriteString("\n第")
+		longLines.WriteString(string(rune('0' + i/10)))
+		longLines.WriteString(string(rune('0' + i%10)))
+		longLines.WriteString("行同步滚动验证内容")
+	}
+	check(w.Type(longLines.String()))
+	check(w.Frame())
+	editHit, err := w.Locate("评论内容")
+	check(err)
+	check(w.Scroll(gfx.ScrollEvent{X: editHit.Bounds.X + 40, Y: editHit.Bounds.Y + 40, DeltaY: 400}))
+	check(w.Frame())
+	check(w.Frame())
+	expect("第20行同步滚动验证内容")
 
 	// 发送评论并确认刷新后的计数与内容
 	click("发送评论")

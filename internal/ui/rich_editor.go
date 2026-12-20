@@ -2,10 +2,13 @@ package ui
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
@@ -20,6 +23,184 @@ const (
 	minEditorHeight float32 = 96
 	maxEditorHeight float32 = 680
 )
+
+type editorSyncState struct {
+	field        v.Field
+	lastSrc      string
+	lastEditY    float32
+	lastPreviewY float32
+	initialized  bool
+}
+
+type scrollAnchor struct {
+	editY    float32
+	previewY float32
+}
+
+var (
+	anchorStripPrefix = regexp.MustCompile(`^(?:h[1-6]\.\s+|bq\.\s+|bc(?:\([^()]*\))?\.\s+|\*+\s+|#+\s+)`)
+	anchorStripSpan   = regexp.MustCompile(`%\{[^{}\n]*\}`)
+	anchorPureImage   = regexp.MustCompile(`^!.*!$`)
+)
+
+func (m *model) editorSyncState(id string) *editorSyncState {
+	if m.editorStates == nil {
+		m.editorStates = make(map[string]*editorSyncState)
+	}
+	st := m.editorStates[id]
+	if st == nil {
+		st = &editorSyncState{}
+		m.editorStates[id] = st
+	}
+	return st
+}
+
+func mapScrollForward(anchors []scrollAnchor, editY float32) float32 {
+	if len(anchors) == 0 {
+		return editY
+	}
+	if editY <= anchors[0].editY {
+		return anchors[0].previewY
+	}
+	for i := 1; i < len(anchors); i++ {
+		prev, cur := anchors[i-1], anchors[i]
+		if editY <= cur.editY {
+			span := cur.editY - prev.editY
+			if span <= 0.001 {
+				return cur.previewY
+			}
+			t := (editY - prev.editY) / span
+			return prev.previewY + t*(cur.previewY-prev.previewY)
+		}
+	}
+	return anchors[len(anchors)-1].previewY
+}
+
+func mapScrollBackward(anchors []scrollAnchor, previewY float32) float32 {
+	if len(anchors) == 0 {
+		return previewY
+	}
+	if previewY <= anchors[0].previewY {
+		return anchors[0].editY
+	}
+	for i := 1; i < len(anchors); i++ {
+		prev, cur := anchors[i-1], anchors[i]
+		if previewY <= cur.previewY {
+			span := cur.previewY - prev.previewY
+			if span <= 0.001 {
+				return cur.editY
+			}
+			t := (previewY - prev.previewY) / span
+			return prev.editY + t*(cur.editY-prev.editY)
+		}
+	}
+	return anchors[len(anchors)-1].editY
+}
+
+func anchorNeedle(rawLine string) string {
+	s := strings.TrimSpace(rawLine)
+	if s == "" || anchorPureImage.MatchString(s) || strings.HasPrefix(s, "<pre") || strings.HasPrefix(s, "</pre") || strings.HasPrefix(s, "```") || strings.HasPrefix(s, "~~~") {
+		return ""
+	}
+	if isPipeTableRow(s) || isMarkdownTableSeparator(s) {
+		return ""
+	}
+	s = anchorStripPrefix.ReplaceAllString(s, "")
+	s = anchorStripSpan.ReplaceAllString(s, "")
+	s = strings.NewReplacer("*", "", "_", "", "@", "", "%", "", "`", "").Replace(s)
+	s = strings.TrimSpace(s)
+	if utf8.RuneCountInString(s) < 2 {
+		return ""
+	}
+	runes := []rune(s)
+	if len(runes) > 20 {
+		runes = runes[:20]
+	}
+	return strings.TrimSpace(string(runes))
+}
+
+func buildScrollAnchors(raw string, rows []gfx.TextRow, lineH, editMax float32, doc *richDocument, previewMax float32) []scrollAnchor {
+	anchors := []scrollAnchor{{editY: 0, previewY: 0}}
+	if doc != nil && lineH > 0 && len(rows) > 0 && editMax > 0 && previewMax > 0 {
+		plain := doc.PlainText()
+		plainPos := 0
+		for rowIdx, row := range rows {
+			if row.Start < 0 || row.End > len(raw) || row.Start >= row.End {
+				continue
+			}
+			needle := anchorNeedle(raw[row.Start:row.End])
+			if needle == "" {
+				continue
+			}
+			if plainPos >= len(plain) {
+				break
+			}
+			rel := strings.Index(plain[plainPos:], needle)
+			if rel < 0 {
+				continue
+			}
+			found := plainPos + rel
+			rect, ok := doc.CaretAt(found)
+			if !ok {
+				continue
+			}
+			ey := float32(rowIdx) * lineH
+			py := rect.Y - doc.paintY
+			last := anchors[len(anchors)-1]
+			if ey > last.editY+0.5 && ey < editMax-0.5 && py > last.previewY+0.5 && py < previewMax-0.5 {
+				anchors = append(anchors, scrollAnchor{editY: ey, previewY: py})
+				plainPos = found + len(needle)
+			}
+		}
+	}
+	if editMax > 0 || previewMax > 0 {
+		last := anchors[len(anchors)-1]
+		if editMax > last.editY || previewMax > last.previewY {
+			anchors = append(anchors, scrollAnchor{editY: max(editMax, last.editY), previewY: max(previewMax, last.previewY)})
+		}
+	}
+	return anchors
+}
+
+func (m *model) syncSplitScroll(st *editorSyncState, raw string, previewScroll v.Box, doc *richDocument) {
+	area := st.field.GetArea()
+	pst := previewScroll.ScrollState()
+	if area == nil || !area.Painted || pst == nil {
+		return
+	}
+	editMax := max(float32(len(area.Rows))*area.LineHeight-area.Content.Height, 0)
+	previewMax := pst.Max()
+	// 若任意一侧尚未超过可视高度（如单张大图仅右侧需要滚动），不锁死可滚动侧
+	if editMax <= 0.5 || previewMax <= 0.5 {
+		st.lastEditY = area.Scroll
+		st.lastPreviewY = pst.Offset
+		st.initialized = true
+		return
+	}
+	if !st.initialized {
+		st.lastEditY = area.Scroll
+		st.lastPreviewY = pst.Offset
+		st.initialized = true
+		return
+	}
+	dEdit := float32(math.Abs(float64(area.Scroll - st.lastEditY)))
+	dPrev := float32(math.Abs(float64(pst.Offset - st.lastPreviewY)))
+	if dEdit < 0.5 && dPrev < 0.5 {
+		return
+	}
+	anchors := buildScrollAnchors(raw, area.Rows, area.LineHeight, editMax, doc, previewMax)
+	if dEdit >= 0.5 && dEdit >= dPrev {
+		targetPrev := min(max(mapScrollForward(anchors, area.Scroll), 0), previewMax)
+		pst.ScrollTo(targetPrev)
+		st.lastEditY = area.Scroll
+		st.lastPreviewY = targetPrev
+		return
+	}
+	targetEdit := min(max(mapScrollBackward(anchors, pst.Offset), 0), editMax)
+	area.ScrollBy(targetEdit - area.Scroll)
+	st.lastEditY = area.Scroll
+	st.lastPreviewY = pst.Offset
+}
 
 type richEditorConfig struct {
 	ID           string
@@ -56,6 +237,18 @@ func appendTextileSnippet(dst *string, snippet string) {
 	}
 }
 
+func syncFieldWithText(st *editorSyncState, text *string) {
+	if *text != st.lastSrc {
+		st.field.SetText(*text)
+		st.lastSrc = *text
+		return
+	}
+	if cur := st.field.Text(); cur != *text {
+		*text = cur
+		st.lastSrc = cur
+	}
+}
+
 func (m *model) richEditor(cfg richEditorConfig) {
 	if *cfg.Mode != "preview" && *cfg.Mode != "split" {
 		*cfg.Mode = "edit"
@@ -71,6 +264,9 @@ func (m *model) richEditor(cfg richEditorConfig) {
 		}
 	}
 	h = min(max(h, minEditorHeight), maxEditorHeight)
+
+	st := m.editorSyncState(cfg.ID)
+	syncFieldWithText(st, cfg.Text)
 
 	v.Column().FillWidth().Border(1, theme.Border).Radius(7).Background(theme.White).Gap(0).Children(func() {
 		// 工具栏：编辑 / 预览 / 编辑+预览 + 常用 Textile 按钮（流式折行防溢出）
@@ -118,6 +314,9 @@ func (m *model) richEditor(cfg richEditorConfig) {
 						*cfg.Mode = "edit"
 					}
 					appendTextileSnippet(cfg.Text, tool.snippet)
+					st.field.SetText(*cfg.Text)
+					st.field.Select(len(*cfg.Text), len(*cfg.Text))
+					st.lastSrc = *cfg.Text
 				}
 			}
 		})
@@ -142,6 +341,9 @@ func (m *model) richEditor(cfg richEditorConfig) {
 								appendTextileSnippet(cfg.Text, "attachment:"+name)
 							}
 						}
+						st.field.SetText(*cfg.Text)
+						st.field.Select(len(*cfg.Text), len(*cfg.Text))
+						st.lastSrc = *cfg.Text
 						return true
 					}
 				}
@@ -152,13 +354,16 @@ func (m *model) richEditor(cfg richEditorConfig) {
 					name := fmt.Sprintf("clipboard-%s-%d.png", time.Now().Format("20060102150405"), m.pasteSeq)
 					cfg.OnPasteImage(name, data)
 					appendTextileSnippet(cfg.Text, "!"+name+"!")
+					st.field.SetText(*cfg.Text)
+					st.field.Select(len(*cfg.Text), len(*cfg.Text))
+					st.lastSrc = *cfg.Text
 					return true
 				}
 			}
 			return false
 		}
 
-		renderPreview := func(fill bool) {
+		renderPreview := func(fill bool) v.Box {
 			box := v.Scroll().Height(h).AlwaysScrollbars().Background(theme.White).Pad(10)
 			if fill {
 				box = box.FillWidth()
@@ -172,21 +377,30 @@ func (m *model) richEditor(cfg richEditorConfig) {
 				}
 				m.rich(cfg.State, "编辑器预览-"+cfg.ID, *cfg.Text, cfg.Ctx, cfg.Attachments)
 			})
+			return box
 		}
 
 		switch *cfg.Mode {
 		case "preview":
 			renderPreview(true)
 		case "split":
+			var previewScroll v.Box
 			v.Row().FillWidth().Height(h).Gap(0).Children(func() {
 				v.Column().Basis(0).Grow(1).Height(h).Children(func() {
-					v.TextArea(cfg.Text, cfg.FieldLabel, cfg.Placeholder).FillWidth().Height(h).OnPaste(onPaste)
+					v.TextArea(&st.field, cfg.FieldLabel, cfg.Placeholder).FillWidth().Height(h).OnPaste(onPaste)
+					syncFieldWithText(st, cfg.Text)
 				})
 				v.Row().Width(1).Height(h).Shrink(0).Background(theme.Border)
-				renderPreview(false)
+				previewScroll = renderPreview(false)
 			})
+			var doc *richDocument
+			if cfg.State != nil && cfg.State.read.docs != nil {
+				doc = cfg.State.read.docs["编辑器预览-"+cfg.ID]
+			}
+			m.syncSplitScroll(st, *cfg.Text, previewScroll, doc)
 		default:
-			v.TextArea(cfg.Text, cfg.FieldLabel, cfg.Placeholder).FillWidth().Height(h).OnPaste(onPaste)
+			v.TextArea(&st.field, cfg.FieldLabel, cfg.Placeholder).FillWidth().Height(h).OnPaste(onPaste)
+			syncFieldWithText(st, cfg.Text)
 		}
 
 		// 底部紧凑高度调整栏（右下角拖动角标调节高度，编辑/预览严格等高）
