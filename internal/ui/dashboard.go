@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"time"
 
@@ -26,6 +27,7 @@ type gridActionKind uint8
 const (
 	gridActionNone gridActionKind = iota
 	gridActionLayout
+	gridActionWidgets
 	gridActionRemove
 )
 
@@ -36,6 +38,7 @@ type gridEvent struct {
 	row     int
 	colSpan int
 	rowSpan int
+	widgets []store.Widget
 }
 
 type gridDragMode uint8
@@ -53,13 +56,15 @@ type dashboardGrid struct {
 	cellW     float32
 	hoverPart int
 
-	mode      gridDragMode
-	orig      store.Widget
-	candidate store.Widget
-	valid     bool
-	startX    float32
-	startY    float32
-	pending   gridEvent
+	mode            gridDragMode
+	orig            store.Widget
+	dragOrigWidgets []store.Widget
+	previewWidgets  []store.Widget
+	candidate       store.Widget
+	valid           bool
+	startX          float32
+	startY          float32
+	pending         gridEvent
 
 	handlers v.Handlers
 	drawFn   func(*v.DrawContext)
@@ -128,6 +133,8 @@ func (g *dashboardGrid) pointer(event gfx.PointerEvent) gfx.EventResult {
 			return gfx.EventResult{Handled: true, Repaint: true}
 		}
 		g.orig = w
+		g.dragOrigWidgets = slices.Clone(g.widgets)
+		g.previewWidgets = nil
 		g.candidate = w
 		g.valid = true
 		g.startX = event.X
@@ -144,16 +151,32 @@ func (g *dashboardGrid) pointer(event gfx.PointerEvent) gfx.EventResult {
 			stepY := gridRowUnit + gridGap
 			dCol := int(math.Round(float64((event.X - g.startX) / stepX)))
 			dRow := int(math.Round(float64((event.Y - g.startY) / stepY)))
-			cand := g.orig
 			if g.mode == gridDragMove {
+				cand := g.orig
 				cand.Col = min(max(g.orig.Col+dCol, 0), store.GridCols-cand.ColSpan)
 				cand.Row = max(g.orig.Row+dRow, 0)
+				g.candidate = cand
+				g.valid = store.CanPlaceWidget(g.dragOrigWidgets, cand, g.orig.ID)
 			} else {
-				cand.ColSpan = min(max(g.orig.ColSpan+dCol, store.MinWidgetCols), store.GridCols-cand.Col)
-				cand.RowSpan = max(g.orig.RowSpan+dRow, store.MinWidgetRows)
+				targetColSpan := min(max(g.orig.ColSpan+dCol, store.MinWidgetCols), store.GridCols-g.orig.Col)
+				targetRowSpan := max(g.orig.RowSpan+dRow, store.MinWidgetRows)
+				if resolved, ok := store.ResolveWidgetResize(g.dragOrigWidgets, g.orig.ID, targetColSpan, targetRowSpan); ok {
+					g.previewWidgets = resolved
+					g.valid = true
+					for _, rw := range resolved {
+						if rw.ID == g.orig.ID {
+							g.candidate = rw
+							break
+						}
+					}
+				} else {
+					g.valid = false
+					cand := g.orig
+					cand.ColSpan = targetColSpan
+					cand.RowSpan = targetRowSpan
+					g.candidate = cand
+				}
 			}
-			g.candidate = cand
-			g.valid = store.CanPlaceWidget(g.widgets, cand, g.orig.ID)
 			return gfx.EventResult{Handled: true, Repaint: true}
 		}
 		hover := -1
@@ -169,9 +192,15 @@ func (g *dashboardGrid) pointer(event gfx.PointerEvent) gfx.EventResult {
 		if g.mode == gridDragNone {
 			return gfx.EventResult{}
 		}
+		mode := g.mode
 		cand, orig, valid := g.candidate, g.orig, g.valid
+		preview := g.previewWidgets
 		g.mode = gridDragNone
-		if valid && (cand.Col != orig.Col || cand.Row != orig.Row || cand.ColSpan != orig.ColSpan || cand.RowSpan != orig.RowSpan) {
+		g.dragOrigWidgets = nil
+		g.previewWidgets = nil
+		if mode == gridDragResize && len(preview) > 0 {
+			g.pending = gridEvent{kind: gridActionWidgets, widgets: slices.Clone(preview)}
+		} else if valid && (cand.Col != orig.Col || cand.Row != orig.Row || cand.ColSpan != orig.ColSpan || cand.RowSpan != orig.RowSpan) {
 			g.pending = gridEvent{
 				kind:    gridActionLayout,
 				id:      orig.ID,
@@ -195,29 +224,23 @@ func (g *dashboardGrid) draw(d *v.DrawContext) {
 		return
 	}
 
-	// 绘制背景方格参考线
-	for row := range g.totalRows {
-		for col := range store.GridCols {
-			cell := g.rectFor(g.origin, g.cellW, col, row, 1, 1)
-			canvas.RoundedBorder(cell, 6, 1, gfx.RGBA(148, 163, 184, 64), gfx.RGBA(241, 245, 249, 72))
-		}
+	// 顶层仅绘制透明填充的边框与操作手柄，确保下方模块内容始终清晰可见
+	displayWidgets := g.widgets
+	if g.mode == gridDragResize && len(g.previewWidgets) > 0 {
+		displayWidgets = g.previewWidgets
 	}
-
-	// 为每个模块绘制交互层（移动 / 右下缩放手柄 / 右上移除按钮）
-	for i, w := range g.widgets {
+	for i, w := range displayWidgets {
 		r := g.rectFor(g.origin, g.cellW, w.Col, w.Row, w.ColSpan, w.RowSpan)
 		moveHovered := g.hoverPart == 3*i
 		resizeHovered := g.hoverPart == 3*i+1
 		removeHovered := g.hoverPart == 3*i+2
 		draggingThis := g.mode != gridDragNone && g.orig.ID == w.ID
 
-		borderColor := gfx.RGBA(66, 84, 196, 140)
-		if draggingThis {
-			borderColor = theme.Accent
-		} else if moveHovered || resizeHovered {
+		borderColor := gfx.RGBA(66, 84, 196, 0.55)
+		if draggingThis || moveHovered || resizeHovered {
 			borderColor = theme.Accent
 		}
-		canvas.RoundedBorder(r, 10, 1.5, borderColor, gfx.RGBA(255, 255, 255, 28))
+		canvas.RoundedBorder(r, 10, 1.5, borderColor, gfx.Color{})
 
 		moveCursor := gfx.PointerCursorHand
 		if draggingThis && g.mode == gridDragMove {
@@ -228,17 +251,17 @@ func (g *dashboardGrid) draw(d *v.DrawContext) {
 			Cursor: moveCursor,
 		})
 
-		// 右下角尺寸标牌与缩放手柄
+		// 左下角尺寸标牌与右下角缩放手柄
 		badgeText := fmt.Sprintf("%d × %d", w.ColSpan, w.RowSpan)
 		badge := gfx.Rect{X: r.X + 10, Y: r.Y + r.Height - 24, Width: 44, Height: 18}
-		canvas.Rounded(badge, 4, gfx.RGBA(231, 237, 255, 220))
+		canvas.Rounded(badge, 4, gfx.RGBA(231, 237, 255, 0.90))
 		btw := canvas.TextWidthWeight(badgeText, 11, gfx.WeightSemibold)
 		canvas.Label(badgeText, gfx.Rect{X: badge.X + (badge.Width-btw)/2, Y: badge.Y, Width: badge.Width, Height: badge.Height}, gfx.TextStyle{
 			Size: 11, Weight: gfx.WeightSemibold, Color: theme.Accent,
 		})
 
 		handle := gfx.Rect{X: r.X + r.Width - 26, Y: r.Y + r.Height - 26, Width: 24, Height: 24}
-		handleBg := gfx.RGBA(231, 237, 255, 220)
+		handleBg := gfx.RGBA(231, 237, 255, 0.90)
 		if resizeHovered || (draggingThis && g.mode == gridDragResize) {
 			handleBg = theme.Accent
 		}
@@ -258,7 +281,7 @@ func (g *dashboardGrid) draw(d *v.DrawContext) {
 
 		// 右上角移除按钮
 		rem := gfx.Rect{X: r.X + r.Width - 30, Y: r.Y + 8, Width: 22, Height: 22}
-		remBg := gfx.RGBA(255, 255, 255, 235)
+		remBg := gfx.RGBA(255, 255, 255, 0.92)
 		remInk := theme.InkMuted
 		if removeHovered {
 			remBg = theme.Warn
@@ -281,12 +304,16 @@ func (g *dashboardGrid) draw(d *v.DrawContext) {
 		if !g.valid {
 			fill = theme.WarnBg
 			stroke = theme.Warn
-			tip = "不可重叠"
+			if g.mode == gridDragResize {
+				tip = "已达最小尺寸"
+			} else {
+				tip = "不可重叠"
+			}
 		}
 		canvas.RoundedBorder(pr, 10, 2, stroke, fill)
 		pillW := float32(72)
 		if !g.valid {
-			pillW = 84
+			pillW = 96
 		}
 		pill := gfx.Rect{
 			X:      pr.X + (pr.Width-pillW)/2,
@@ -370,6 +397,8 @@ func (m *model) dashboardView() {
 		switch ev.kind {
 		case gridActionLayout:
 			m.UpdateWidgetLayout(ev.id, ev.col, ev.row, ev.colSpan, ev.rowSpan)
+		case gridActionWidgets:
+			m.ApplyWidgetsLayout(ev.widgets)
 		case gridActionRemove:
 			m.RemoveWidget(ev.id)
 		}
@@ -445,6 +474,9 @@ func (m *model) dashboardView() {
 }
 
 func (m *model) dashboardGridCards(items []store.Widget, canvasH float32, totalRows int) {
+	if m.customizeOpen && m.grid.mode == gridDragResize && len(m.grid.previewWidgets) > 0 {
+		items = m.grid.previewWidgets
+	}
 	var measured float32
 	if m.grid.cellW > 0 {
 		measured = float32(store.GridCols)*m.grid.cellW + float32(store.GridCols-1)*gridGap
@@ -453,6 +485,16 @@ func (m *model) dashboardGridCards(items []store.Widget, canvasH float32, totalR
 		if d.Rect.Width > 0 && math.Abs(float64(measured-d.Rect.Width)) > 1 {
 			m.grid.cellW = (d.Rect.Width - float32(store.GridCols-1)*gridGap) / float32(store.GridCols)
 			d.Frame.RequestRelayout()
+		}
+		if m.customizeOpen && d.Rect.Width > 0 {
+			cellW := (d.Rect.Width - float32(store.GridCols-1)*gridGap) / float32(store.GridCols)
+			origin := gfx.Point{X: d.Rect.X, Y: d.Rect.Y}
+			for row := range totalRows {
+				for col := range store.GridCols {
+					cell := m.grid.rectFor(origin, cellW, col, row, 1, 1)
+					d.Canvas.RoundedBorder(cell, 6, 1, gfx.RGBA(148, 163, 184, 0.28), gfx.RGBA(241, 245, 249, 0.35))
+				}
+			}
 		}
 	}).Children(func() {
 		width := float32(1180)
@@ -535,31 +577,7 @@ func (m *model) widgetCardBox(w store.Widget, x, y, width, height float32) {
 }
 
 func (m *model) issueCompactRow(row r.Row) {
-	label := fmt.Sprintf("#%d %s", row.ID, row.Title)
-	btn := components.HoverCard(v.ButtonBase(label).FillWidth().Background(theme.White).Radius(7).Pad(10)).Children(func() {
-		v.Column().FillWidth().Gap(4).Children(func() {
-			components.Row(func() {
-				tag := row.Kind
-				if row.ID > 0 {
-					if tag != "" {
-						tag += " "
-					}
-					tag += fmt.Sprintf("#%d", row.ID)
-				}
-				v.Text(tag).FontSize(13).Bold().Color(theme.Accent)
-				v.Spacer()
-				components.Small(row.State)
-			})
-			v.Text(row.Title).FillWidth().Ellipsis().Bold()
-			meta := strings.Join(nonempty(row.Project, row.Owner, date(row.Updated)), "  ·  ")
-			if meta != "" {
-				components.Small(meta)
-			}
-		})
-	})
-	if btn.Clicked() {
-		m.OpenRow(row, false)
-	}
+	m.issueRowCard(row, theme.White)
 }
 
 func (m *model) weekTimeBody(ws *workbench.WidgetData) {

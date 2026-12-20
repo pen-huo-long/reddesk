@@ -46,11 +46,149 @@ func DefaultSpan(kind WidgetKind) (colSpan, rowSpan int) {
 	return 6, 4
 }
 
+func rowOverlap(a, b Widget) bool {
+	return a.Row < b.Row+b.RowSpan && b.Row < a.Row+a.RowSpan
+}
+
+func colOverlap(a, b Widget) bool {
+	return a.Col < b.Col+b.ColSpan && b.Col < a.Col+a.ColSpan
+}
+
 func WidgetsOverlap(a, b Widget) bool {
-	return a.Col < b.Col+b.ColSpan &&
-		b.Col < a.Col+a.ColSpan &&
-		a.Row < b.Row+b.RowSpan &&
-		b.Row < a.Row+a.RowSpan
+	return colOverlap(a, b) && rowOverlap(a, b)
+}
+
+func ResolveWidgetResize(orig []Widget, id string, targetColSpan, targetRowSpan int) ([]Widget, bool) {
+	idx := slices.IndexFunc(orig, func(w Widget) bool { return w.ID == id })
+	if idx < 0 {
+		return nil, false
+	}
+	w0 := orig[idx]
+	targetColSpan = min(max(targetColSpan, MinWidgetCols), GridCols-w0.Col)
+	targetRowSpan = max(targetRowSpan, MinWidgetRows)
+
+	next := slices.Clone(orig)
+	wNew := w0
+	wNew.ColSpan = targetColSpan
+	wNew.RowSpan = targetRowSpan
+	next[idx] = wNew
+
+	// 水平方向处理
+	if targetColSpan > w0.ColSpan {
+		var pushRight func(items []Widget, j, needLeft int) ([]Widget, bool)
+		pushRight = func(items []Widget, j, needLeft int) ([]Widget, bool) {
+			if needLeft+MinWidgetCols > GridCols {
+				return nil, false
+			}
+			cur := items[j]
+			maxSpan := min(cur.ColSpan, GridCols-needLeft)
+			for span := maxSpan; span >= MinWidgetCols; span-- {
+				trial := slices.Clone(items)
+				trial[j].Col = needLeft
+				trial[j].ColSpan = span
+				var rightConflicts []int
+				for k := range trial {
+					if k == j || k == idx {
+						continue
+					}
+					if trial[k].Col >= cur.Col && WidgetsOverlap(trial[j], trial[k]) {
+						rightConflicts = append(rightConflicts, k)
+					}
+				}
+				slices.SortFunc(rightConflicts, func(a, b int) int {
+					if trial[a].Col != trial[b].Col {
+						return trial[a].Col - trial[b].Col
+					}
+					return a - b
+				})
+				ok := true
+				for _, k := range rightConflicts {
+					if !WidgetsOverlap(trial[j], trial[k]) {
+						continue
+					}
+					trial, ok = pushRight(trial, k, needLeft+span)
+					if !ok {
+						break
+					}
+				}
+				if ok && CanPlaceWidget(trial, trial[j], trial[j].ID) {
+					return trial, true
+				}
+			}
+			return nil, false
+		}
+
+		var conflicts []int
+		for j := range next {
+			if j == idx {
+				continue
+			}
+			if next[j].Col >= w0.Col && WidgetsOverlap(wNew, next[j]) {
+				conflicts = append(conflicts, j)
+			}
+		}
+		slices.SortFunc(conflicts, func(a, b int) int {
+			if next[a].Col != next[b].Col {
+				return next[a].Col - next[b].Col
+			}
+			return a - b
+		})
+		for _, j := range conflicts {
+			if !WidgetsOverlap(next[idx], next[j]) {
+				continue
+			}
+			var ok bool
+			next, ok = pushRight(next, j, next[idx].Col+next[idx].ColSpan)
+			if !ok {
+				return nil, false
+			}
+		}
+	} else if targetColSpan < w0.ColSpan {
+		oldRight := w0.Col + w0.ColSpan
+		newRight := wNew.Col + wNew.ColSpan
+		for j := range next {
+			if j == idx {
+				continue
+			}
+			if orig[j].Col == oldRight && rowOverlap(w0, orig[j]) {
+				candJ := next[j]
+				candJ.Col = newRight
+				candJ.ColSpan = (orig[j].Col + orig[j].ColSpan) - newRight
+				if CanPlaceWidget(next, candJ, candJ.ID) {
+					next[j] = candJ
+				}
+			}
+		}
+	}
+
+	// 垂直方向处理：向下扩大时级联推挤下方重叠模块
+	if targetRowSpan > w0.RowSpan {
+		changed := true
+		for changed {
+			changed = false
+			for i := range next {
+				for k := range next {
+					if k == i || k == idx {
+						continue
+					}
+					if next[k].Row >= next[i].Row && WidgetsOverlap(next[i], next[k]) {
+						target := next[i].Row + next[i].RowSpan
+						if next[k].Row < target {
+							next[k].Row = target
+							changed = true
+						}
+					}
+				}
+			}
+		}
+	}
+
+	for _, w := range next {
+		if !CanPlaceWidget(next, w, w.ID) {
+			return nil, false
+		}
+	}
+	return next, true
 }
 
 func CanPlaceWidget(items []Widget, candidate Widget, ignoreID string) bool {

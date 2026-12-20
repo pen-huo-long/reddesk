@@ -191,6 +191,23 @@ func TestDashboardWidgetsAndSessionExpiry(t *testing.T) {
 	if !m.UpdateWidgetLayout("builtin:authored", 6, 2, 6, 3) {
 		t.Fatal("valid non-overlapping widget layout should succeed")
 	}
+	// ApplyWidgetsLayout 拒绝重叠，允许合法组合
+	badLayout := []store.Widget{
+		{ID: "builtin:assigned", Kind: store.WidgetAssigned, Title: "指派给我的问题", Col: 0, Row: 0, ColSpan: 8, RowSpan: 4},
+		{ID: "builtin:week_time", Kind: store.WidgetWeekTime, Title: "本周工时", Col: 6, Row: 0, ColSpan: 6, RowSpan: 2},
+		{ID: "builtin:authored", Kind: store.WidgetAuthored, Title: "我创建的问题", Col: 6, Row: 2, ColSpan: 6, RowSpan: 3},
+	}
+	if m.ApplyWidgetsLayout(badLayout) {
+		t.Fatal("ApplyWidgetsLayout must reject overlapping widgets")
+	}
+	goodLayout := []store.Widget{
+		{ID: "builtin:assigned", Kind: store.WidgetAssigned, Title: "指派给我的问题", Col: 0, Row: 0, ColSpan: 8, RowSpan: 4},
+		{ID: "builtin:week_time", Kind: store.WidgetWeekTime, Title: "本周工时", Col: 8, Row: 0, ColSpan: 4, RowSpan: 2},
+		{ID: "builtin:authored", Kind: store.WidgetAuthored, Title: "我创建的问题", Col: 8, Row: 2, ColSpan: 4, RowSpan: 3},
+	}
+	if !m.ApplyWidgetsLayout(goodLayout) {
+		t.Fatal("ApplyWidgetsLayout should save valid non-overlapping layout")
+	}
 	if !m.RemoveWidget("builtin:authored") || len(m.Widgets) != 2 {
 		t.Fatalf("remove widget failed: %+v", m.Widgets)
 	}

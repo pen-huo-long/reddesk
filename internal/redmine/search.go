@@ -122,8 +122,9 @@ func (q *Query) UnmarshalJSON(data []byte) error {
 }
 
 type Row struct {
-	ID                                                int
-	Title, Project, Kind, State, Owner, Updated, Wiki string
+	ID                                                          int
+	Title, Project, Kind, State, Priority, Owner, Updated, Wiki string
+	Progress                                                    int
 }
 
 func (r Row) Key() string {
@@ -134,7 +135,17 @@ func (r Row) Key() string {
 }
 
 func summary(x Issue) Row {
-	return Row{ID: x.ID, Title: x.Subject, Project: x.Project.Name, Kind: x.Tracker.Name, State: x.Status.Name, Owner: x.Assignee.Name, Updated: x.Updated}
+	return Row{
+		ID:       x.ID,
+		Title:    x.Subject,
+		Project:  x.Project.Name,
+		Kind:     x.Tracker.Name,
+		State:    x.Status.Name,
+		Priority: x.Priority.Name,
+		Owner:    x.Assignee.Name,
+		Updated:  x.Updated,
+		Progress: x.Progress,
+	}
 }
 
 type Page struct {

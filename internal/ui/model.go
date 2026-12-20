@@ -95,8 +95,8 @@ func config(ctx context.Context, base, key string, fixture *r.Client) app.Config
 		WindowControls: func() app.WindowControlsStyle {
 			return app.WindowControlsStyle{
 				Foreground:      gfx.RGB(51, 65, 85),
-				Hover:           gfx.RGBA(15, 23, 42, 24),
-				Pressed:         gfx.RGBA(15, 23, 42, 42),
+				Hover:           gfx.RGBA(15, 23, 42, 0.10),
+				Pressed:         gfx.RGBA(15, 23, 42, 0.18),
 				Close:           gfx.RGB(220, 53, 69),
 				CloseForeground: theme.White,
 			}

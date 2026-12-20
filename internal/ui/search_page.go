@@ -145,29 +145,5 @@ func (m *model) searchBucketView(target string, b *workbench.SearchBucket) {
 }
 
 func (m *model) searchResultRow(row r.Row) {
-	label := row.Title
-	if row.ID > 0 {
-		label = fmt.Sprintf("#%d %s", row.ID, row.Title)
-	}
-	btn := components.HoverCard(v.ButtonBase(label).FillWidth().Background(theme.Faint).Radius(8).Pad(12)).Children(func() {
-		v.Column().FillWidth().Gap(4).Children(func() {
-			components.Row(func() {
-				tag := row.Kind
-				if row.ID > 0 {
-					tag += fmt.Sprintf("  #%d", row.ID)
-				}
-				v.Text(tag).FontSize(13).Bold().Color(theme.Accent)
-				v.Spacer()
-				components.Small(date(row.Updated))
-			})
-			v.Text(row.Title).FillWidth().Ellipsis().Bold()
-			meta := strings.Join(nonempty(row.State, row.Project, row.Owner), "   ·   ")
-			if meta != "" {
-				components.Small(meta)
-			}
-		})
-	})
-	if btn.Clicked() {
-		m.OpenRow(row, false)
-	}
+	m.issueRowCard(row, theme.Faint)
 }

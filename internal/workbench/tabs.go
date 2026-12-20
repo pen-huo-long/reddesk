@@ -267,7 +267,9 @@ func (m *Model) loadTab(t *Tab) {
 				t.Row.Project = issue.Project.Name
 				t.Row.Kind = issue.Tracker.Name
 				t.Row.State = issue.Status.Name
+				t.Row.Priority = issue.Priority.Name
 				t.Row.Owner = issue.Assignee.Name
+				t.Row.Progress = issue.Progress
 				t.Title = titleForRow(t.Row)
 			} else if t.Kind == TabWiki && wiki.Title != "" {
 				t.Row.Title = wiki.Title

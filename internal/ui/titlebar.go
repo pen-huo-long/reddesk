@@ -88,10 +88,11 @@ type tabStrip struct {
 	rects     []gfx.Rect
 	pending   tabStripEvent
 
-	pressKey string
-	pressX   float32
-	dragging bool
-	dragX    float32
+	pressKey    string
+	pressX      float32
+	pressOffset float32
+	dragging    bool
+	dragX       float32
 
 	handlers v.Handlers
 	drawFn   func(*v.DrawContext)
@@ -206,7 +207,7 @@ func (s *tabStrip) pointer(event gfx.PointerEvent) gfx.EventResult {
 		return gfx.EventResult{Repaint: true}
 	case gfx.PointerMove:
 		if s.pressKey != "" {
-			if !s.dragging && math.Abs(float64(event.X-s.pressX)) >= 6 {
+			if !s.dragging && math.Abs(float64(event.X-s.pressX)) >= 4 {
 				s.dragging = true
 			}
 			if s.dragging {
@@ -273,6 +274,11 @@ func (s *tabStrip) pointer(event gfx.PointerEvent) gfx.EventResult {
 				s.pressKey = tab.Key
 				s.pressX = event.X
 				s.dragX = event.X
+				if i < len(s.rects) {
+					s.pressOffset = event.X - s.rects[i].X
+				} else {
+					s.pressOffset = 0
+				}
 				s.dragging = false
 			}
 			s.pending = tabStripEvent{kind: tabActionActivate, key: tab.Key}
@@ -326,6 +332,46 @@ func (s *tabStrip) draw(d *v.DrawContext) {
 
 	endX := d.Rect.X
 	size := th.Metrics.FontSizeM
+	var dragTab *workbench.Tab
+	dragIdx := -1
+	var dragSlotRect gfx.Rect
+
+	drawTabBody := func(tab *workbench.Tab, r gfx.Rect, ink gfx.Color, weight float32, closeHovered bool) {
+		x := r.X + tabPadX
+		switch {
+		case tab.Permanent():
+			canvas.DrawIcon(tabHomeIcon, gfx.Rect{X: x, Y: r.Y + (r.Height-14)/2, Width: 14, Height: 14}, ink)
+			x += 14 + tabGap
+		case tab.Pinned:
+			canvas.DrawIcon(tabPinIcon, gfx.Rect{X: x, Y: r.Y + (r.Height-13)/2, Width: 13, Height: 13}, theme.Accent)
+			x += 13 + tabGap
+		}
+		labelW := r.Width - (x - r.X) - tabPadX
+		if !tab.Permanent() && !tab.Pinned {
+			labelW -= tabCloseSize + tabGap/2
+		}
+		title := tab.Title
+		if title == "" {
+			title = tab.Key
+		}
+		shown := canvas.FitLine(title, size, weight, max(labelW, 0))
+		canvas.Label(shown, gfx.Rect{X: x, Y: r.Y, Width: max(labelW, 0), Height: r.Height}, gfx.TextStyle{
+			Size: size, Weight: weight, Color: ink,
+		})
+		if !tab.Permanent() && !tab.Pinned {
+			btn := gfx.Rect{
+				X:      r.X + r.Width - tabPadX/2 - tabCloseSize,
+				Y:      r.Y + (r.Height-tabCloseSize)/2,
+				Width:  tabCloseSize,
+				Height: tabCloseSize,
+			}
+			if closeHovered {
+				canvas.Rounded(btn, 4, th.Hover)
+			}
+			canvas.DrawIcon(tabCloseIcon, gfx.Rect{X: btn.X + 3, Y: btn.Y + 3, Width: tabCloseSize - 6, Height: tabCloseSize - 6}, ink)
+		}
+	}
+
 	s.layout(canvas, th, d.Rect, func(i int, r gfx.Rect) {
 		tab := s.tabs[i]
 		s.rects = append(s.rects, r)
@@ -333,11 +379,25 @@ func (s *tabStrip) draw(d *v.DrawContext) {
 		selected := tab.Key == s.activeKey
 		hovered := s.hoverPart == 2*i || s.hoverPart == 2*i+1
 		draggingThis := s.dragging && s.pressKey == tab.Key
+		title := tab.Title
+		if title == "" {
+			title = tab.Key
+		}
 
 		if draggingThis {
-			canvas.Rounded(r, 7, theme.Blue)
-			canvas.RoundedBorder(r, 7, 1.5, theme.Accent, gfx.Color{})
-		} else if selected {
+			dragTab = tab
+			dragIdx = i
+			dragSlotRect = r
+			canvas.RoundedBorder(r, 7, 1, gfx.RGBA(66, 84, 196, 0.45), gfx.RGBA(231, 237, 255, 0.45))
+			canvas.HitWithOptions(parts.At(2*i), r, title, gfx.HitOptions{
+				Role:     gfx.RoleTab,
+				Selected: selected,
+				Cursor:   gfx.PointerCursorGrabbing,
+			})
+			return
+		}
+
+		if selected {
 			canvas.Rounded(r, 7, theme.White)
 			canvas.RoundedBorder(r, 7, 1, th.Border, gfx.Color{})
 		} else if hovered {
@@ -350,41 +410,16 @@ func (s *tabStrip) draw(d *v.DrawContext) {
 		} else if hovered {
 			ink = th.Foreground
 		}
-
-		x := r.X + tabPadX
-		switch {
-		case tab.Permanent():
-			canvas.DrawIcon(tabHomeIcon, gfx.Rect{X: x, Y: r.Y + (r.Height-14)/2, Width: 14, Height: 14}, ink)
-			x += 14 + tabGap
-		case tab.Pinned:
-			canvas.DrawIcon(tabPinIcon, gfx.Rect{X: x, Y: r.Y + (r.Height-13)/2, Width: 13, Height: 13}, theme.Accent)
-			x += 13 + tabGap
-		}
-
-		labelW := r.Width - (x - r.X) - tabPadX
-		if !tab.Permanent() && !tab.Pinned {
-			labelW -= tabCloseSize + tabGap/2
-		}
-		title := tab.Title
-		if title == "" {
-			title = tab.Key
-		}
 		weight := gfx.WeightMedium
 		if selected {
 			weight = gfx.WeightSemibold
 		}
-		shown := canvas.FitLine(title, size, weight, max(labelW, 0))
-		canvas.Label(shown, gfx.Rect{X: x, Y: r.Y, Width: max(labelW, 0), Height: r.Height}, gfx.TextStyle{
-			Size: size, Weight: weight, Color: ink,
-		})
-		tabCursor := gfx.PointerCursorHand
-		if draggingThis {
-			tabCursor = gfx.PointerCursorGrabbing
-		}
+		drawTabBody(tab, r, ink, weight, s.hoverPart == 2*i+1)
+
 		canvas.HitWithOptions(parts.At(2*i), r, title, gfx.HitOptions{
 			Role:     gfx.RoleTab,
 			Selected: selected,
-			Cursor:   tabCursor,
+			Cursor:   gfx.PointerCursorHand,
 		})
 		canvas.HoverHint(0, r, title, parts.At(2*i))
 
@@ -395,10 +430,6 @@ func (s *tabStrip) draw(d *v.DrawContext) {
 				Width:  tabCloseSize,
 				Height: tabCloseSize,
 			}
-			if s.hoverPart == 2*i+1 {
-				canvas.Rounded(btn, 4, th.Hover)
-			}
-			canvas.DrawIcon(tabCloseIcon, gfx.Rect{X: btn.X + 3, Y: btn.Y + 3, Width: tabCloseSize - 6, Height: tabCloseSize - 6}, ink)
 			canvas.HitWithOptions(parts.At(2*i+1), btn, "关闭 "+title, gfx.HitOptions{
 				Role:        gfx.RoleButton,
 				Description: title,
@@ -408,6 +439,19 @@ func (s *tabStrip) draw(d *v.DrawContext) {
 			})
 		}
 	})
+
+	if dragTab != nil && dragIdx >= 0 && len(s.rects) == len(s.tabs) {
+		low, high := s.moveBounds(dragIdx)
+		minX := s.rects[low].X
+		maxX := max(s.rects[high].X+s.rects[high].Width-dragSlotRect.Width, minX)
+		floatX := min(max(s.dragX-s.pressOffset, minX), maxX)
+		floatRect := gfx.Rect{X: floatX, Y: dragSlotRect.Y - 1, Width: dragSlotRect.Width, Height: dragSlotRect.Height}
+		shadow := gfx.Rect{X: floatRect.X, Y: floatRect.Y + 2, Width: floatRect.Width, Height: floatRect.Height}
+		canvas.Rounded(shadow, 7, gfx.RGBA(15, 23, 42, 0.14))
+		canvas.RoundedBorder(floatRect, 7, 1.5, theme.Accent, theme.White)
+		drawTabBody(dragTab, floatRect, theme.Accent, gfx.WeightSemibold, false)
+	}
+
 	if right := d.Rect.X + d.Rect.Width; endX < right {
 		canvas.MoveRegion(gfx.Rect{X: endX, Y: d.Rect.Y, Width: right - endX, Height: d.Rect.Height})
 	}

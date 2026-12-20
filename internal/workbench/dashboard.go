@@ -197,6 +197,23 @@ func (m *Model) UpdateWidgetLayout(id string, col, row, colSpan, rowSpan int) bo
 	return m.SaveWidgets(next)
 }
 
+func (m *Model) ApplyWidgetsLayout(items []store.Widget) bool {
+	if len(items) != len(m.Widgets) {
+		return false
+	}
+	known := make(map[string]bool, len(m.Widgets))
+	for _, w := range m.Widgets {
+		known[w.ID] = true
+	}
+	for _, w := range items {
+		if !known[w.ID] || !store.CanPlaceWidget(items, w, w.ID) {
+			return false
+		}
+		delete(known, w.ID)
+	}
+	return m.SaveWidgets(items)
+}
+
 func (m *Model) ResetWidgets() bool {
 	defaults := store.DefaultWidgets()
 	if !m.SaveWidgets(defaults) {

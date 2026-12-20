@@ -32,21 +32,21 @@ func Start() *Server {
 
 type object = map[string]any
 type record struct {
-	id, project, tracker, status, priority, owner int
-	title, description                            string
+	id, project, tracker, status, priority, owner, progress int
+	title, description                                      string
 }
 
 var issues = []record{
-	{8042, 1, 1, 1, 2, 1, "网络重连后进度未更新", "断线重连后进度仍停留在 68%，刷新后恢复。"},
-	{8031, 1, 2, 2, 1, 1, "验证快照清理逻辑（并行备份与恢复场景中跨多个节点处理异常退出、任务取消和资源回收后的重试与状态刷新）", "检查快照清理后的任务状态。"},
-	{8029, 1, 2, 1, 1, 1, "增加备份一致性检查", "验证增量备份的校验和。"},
-	{8026, 2, 1, 2, 2, 2, "资源池筛选异常", "切换项目后清空旧条件。"},
-	{7994, 1, 1, 3, 1, 1, "恢复任务事件重复", "重连时去重。"},
+	{8042, 1, 1, 1, 2, 1, 60, "网络重连后进度未更新", "断线重连后进度仍停留在 68%，刷新后恢复。"},
+	{8031, 1, 2, 2, 1, 1, 20, "验证快照清理逻辑（并行备份与恢复场景中跨多个节点处理异常退出、任务取消和资源回收后的重试与状态刷新）", "检查快照清理后的任务状态。"},
+	{8029, 1, 2, 1, 4, 1, 80, "增加备份一致性检查", "验证增量备份的校验和。"},
+	{8026, 2, 1, 2, 3, 2, 0, "资源池筛选异常", "切换项目后清空旧条件。"},
+	{7994, 1, 1, 3, 1, 1, 100, "恢复任务事件重复", "重连时去重。"},
 }
 var projects = []string{"示例项目", "基础设施"}
 var trackers = []string{"Bug", "Task"}
 var states = []string{"处理中", "新建", "已关闭"}
-var priorities = []string{"普通", "高"}
+var priorities = []string{"普通", "高", "紧急", "低"}
 var people = []string{"林舟", "周宁"}
 
 const wikiTitle = "恢复排障手册"
@@ -67,7 +67,7 @@ func (x record) json() object {
 		"author": ref(2, people[1]), "assigned_to": ref(x.owner, people[x.owner-1]),
 		"fixed_version": ref(1, "v2.1"), "category": ref(1, "网络"),
 		"created_on": "2026-12-15T01:30:00Z", "updated_on": "2026-12-18T02:20:00Z",
-		"done_ratio": 60, "estimated_hours": 5, "spent_hours": 3,
+		"done_ratio": x.progress, "estimated_hours": 5, "spent_hours": 3,
 		"custom_fields": []object{{"name": "分支名称", "value": fmt.Sprintf("feature/demo-%d", x.id)}},
 		"journals": []object{
 			{"id": 1, "user": ref(2, people[1]), "notes": "", "created_on": "2026-12-17T08:10:00Z",

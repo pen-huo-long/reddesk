@@ -70,3 +70,49 @@ func TestWorkspaceGridOverlapAndNormalize(t *testing.T) {
 		t.Fatalf("normalized widgets still overlap: %+v", norm)
 	}
 }
+
+func TestResolveWidgetResize(t *testing.T) {
+	// 1. 右侧有空位：扩大左侧模块将右侧模块向右推动（保持原宽度）
+	withSpace := []Widget{
+		{ID: "left", Kind: WidgetAssigned, Col: 0, Row: 0, ColSpan: 4, RowSpan: 3},
+		{ID: "right", Kind: WidgetWeekTime, Col: 4, Row: 0, ColSpan: 4, RowSpan: 2},
+	}
+	got, ok := ResolveWidgetResize(withSpace, "left", 6, 3)
+	if !ok || got[0].ColSpan != 6 || got[1].Col != 6 || got[1].ColSpan != 4 {
+		t.Fatalf("expected right widget pushed to col 6 keeping span 4: ok=%v got=%+v", ok, got)
+	}
+
+	// 2. 右侧触底：扩大左侧模块自动压缩右侧模块；拖回原宽完全复原；再拖窄右侧跟着拉宽
+	touchEdge := DefaultWidgets() // left: (0,0,6,4), right: (6,0,6,2)
+	got, ok = ResolveWidgetResize(touchEdge, "builtin:assigned", 8, 4)
+	if !ok || got[0].ColSpan != 8 || got[1].Col != 8 || got[1].ColSpan != 4 {
+		t.Fatalf("expected right widget shrunk to (8,4): ok=%v got=%+v", ok, got)
+	}
+	restored, ok := ResolveWidgetResize(touchEdge, "builtin:assigned", 6, 4)
+	if !ok || restored[1].Col != 6 || restored[1].ColSpan != 6 {
+		t.Fatalf("expected right widget restored to (6,6): ok=%v got=%+v", ok, restored)
+	}
+	wider, ok := ResolveWidgetResize(touchEdge, "builtin:assigned", 4, 4)
+	if !ok || wider[0].ColSpan != 4 || wider[1].Col != 4 || wider[1].ColSpan != 8 {
+		t.Fatalf("expected right widget expanded to (4,8): ok=%v got=%+v", ok, wider)
+	}
+
+	// 3. 挤压到低于 MinWidgetCols 时拒绝
+	if _, ok := ResolveWidgetResize(touchEdge, "builtin:assigned", 10, 4); ok {
+		t.Fatal("expected resize rejected when neighbor would shrink below MinWidgetCols")
+	}
+
+	// 4. 向下扩大推挤下方模块，拖回后还原
+	vertical := []Widget{
+		{ID: "top", Kind: WidgetAssigned, Col: 0, Row: 0, ColSpan: 6, RowSpan: 2},
+		{ID: "bottom", Kind: WidgetAuthored, Col: 0, Row: 2, ColSpan: 6, RowSpan: 2},
+	}
+	down, ok := ResolveWidgetResize(vertical, "top", 6, 4)
+	if !ok || down[1].Row != 4 {
+		t.Fatalf("expected bottom widget pushed down to row 4: ok=%v got=%+v", ok, down)
+	}
+	up, ok := ResolveWidgetResize(vertical, "top", 6, 2)
+	if !ok || up[1].Row != 2 {
+		t.Fatalf("expected bottom widget restored to row 2: ok=%v got=%+v", ok, up)
+	}
+}

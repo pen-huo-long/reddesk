@@ -88,9 +88,34 @@ func TestTitlebarAndDashboard(t *testing.T) {
 		}
 	}
 
-	// 2. 自定义方格布局（无旧版“工作台模块配置”）：添加模块、检查编辑器控件与光标、移除模块
+	// 验证工单条目包含优先级、完成度且任务号与任务名同一行
+	expect("高")
+	expect("60%")
+	snap := w.Snapshot()
+	var yID, yTitle float32
+	var foundID, foundTitle bool
+	for _, tx := range snap.Texts {
+		if tx.Value == "#8042" {
+			yID = tx.Bounds.Y
+			foundID = true
+		}
+		if tx.Value == "网络重连后进度未更新" {
+			yTitle = tx.Bounds.Y
+			foundTitle = true
+		}
+	}
+	if !foundID || !foundTitle {
+		t.Fatalf("missing #8042 or subject text in snapshot: id=%v title=%v", foundID, foundTitle)
+	}
+	if math.Abs(float64(yID-yTitle)) > 4 {
+		t.Fatalf("expected #8042 and title on same row, got yID=%v yTitle=%v", yID, yTitle)
+	}
+
+	// 2. 自定义方格布局（无旧版“工作台模块配置”）：保留模块内容可见、拖拽缩放冲突推挤/压缩与还原、添加/移除模块
 	click("自定义布局")
 	expect("拖动模块移动位置")
+	expect("网络重连后进度未更新")
+	expect("7 h")
 	for _, tx := range w.Snapshot().Texts {
 		if tx.Value == "工作台模块配置" {
 			t.Fatalf("legacy customizePanel should be replaced by grid editor")
@@ -99,6 +124,39 @@ func TestTitlebarAndDashboard(t *testing.T) {
 	if h, err := w.Locate("自定义布局"); err == nil && h.Cursor != gfx.PointerCursorHand {
 		t.Fatalf("clickable button should use PointerCursorHand")
 	}
+
+	// 验证缩放冲突联动：右拖“指派给我的问题”压缩右侧“本周工时”，再左拖还原
+	wtBefore, err := w.Locate("移动 本周工时")
+	check(err)
+	resizeHit, err := w.Locate("缩放 指派给我的问题")
+	check(err)
+	step := wtBefore.Bounds.Width / 6
+	rx := resizeHit.Bounds.X + resizeHit.Bounds.Width/2
+	ry := resizeHit.Bounds.Y + resizeHit.Bounds.Height/2
+	check(w.Press(rx, ry))
+	check(w.Move(rx+step*2, ry))
+	check(w.Release(rx+step*2, ry))
+	check(w.Frame())
+	wtShrunk, err := w.Locate("移动 本周工时")
+	check(err)
+	if wtShrunk.Bounds.Width >= wtBefore.Bounds.Width-10 {
+		t.Fatalf("expected 本周工时 to shrink when left widget resized right: before=%v after=%v", wtBefore.Bounds.Width, wtShrunk.Bounds.Width)
+	}
+	// 拖回原位应联动恢复
+	resizeHit2, err := w.Locate("缩放 指派给我的问题")
+	check(err)
+	rx2 := resizeHit2.Bounds.X + resizeHit2.Bounds.Width/2
+	ry2 := resizeHit2.Bounds.Y + resizeHit2.Bounds.Height/2
+	check(w.Press(rx2, ry2))
+	check(w.Move(rx2-step*2, ry2))
+	check(w.Release(rx2-step*2, ry2))
+	check(w.Frame())
+	wtBack, err := w.Locate("移动 本周工时")
+	check(err)
+	if math.Abs(float64(wtBack.Bounds.Width-wtBefore.Bounds.Width)) > 10 {
+		t.Fatalf("expected 本周工时 restored when dragged back: before=%v restored=%v", wtBefore.Bounds.Width, wtBack.Bounds.Width)
+	}
+
 	click("+ 添加模块")
 	click("我创建的问题")
 	expect("我创建的问题")
@@ -262,10 +320,22 @@ func TestTabsLifecycleAndCleanup(t *testing.T) {
 		t.Fatalf("expected tab hover tooltip with full title, got %q (want substring from %q)", tipText, fullTitle8031)
 	}
 
-	// 拖拽标签 #8031 到 #8042 左侧，验证左右拖动调整顺序
+	// 拖拽标签 #8031 到 #8042 左侧，验证拖动中间态抓手光标与左右拖动调整顺序
 	hit8042, err := w.Locate("#8042 网络重连后进度未更新")
 	check(err)
 	check(w.Press(hit8031.Bounds.X+hit8031.Bounds.Width/2, hit8031.Bounds.Y+hit8031.Bounds.Height/2))
+	check(w.Move(hit8031.Bounds.X+hit8031.Bounds.Width/2-12, hit8031.Bounds.Y+hit8031.Bounds.Height/2))
+	check(w.Frame())
+	sawGrabbing := false
+	for _, h := range w.Snapshot().Hits {
+		if h.Role == gfx.RoleTab && strings.HasPrefix(h.Label, "#8031") && h.Cursor == gfx.PointerCursorGrabbing {
+			sawGrabbing = true
+			break
+		}
+	}
+	if !sawGrabbing {
+		t.Fatal("expected dragging tab to show PointerCursorGrabbing intermediate state")
+	}
 	check(w.Move(hit8042.Bounds.X+10, hit8042.Bounds.Y+hit8042.Bounds.Height/2))
 	check(w.Release(hit8042.Bounds.X+10, hit8042.Bounds.Y+hit8042.Bounds.Height/2))
 	check(w.Frame())

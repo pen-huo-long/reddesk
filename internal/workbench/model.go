@@ -76,7 +76,7 @@ func (b *SearchBucket) FilteredRows(local string) []r.Row {
 	b.filtered = nil
 	term := strings.ToLower(strings.TrimSpace(local))
 	for _, x := range b.Rows {
-		text := strings.Join([]string{x.Title, x.Owner, x.State, x.Project, x.Kind}, " ")
+		text := strings.Join([]string{x.Title, x.Owner, x.State, x.Priority, x.Project, x.Kind}, " ")
 		if x.ID != 0 {
 			text += " #" + strconv.Itoa(x.ID)
 		}
