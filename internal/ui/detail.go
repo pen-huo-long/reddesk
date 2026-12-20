@@ -102,6 +102,77 @@ func nonempty(ss ...string) []string {
 	return slices.DeleteFunc(ss, func(s string) bool { return s == "" })
 }
 
+func isBranchFieldName(name string) bool {
+	return strings.TrimSpace(name) == "分支名称"
+}
+
+func isMultiAssigneeFieldName(name string) bool {
+	s := strings.TrimSpace(name)
+	return s == "指派给(多人)" || s == "指派给（多人）"
+}
+
+func (m *model) formatMultiAssigneeValue(x *r.Issue, raw any) string {
+	var items []string
+	switch v := raw.(type) {
+	case nil:
+		return ""
+	case []any:
+		for _, el := range v {
+			if s := strings.TrimSpace(fmt.Sprint(el)); s != "" {
+				items = append(items, s)
+			}
+		}
+	case []string:
+		for _, s := range v {
+			if t := strings.TrimSpace(s); t != "" {
+				items = append(items, t)
+			}
+		}
+	default:
+		if s := strings.TrimSpace(fmt.Sprint(v)); s != "" {
+			for _, part := range strings.Split(strings.NewReplacer("、", ",", "，", ",").Replace(s), ",") {
+				if t := strings.TrimSpace(part); t != "" {
+					items = append(items, t)
+				}
+			}
+		}
+	}
+	if len(items) == 0 {
+		return ""
+	}
+	known := make(map[int]string)
+	if x != nil {
+		if x.Assignee.ID > 0 && x.Assignee.Name != "" {
+			known[x.Assignee.ID] = x.Assignee.Name
+		}
+		if x.Author.ID > 0 && x.Author.Name != "" {
+			known[x.Author.ID] = x.Author.Name
+		}
+		for _, w := range x.Watchers {
+			if w.ID > 0 && w.Name != "" {
+				known[w.ID] = w.Name
+			}
+		}
+		for _, j := range x.Journals {
+			if j.User.ID > 0 && j.User.Name != "" {
+				known[j.User.ID] = j.User.Name
+			}
+		}
+	}
+	resolved := make([]string, 0, len(items))
+	for _, it := range items {
+		if id, err := strconv.Atoi(it); err == nil && id > 0 {
+			name := m.resolveAssigneeName(id, known[id])
+			if name != "" && name != fmt.Sprintf("#%d", id) {
+				resolved = append(resolved, name)
+				continue
+			}
+		}
+		resolved = append(resolved, it)
+	}
+	return strings.Join(resolved, "、")
+}
+
 func (m *model) richContextFor(tab *workbench.Tab) richContext {
 	baseURL := m.Base
 	if c := m.MediaClient(); c != nil {
@@ -344,11 +415,39 @@ func (m *model) contentView(tab *workbench.Tab) {
 					return
 				}
 
-				// 1. 统一属性卡片：默认展示关键字段，其余收纳至可展开/收起的「详细属性」
+				// 1. 统一属性卡片：默认展示关键字段（含分支名称及有值的指派给多人），其余收纳至「详细属性」
 				type attrItem struct {
 					k string
 					v any
 				}
+				var branchField *r.Ref
+				var multiField *r.Ref
+				var detailFields []r.Ref
+				for i := range x.Fields {
+					f := x.Fields[i]
+					switch {
+					case branchField == nil && isBranchFieldName(f.Name):
+						cp := f
+						branchField = &cp
+					case multiField == nil && isMultiAssigneeFieldName(f.Name):
+						cp := f
+						multiField = &cp
+					default:
+						detailFields = append(detailFields, f)
+					}
+				}
+				var primaryExtra []attrItem
+				if branchField != nil {
+					primaryExtra = append(primaryExtra, attrItem{branchField.Name, branchField.Value})
+				}
+				if multiField != nil {
+					if mv := m.formatMultiAssigneeValue(x, multiField.Value); mv != "" {
+						primaryExtra = append(primaryExtra, attrItem{multiField.Name, mv})
+					} else {
+						detailFields = append(detailFields, *multiField)
+					}
+				}
+
 				var extraAttrs []attrItem
 				extraAttrs = append(extraAttrs, attrItem{"开始日期", x.Start})
 				if x.Category.Name != "" {
@@ -367,13 +466,20 @@ func (m *model) contentView(tab *workbench.Tab) {
 				if len(x.Watchers) > 0 {
 					extraAttrs = append(extraAttrs, attrItem{"关注者", names(x.Watchers)})
 				}
-				extraCount := len(extraAttrs) + len(x.Fields)
+				extraCount := len(extraAttrs) + len(detailFields)
 
 				v.Column().FillWidth().Background(theme.Faint).Radius(9).Pad(14).Gap(9).Children(func() {
 					pair("状态", x.Status.Name, "优先级", x.Priority.Name)
 					pair("指派给", x.Assignee.Name, "目标版本", x.Version.Name)
 					pair("% 完成", fmt.Sprintf("%d%%", x.Progress), "计划完成日期", x.Due)
 					pair("耗时", formatSpentText(x.Spent, x.TotalSpent), "预期时间", hours(x.Estimate))
+					for i := 0; i < len(primaryExtra); i += 2 {
+						if i+1 < len(primaryExtra) {
+							pair(primaryExtra[i].k, primaryExtra[i].v, primaryExtra[i+1].k, primaryExtra[i+1].v)
+						} else {
+							attr(primaryExtra[i].k, primaryExtra[i].v)
+						}
+					}
 
 					if extraCount > 0 {
 						components.Row(func() {
@@ -398,13 +504,13 @@ func (m *model) contentView(tab *workbench.Tab) {
 								attr(extraAttrs[i].k, extraAttrs[i].v)
 							}
 						}
-						if len(x.Fields) > 0 {
+						if len(detailFields) > 0 {
 							v.Divider()
-							for i := 0; i < len(x.Fields); i += 2 {
-								if i+1 < len(x.Fields) {
-									pair(x.Fields[i].Name, x.Fields[i].Value, x.Fields[i+1].Name, x.Fields[i+1].Value)
+							for i := 0; i < len(detailFields); i += 2 {
+								if i+1 < len(detailFields) {
+									pair(detailFields[i].Name, detailFields[i].Value, detailFields[i+1].Name, detailFields[i+1].Value)
 								} else {
-									attr(x.Fields[i].Name, x.Fields[i].Value)
+									attr(detailFields[i].Name, detailFields[i].Value)
 								}
 							}
 						}

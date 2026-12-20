@@ -35,20 +35,24 @@ func isImageFilename(name string) bool {
 	}
 }
 
-// LocalImages returns preview image bytes from draft attachments keyed by filename.
+// LocalImages returns preview image bytes from draft attachments keyed by filename
+// together with a stable content signature so caches invalidate on replacement.
 func LocalImages(list []DraftAttachment) (map[string][]byte, int) {
 	var out map[string][]byte
-	count := 0
+	sig := 0
 	for _, a := range list {
 		if len(a.PreviewData) > 0 && a.Filename != "" {
 			if out == nil {
 				out = make(map[string][]byte)
 			}
 			out[a.Filename] = a.PreviewData
-			count++
+			sig = sig*31 + int(a.ID)*17 + len(a.PreviewData)
+			if sig == 0 {
+				sig = len(a.PreviewData)
+			}
 		}
 	}
-	return out, count
+	return out, sig
 }
 
 func hasUploading(list []DraftAttachment) bool {
@@ -223,13 +227,33 @@ func (m *Model) startUploadFor(attachments func() *[]DraftAttachment, id uint64,
 				err = errors.New("读取文件内容失败")
 			}
 		}
-		var tok r.UploadToken
-		if err == nil {
-			tok, err = c.UploadAttachment(ctx, filepath.Base(filePath), data)
-		}
 		var previewBytes []byte
 		if isImageFilename(filePath) && len(data) > 0 && len(data) <= 12<<20 {
 			previewBytes = data
+			// 先回填本地预览字节，不等网络上传完成即可在编辑预览中显示
+			size := info.Size()
+			post(func() {
+				if m.client != c {
+					return
+				}
+				listPtr := attachments()
+				if listPtr == nil {
+					return
+				}
+				list := *listPtr
+				idx := slices.IndexFunc(list, func(a DraftAttachment) bool { return a.ID == id })
+				if idx < 0 {
+					return
+				}
+				if list[idx].Size == 0 {
+					list[idx].Size = size
+				}
+				list[idx].PreviewData = previewBytes
+			})
+		}
+		var tok r.UploadToken
+		if err == nil {
+			tok, err = c.UploadAttachment(ctx, filepath.Base(filePath), data)
 		}
 		post(func() {
 			if m.client != c {

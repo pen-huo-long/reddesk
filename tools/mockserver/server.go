@@ -122,6 +122,7 @@ func newMockState() *mockState {
 		customFields: []object{
 			{"id": 10, "name": "分支名称", "value": "feature/demo-8042"},
 			{"id": 11, "name": "测试任务类型", "value": "功能测试"},
+			{"id": 13, "name": "指派给(多人)", "multiple": true, "value": []any{"1", "2"}},
 		},
 		attachments: []object{
 			{"id": 17, "filename": "progress.png"},

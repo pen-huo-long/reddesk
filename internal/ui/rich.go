@@ -26,7 +26,7 @@ var (
 	textileBC      = regexp.MustCompile(`^bc(?:\.|\([^()]*\)\.)\s+(.*)$`)
 	mdRuleLine     = regexp.MustCompile(`^(?:---+|\*\*\*+|___+)$`)
 	mdOrderedLine  = regexp.MustCompile(`^[0-9]+[.)]\s+`)
-	textileImage   = regexp.MustCompile(`(?i)!(?:(?:[<>=]|\{[^{}!]*\}|\([^()!]*\)|\[[^\[\]!]*\]|\s)+\.?\s*)?((?:[^!\n]+\.(?:png|jpe?g|gif|mp4|mov|webm|mkv|avi|m4v)|[^!\s]*/attachments/(?:download/|thumbnail/)?[0-9]+)(?:\?[^!\s]*)?)(?:\([^!]*\))?\s*!(?::https?://[^\s]+)?`)
+	textileImage   = regexp.MustCompile(`(?i)!(?:(?:[<>=]|\{[^{}!]*\}|\([^()!]*\)|\[[^\[\]!]*\]|\s)+\.?\s*)?((?:[^!\n]+\.(?:png|jpe?g|gif|webp|mp4|mov|webm|mkv|avi|m4v)|[^!\s]*/attachments/(?:download/|thumbnail/)?[0-9]+)(?:\?[^!\s]*)?)(?:\([^!]*\))?\s*!(?::https?://[^\s]+)?`)
 	attachmentPath = regexp.MustCompile(`(?:^|/)attachments/(?:download/|thumbnail/)?([0-9]+)(?:/[^/]*)?$`)
 	textileCode    = regexp.MustCompile(`@([^@\n]+)@`)
 	textileBold    = regexp.MustCompile(`(^|[[:space:]\(（\[【])\*([^*\n]+)\*([[:space:]\)）\]】，。；：、,.!?;:]|$)`)
@@ -1134,8 +1134,10 @@ type richDocument struct {
 	ctxKey      string
 	rawSrc      string
 	images      map[int]bool
+	attachments []r.Attachment
 	localBitMap map[string]gfx.Bitmap
 	localImgs   map[string][]byte
+	localVer    int
 	sel         v.TextSelection
 	controlID   gfx.ID
 	menuOpen    bool
@@ -1207,11 +1209,13 @@ func (m *model) rich(state *tabViewState, id, src string, ctx richContext, attac
 			ctxKey:      ck,
 			rawSrc:      src,
 			images:      make(map[int]bool),
+			attachments: attachments,
 			localBitMap: make(map[string]gfx.Bitmap),
 			localImgs:   ctx.localImages,
+			localVer:    ctx.localVer,
 		}
 		doc.Style.Image = func(dest string) (gfx.Bitmap, bool) {
-			if a, ok := inlineImage(dest, m.Base, attachments); ok {
+			if a, ok := inlineImage(dest, m.Base, doc.attachments); ok {
 				doc.images[a.ID] = true
 				p := m.previewFor(state, a)
 				return p.bitmap, p.bitmap.Width > 0
@@ -1221,14 +1225,18 @@ func (m *model) rich(state *tabViewState, id, src string, ctx richContext, attac
 				if decoded, err := url.PathUnescape(name); err == nil {
 					name = decoded
 				}
-				if bm, ok := doc.localBitMap[name]; ok {
+				cacheKey := strings.ToLower(name)
+				if bm, ok := doc.localBitMap[cacheKey]; ok {
 					return bm, bm.Width > 0
 				}
 				for fname, raw := range doc.localImgs {
 					if strings.EqualFold(fname, name) && len(raw) > 0 {
 						bm, err := decodePicture(raw)
 						if err == nil {
-							doc.localBitMap[name] = bm
+							m.localBitmapSeq++
+							bm.ID = (1 << 60) | m.localBitmapSeq
+							bm.Version = 1
+							doc.localBitMap[cacheKey] = bm
 							return bm, bm.Width > 0
 						}
 					}
@@ -1311,11 +1319,17 @@ func (m *model) rich(state *tabViewState, id, src string, ctx richContext, attac
 			return gfx.EventResult{}
 		}
 		state.read.docs[id] = doc
-	} else if doc.ctxKey != ck || doc.rawSrc != src {
+	} else if doc.ctxKey != ck || doc.rawSrc != src || len(doc.attachments) != len(attachments) {
 		doc.ctxKey = ck
 		doc.rawSrc = src
-		doc.localImgs = ctx.localImages
+		doc.attachments = attachments
+		if doc.localVer != ctx.localVer {
+			doc.localVer = ctx.localVer
+			doc.localImgs = ctx.localImages
+			clear(doc.localBitMap)
+		}
 		doc.Source = markupWithContext(src, ctx)
+		doc.Relayout()
 	}
 	h := max(float32(24), doc.Height())
 	imageCount := len(doc.images)

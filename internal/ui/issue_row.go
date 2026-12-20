@@ -76,14 +76,12 @@ func (m *model) issueRowCard(row r.Row, bg gfx.Color) {
 	}
 	btn := components.HoverCard(v.ButtonBase(label).FillWidth().Background(bg).Radius(7).PadX(10).PadY(8)).Children(func() {
 		v.Column().FillWidth().Gap(5).Children(func() {
-			// 第 1 行：定宽类型徽章 + 定宽任务号 + 任务名
+			// 第 1 行：定宽无背景类型文字 + 定宽任务号 + 任务名
 			v.Row().FillWidth().Items(v.Center).Gap(8).Children(func() {
-				v.Row().Width(rowBadgeWidth).Shrink(0).Items(v.Center).Justify(v.Center).Children(func() {
+				v.Row().Width(rowBadgeWidth).Shrink(0).Items(v.Center).Children(func() {
 					if row.Kind != "" {
-						kbg, kfg := trackerBadgeStyle(row.Kind)
-						v.Row().FillWidth().Background(kbg).Radius(4).PadX(4).PadY(1).Items(v.Center).Justify(v.Center).Children(func() {
-							v.Text(row.Kind).FontSize(11).Bold().Color(kfg).Ellipsis()
-						})
+						_, kfg := trackerBadgeStyle(row.Kind)
+						v.Text(row.Kind).FontSize(12).Bold().Color(kfg).Ellipsis()
 					}
 				})
 				if row.Wiki == "" {

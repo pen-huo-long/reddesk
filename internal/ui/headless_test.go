@@ -497,17 +497,21 @@ func TestRichReadingAndDetails(t *testing.T) {
 	if math.Abs(float64(xPrio-xDue)) > 0.5 {
 		t.Fatalf("second column not aligned: 优先级 X=%v, 计划完成日期 X=%v", xPrio, xDue)
 	}
+	// 分支名称与有值的指派给(多人)直接在主要属性展示，并解析出成员姓名
+	expect("分支名称")
+	expect("指派给(多人)")
+	expect("林舟、周宁")
 	for _, tx := range snap.Texts {
-		if tx.Value == "开始日期" || tx.Value == "分支名称" {
+		if tx.Value == "开始日期" || tx.Value == "测试任务类型" {
 			t.Fatalf("detail attribute %q should be hidden under collapsed 详细属性 by default", tx.Value)
 		}
 	}
 	check(w.ClickLabel("展开详细属性"))
 	expect("开始日期")
-	expect("分支名称")
+	expect("测试任务类型")
 	check(w.ClickLabel("收起详细属性"))
 	for _, tx := range w.Snapshot().Texts {
-		if tx.Value == "开始日期" || tx.Value == "分支名称" {
+		if tx.Value == "开始日期" || tx.Value == "测试任务类型" {
 			t.Fatalf("detail attribute %q should collapse again", tx.Value)
 		}
 	}
@@ -888,10 +892,25 @@ func TestCommentPreviewUploadAndSubmit(t *testing.T) {
 	expect("编辑+预览")
 	expect("添加附件")
 
-	// 使用 Textile 工具栏按钮 + 编辑+预览分栏模式
+	// 使用 Textile 工具栏按钮 + 编辑+预览分栏模式，并验证右下角拖动调整高度
 	click("工具 B 评论")
 	click("分栏模式 评论")
 	expect("粗体")
+	areaBefore, err := w.Locate("评论内容")
+	check(err)
+	grip, err := w.Locate("调整高度 评论")
+	check(err)
+	gx := grip.Bounds.X + grip.Bounds.Width/2
+	gy := grip.Bounds.Y + grip.Bounds.Height/2
+	check(w.Press(gx, gy))
+	check(w.Move(gx, gy+80))
+	check(w.Release(gx, gy+80))
+	check(w.Frame())
+	areaAfter, err := w.Locate("评论内容")
+	check(err)
+	if areaAfter.Bounds.Height < areaBefore.Bounds.Height+60 {
+		t.Fatalf("expected editor height to grow after dragging resize handle: before=%v after=%v", areaBefore.Bounds.Height, areaAfter.Bounds.Height)
+	}
 
 	click("引用评论 8")
 	click("评论内容")
@@ -905,19 +924,32 @@ func TestCommentPreviewUploadAndSubmit(t *testing.T) {
 		return false
 	}, 3*time.Second))
 
-	// 剪贴板粘贴图片直接上传并插入预览
+	// 剪贴板粘贴图片直接上传并在预览中渲染出位图（12x12）
 	var pngBuf bytes.Buffer
 	pic := image.NewNRGBA(image.Rect(0, 0, 12, 12))
 	pic.Set(1, 1, color.NRGBA{40, 120, 220, 255})
 	check(png.Encode(&pngBuf, pic))
 	check(w.Driver().SetClipboardImage(pngBuf.Bytes()))
-	_, err := w.Driver().ShortcutChord(keymap.Primary, 'v')
+	_, err = w.Driver().ShortcutChord(keymap.Primary, 'v')
 	check(err)
 	check(w.Frame())
 	expect("clipboard-")
 	expect("已就绪")
 
-	// 剪贴板粘贴文件直接上传
+	// 剪贴板粘贴本地图片文件（16x10），立即解码预览
+	var localBuf bytes.Buffer
+	localPic := image.NewNRGBA(image.Rect(0, 0, 16, 10))
+	localPic.Set(2, 2, color.NRGBA{220, 80, 40, 255})
+	check(png.Encode(&localBuf, localPic))
+	pasteImg := filepath.Join(t.TempDir(), "pasted-local.png")
+	check(os.WriteFile(pasteImg, localBuf.Bytes(), 0o600))
+	w.Driver().SetClipboardFiles([]string{pasteImg})
+	_, err = w.Driver().ShortcutChord(keymap.Primary, 'v')
+	check(err)
+	check(w.Frame())
+	expect("pasted-local.png")
+
+	// 剪贴板粘贴普通文件直接上传
 	pasteFile := filepath.Join(t.TempDir(), "pasted.log")
 	check(os.WriteFile(pasteFile, []byte("pasted log"), 0o600))
 	w.Driver().SetClipboardFiles([]string{pasteFile})
@@ -934,9 +966,21 @@ func TestCommentPreviewUploadAndSubmit(t *testing.T) {
 	expect("verify.txt")
 	expect("已就绪")
 
-	// 预览评论渲染
+	// 预览评论渲染：确认两张粘贴图片均真实输出位图（BitmapWidth/Height）
 	click("预览模式 评论")
 	expect("补充确认：已复测通过。")
+	check(w.WaitFor(func(snap app.Snapshot) bool {
+		var sawClip, sawLocal bool
+		for _, l := range snap.Labels {
+			if l.BitmapWidth == 12 && l.BitmapHeight == 12 {
+				sawClip = true
+			}
+			if l.BitmapWidth == 16 && l.BitmapHeight == 10 {
+				sawLocal = true
+			}
+		}
+		return sawClip && sawLocal
+	}, 3*time.Second))
 
 	// 发送评论并确认刷新后的计数与内容
 	click("发送评论")
@@ -944,7 +988,7 @@ func TestCommentPreviewUploadAndSubmit(t *testing.T) {
 	expect("评论  8")
 	expect("补充确认：已复测通过。")
 	click("详情")
-	expect("附件 (6)")
+	expect("附件 (7)")
 }
 
 func TestEditIssueConflictAndTimeEntry(t *testing.T) {
@@ -1015,14 +1059,15 @@ func TestEditIssueConflictAndTimeEntry(t *testing.T) {
 	click("编辑计划完成日期")
 	click("清空日期 edit:due")
 	check(w.Frame())
-	// 编辑面板已占满正文区，若「变更说明」仍在视口下方则仅向下滚动一次
-	if _, err := w.Locate("变更说明"); err != nil {
-		if f, lerr := w.Locate("编辑标题"); lerr == nil {
-			check(w.Scroll(gfx.ScrollEvent{X: f.Bounds.X + 40, Y: f.Bounds.Y + 40, DeltaY: 500}))
+	// 编辑面板已占满正文区，向下滚动并精确聚焦「变更说明」文本区（避免子串匹配到工具栏按钮）
+	if _, err := w.Locate("textfield:变更说明"); err != nil {
+		if f, lerr := w.Locate("编辑完成度"); lerr == nil {
+			check(w.Scroll(gfx.ScrollEvent{X: f.Bounds.X + 40, Y: f.Bounds.Y + 20, DeltaY: 600}))
 			check(w.Frame())
 		}
 	}
-	click("变更说明")
+	check(w.Frame())
+	click("textfield:变更说明")
 	check(w.Type("调整游标同步逻辑"))
 	click("保存修改")
 	expect("工单已更新")
@@ -1082,11 +1127,28 @@ func TestCreateIssueAndSubtask(t *testing.T) {
 	if _, err := w.Locate("私有工单"); err == nil {
 		t.Fatal("私有工单 checkbox should be removed from new issue form")
 	}
-	// 默认项目 1 + Bug 显示「测试任务类型」；切换 Task 动态显示「实际完成日期」
+	// 默认项目 1 + Bug 显示「测试任务类型」；若在视口下方先滚动查看
+	if f, lerr := w.Locate("新建标题"); lerr == nil {
+		check(w.Scroll(gfx.ScrollEvent{X: f.Bounds.X + 40, Y: f.Bounds.Y + 20, DeltaY: 400}))
+		check(w.Frame())
+	}
 	expect("测试任务类型")
+	// 滚回顶部切换跟踪
+	if f, lerr := w.Locate("新建完成度"); lerr == nil {
+		check(w.Scroll(gfx.ScrollEvent{X: f.Bounds.X + 40, Y: f.Bounds.Y + 10, DeltaY: -500}))
+		check(w.Frame())
+	}
 	click("新建跟踪")
 	click("Task")
+	if f, lerr := w.Locate("新建标题"); lerr == nil {
+		check(w.Scroll(gfx.ScrollEvent{X: f.Bounds.X + 40, Y: f.Bounds.Y + 20, DeltaY: 400}))
+		check(w.Frame())
+	}
 	expect("实际完成日期")
+	if f, lerr := w.Locate("新建完成度"); lerr == nil {
+		check(w.Scroll(gfx.ScrollEvent{X: f.Bounds.X + 40, Y: f.Bounds.Y + 10, DeltaY: -500}))
+		check(w.Frame())
+	}
 	// 切换无类别的项目 2 -> 自动隐藏「类别」
 	click("新建项目")
 	click("基础设施")

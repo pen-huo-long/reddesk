@@ -634,11 +634,24 @@ func TestCustomFieldsParentEstimateAndPasteBytes(t *testing.T) {
 	if len(cd.Attachments) != 1 || len(cd.Attachments[0].PreviewData) == 0 {
 		t.Fatalf("expected local preview bytes immediately: %+v", cd.Attachments)
 	}
-	imgs, count := LocalImages(cd.Attachments)
-	if count != 1 || len(imgs["clipboard-1.png"]) == 0 {
-		t.Fatalf("LocalImages failed: count=%d", count)
+	imgs, sig1 := LocalImages(cd.Attachments)
+	if sig1 == 0 || len(imgs["clipboard-1.png"]) == 0 {
+		t.Fatalf("LocalImages failed: sig=%d", sig1)
 	}
 	take()()
+
+	// 本地图片文件在上传完成前即回填 PreviewData，且签名随内容变化
+	tmpImg := filepath.Join(t.TempDir(), "local.png")
+	if err := os.WriteFile(tmpImg, []byte("png-local-bytes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m.AddCommentFiles(8042, []string{tmpImg})
+	take()() // 先回填本地预览字节
+	take()() // 上传完成回调
+	imgs2, sig2 := LocalImages(m.CommentDraft(8042).Attachments)
+	if sig2 == sig1 || len(imgs2["local.png"]) == 0 {
+		t.Fatalf("expected updated LocalImages signature and local.png bytes, sig1=%d sig2=%d", sig1, sig2)
+	}
 
 	// 编辑草稿 Diff 支持 ParentID、Estimate(h:mm) 与自定义字段
 	ed := &IssueEditDraft{
