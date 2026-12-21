@@ -568,12 +568,31 @@ func (m *model) widgetCardBox(w store.Widget, x, y, width, height float32) {
 			return
 		}
 		layout := measureIssueRowLayout(ws.Rows)
-		v.Scroll().Basis(0).Grow(1).FillWidth().AlwaysScrollbars().PadRight(12).Gap(8).Children(func() {
+		scroll := v.Scroll().Basis(0).Grow(1).FillWidth().AlwaysScrollbars().PadRight(12).Gap(8)
+		scroll.Children(func() {
 			for _, row := range ws.Rows {
 				v.Key(row.Key())
 				m.issueCompactRow(row, layout)
 			}
+			if ws.LoadingMore {
+				v.Row().FillWidth().Justify(v.Center).PadY(4).Children(func() {
+					components.Small("正在加载更多…")
+				})
+			} else if ws.More {
+				v.Row().FillWidth().Justify(v.Center).PadY(2).Children(func() {
+					if components.Hand(components.LabelButton("加载更多", "加载更多 "+w.Title).Ghost().Height(24).PadX(10)).Clicked() {
+						m.LoadMoreWidget(w.ID)
+					}
+				})
+			}
 		})
+		if pst := scroll.ScrollState(); pst != nil && ws.More && !ws.Busy && !ws.LoadingMore {
+			nearBottom := pst.Max() > 0 && pst.Offset >= pst.Max()-80
+			notFilled := pst.Viewport > 0 && pst.Content > 0 && pst.Max() <= 1
+			if nearBottom || notFilled {
+				m.LoadMoreWidget(w.ID)
+			}
+		}
 	})
 }
 

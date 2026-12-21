@@ -101,6 +101,7 @@ func (m *model) navigateToSearch() {
 	if cur.Key != "" && cur.Key != workbench.SearchKey {
 		m.RecordNav(cur)
 	}
+	m.focusSearch = true
 	m.OpenSearch()
 }
 

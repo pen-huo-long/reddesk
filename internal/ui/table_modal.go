@@ -291,9 +291,10 @@ func (m *model) tableModalView() {
 			})
 
 			cols := tm.colCount()
-			cellW := max(float32(110), min(float32(150), float32(620/max(1, cols))))
-			v.Scroll().FillWidth().MaxHeight(320).AlwaysScrollbars().Background(theme.Faint).Radius(6).Pad(8).Children(func() {
-				v.Column().Gap(0).Border(1, theme.Border).Background(theme.White).Children(func() {
+			const cellW float32 = 128
+			gridW := float32(max(1, cols))*cellW + 2
+			v.Scroll().FillWidth().MaxHeight(320).Sideways().AlwaysScrollbars().Background(theme.Faint).Radius(6).Pad(8).PadRight(14).PadBottom(14).Children(func() {
+				v.Column().Width(gridW).Shrink(0).Gap(0).Border(1, theme.Border).Background(theme.White).Children(func() {
 					for rIdx := range tm.cells {
 						v.Key(fmt.Sprintf("tbl-row-%d", rIdx))
 						v.Row().Gap(0).Children(func() {

@@ -65,20 +65,33 @@ func TestTitlebarAndDashboard(t *testing.T) {
 	expect("7 h")
 	for _, tx := range w.Snapshot().Texts {
 		if tx.Value == "RedDesk" {
-			t.Fatalf("top-left titlebar should only show logo, got text %q", tx.Value)
+			t.Fatalf("top-left titlebar should not show RedDesk text, got %q", tx.Value)
+		}
+		if tx.Value == "+ 新建" {
+			t.Fatalf("new issue button should be icon-only without + 新建 text")
 		}
 		if tx.Value == "版本同步评审" {
 			t.Fatalf("week time widget should stay compact by default without showing entry details")
 		}
 	}
-	for _, btn := range []string{"Minimize", "Maximize", "Close", "搜索"} {
+	for _, btn := range []string{"Minimize", "Maximize", "Close", "搜索", "新建工单"} {
 		if _, err := w.Locate(btn); err != nil {
 			t.Fatalf("missing custom titlebar control %q: %v", btn, err)
 		}
 	}
-	if newHit, err := w.Locate("新建工单"); err != nil {
-		t.Fatalf("missing 新建工单 hit: %v", err)
-	} else if kind := w.PressAt(newHit.Bounds.X-20, newHit.Bounds.Y+newHit.Bounds.Height/2); kind != app.PressMove {
+	searchHit, err := w.Locate("搜索")
+	check(err)
+	newHit, err := w.Locate("新建工单")
+	check(err)
+	if math.Abs(float64(newHit.Bounds.Width-searchHit.Bounds.Width)) > 0.5 || math.Abs(float64(newHit.Bounds.Height-searchHit.Bounds.Height)) > 0.5 {
+		t.Fatalf("expected 新建工单 icon button to match 搜索 size: new=%+v search=%+v", newHit.Bounds, searchHit.Bounds)
+	}
+	if homeHit, err := w.Locate("我的工作台"); err != nil {
+		t.Fatalf("missing permanent 我的工作台 tab: %v", err)
+	} else if homeHit.Bounds.X > 60 {
+		t.Fatalf("expected 我的工作台 pinned at top-left without logo, got X=%v", homeHit.Bounds.X)
+	}
+	if kind := w.PressAt(newHit.Bounds.X-20, newHit.Bounds.Y+newHit.Bounds.Height/2); kind != app.PressMove {
 		t.Fatalf("expected custom titlebar empty space to be draggable (PressMove), got %v", kind)
 	}
 
@@ -243,8 +256,7 @@ func TestSearchCategoriesAndPresets(t *testing.T) {
 		}
 	}
 
-	// 搜索关键词同时分类展示问题与 Wiki
-	click("textfield:搜索")
+	// 点击搜索按钮后无需再点输入框即可直接输入（自动聚焦）
 	check(w.Type("网络"))
 	click("button:搜索")
 	expect("问题  1")
@@ -332,12 +344,17 @@ func TestTabsLifecycleAndCleanup(t *testing.T) {
 	_, err := w.Driver().ShortcutChord(keymap.Primary, 'w')
 	check(err)
 	check(w.Frame())
-	// 关闭 #8031 后应回到 #8042 且顶栏不再有 #8031，右侧出现最近关闭图标与计数 1
+	// 关闭 #8031 后应回到 #8042 且顶栏不再有 #8031，右侧出现纯图标「最近关闭」按钮（与搜索同尺寸、无数字）
 	expect("子任务 (1)")
-	if _, err := w.Locate("最近关闭"); err != nil {
+	recentHit, err := w.Locate("最近关闭")
+	if err != nil {
 		t.Fatalf("expected 最近关闭 button: %v", err)
 	}
-	expect("1")
+	searchHit, err := w.Locate("搜索")
+	check(err)
+	if math.Abs(float64(recentHit.Bounds.Width-searchHit.Bounds.Width)) > 0.5 || math.Abs(float64(recentHit.Bounds.Height-searchHit.Bounds.Height)) > 0.5 {
+		t.Fatalf("expected 最近关闭 icon button to match 搜索 size: recent=%+v search=%+v", recentHit.Bounds, searchHit.Bounds)
+	}
 
 	// Ctrl+Shift+T 恢复最近关闭的 #8031，并验证悬停可显示完整标题 Tooltip
 	_, err = w.Driver().ShortcutChord(keymap.Primary|gfx.ModifierShift, 't')
@@ -967,6 +984,14 @@ func TestCommentPreviewUploadAndSubmit(t *testing.T) {
 	click("清空草稿")
 	click("工具 表 评论")
 	expect("插入表格")
+	// 连续插入多列，验证出现水平滚动条
+	click("表格右侧插列")
+	click("表格右侧插列")
+	click("表格右侧插列")
+	check(w.Frame())
+	if _, err := w.Locate("Horizontal scrollbar"); err != nil {
+		t.Fatalf("expected Horizontal scrollbar after inserting extra columns in table modal: %v", err)
+	}
 	click("插入表格")
 	check(w.Frame())
 	if _, err := w.Locate("插入表格"); err == nil {
@@ -1303,4 +1328,50 @@ func TestCreateIssueAndSubtask(t *testing.T) {
 	click("#8042 网络重连后进度未更新")
 	expect("子任务 (2)")
 	expect("验证重连子任务")
+}
+
+func TestTabStripOverflowAndWheel(t *testing.T) {
+	w := openMockWindow(t)
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("%v\n%v", err, w.Texts())
+		}
+	}
+	expect := func(text string) { t.Helper(); check(w.Expect("text", text, "within", "3000")) }
+	click := func(label string) { t.Helper(); check(w.ClickLabel(label)) }
+
+	expect("指派给我的问题")
+	expect("网络重连后进度未更新")
+	// 打开多个工单并收窄窗口，制造标签栏溢出
+	click("#8042 网络重连后进度未更新")
+	expect("子任务 (1)")
+	click("我的工作台")
+	click("#8031 验证快照清理逻辑")
+	expect("验证快照清理逻辑")
+	click("我的工作台")
+	click("#8029 增加备份一致性检查")
+	expect("增加备份一致性检查")
+	check(w.Resize(760, 640))
+	check(w.Frame())
+	check(w.Frame())
+
+	// 溢出时右侧应出现「全部标签」下箭头按钮，且点击可展示全部标签
+	if _, err := w.Locate("全部标签"); err != nil {
+		t.Fatalf("expected 全部标签 overflow button when tab strip overflows: %v", err)
+	}
+	// 向下滚轮向右滚动后，「我的工作台」仍固定在最左侧
+	homeBefore, err := w.Locate("我的工作台")
+	check(err)
+	check(w.Scroll(gfx.ScrollEvent{X: homeBefore.Bounds.X + homeBefore.Bounds.Width + 40, Y: homeBefore.Bounds.Y + 10, DeltaY: 200}))
+	check(w.Frame())
+	homeAfter, err := w.Locate("我的工作台")
+	check(err)
+	if math.Abs(float64(homeAfter.Bounds.X-homeBefore.Bounds.X)) > 0.5 {
+		t.Fatalf("expected 我的工作台 fixed at left while scrolling tabs: before=%v after=%v", homeBefore.Bounds.X, homeAfter.Bounds.X)
+	}
+	click("全部标签")
+	expect("全部标签 (4)")
+	click("#8042 网络重连后进度未更新")
+	expect("相关的问题 (1)")
 }

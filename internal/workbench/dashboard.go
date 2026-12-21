@@ -12,11 +12,53 @@ import (
 type WidgetData struct {
 	task
 	Busy             bool
+	LoadingMore      bool
 	Err              string
 	Rows             []r.Row
 	Total            int
+	Offset           int
+	More             bool
 	Entries          []r.TimeEntry
 	WeekFrom, WeekTo string
+	query            r.Query
+}
+
+func widgetPageSize(w store.Widget) int {
+	rowSpan := w.RowSpan
+	if rowSpan <= 0 {
+		rowSpan = 5
+	}
+	estHeight := float32(rowSpan)*84 - 44
+	n := int(estHeight/58) + 4
+	return min(max(n, 10), 25)
+}
+
+func (m *Model) widgetQuery(w store.Widget) (r.Query, string) {
+	var q r.Query
+	switch w.Kind {
+	case store.WidgetAssigned:
+		q = r.TodoQuery()
+	case store.WidgetAuthored:
+		q = r.Query{Authored: true, Statuses: []int{-1}}
+	case store.WidgetWatched:
+		q = r.Query{Watched: true, Statuses: []int{-1}}
+	case store.WidgetPreset:
+		found := false
+		for _, p := range m.Presets {
+			if p.Name == w.Preset {
+				q = p.Query.Clone()
+				found = true
+				break
+			}
+		}
+		if !found {
+			return r.Query{}, "关联的预设已不存在"
+		}
+	default:
+		q = r.TodoQuery()
+	}
+	q.Limit = widgetPageSize(w)
+	return q, ""
 }
 
 func CurrentWeekRange(now time.Time) (from, to string) {
@@ -106,84 +148,104 @@ func (m *Model) RefreshWidget(id string) {
 		return
 	}
 
-	var q r.Query
-	switch widget.Kind {
-	case store.WidgetAssigned:
-		q = r.TodoQuery()
-	case store.WidgetAuthored:
-		q = r.Query{Authored: true, Statuses: []int{-1}}
-	case store.WidgetWatched:
-		q = r.Query{Watched: true, Statuses: []int{-1}}
-	case store.WidgetPreset:
-		found := false
-		for _, p := range m.Presets {
-			if p.Name == widget.Preset {
-				q = p.Query.Clone()
-				found = true
-				break
-			}
-		}
-		if !found {
-			ws.Busy = false
-			ws.Err = "关联的预设已不存在"
-			return
-		}
-	default:
-		q = r.TodoQuery()
+	q, errMsg := m.widgetQuery(*widget)
+	if errMsg != "" {
+		ws.Busy = false
+		ws.LoadingMore = false
+		ws.Err = errMsg
+		return
 	}
-
-	const maxWidgetRows = 200
+	ws.LoadingMore = false
+	ws.Offset = 0
+	ws.More = false
+	ws.query = q
 	go func() {
-		var rows []r.Row
-		seen := make(map[string]bool)
-		total := 0
-		offset := 0
-		for {
-			p, err := c.Search(ctx, q, offset)
-			if err != nil {
-				post(func() {
-					if seq != ws.task.seq || m.client != c {
-						return
-					}
-					ws.Busy = false
-					if errors.Is(err, r.Status(401)) {
-						m.Logout(err.Error())
-						return
-					}
-					ws.Err = err.Error()
-				})
+		p, err := c.Search(ctx, q, 0)
+		post(func() {
+			if seq != ws.task.seq || m.client != c {
 				return
 			}
-			if p.Total > total {
-				total = p.Total
+			ws.Busy = false
+			if err != nil {
+				if errors.Is(err, r.Status(401)) {
+					m.Logout(err.Error())
+					return
+				}
+				ws.Err = err.Error()
+				return
 			}
+			total := max(p.Total, len(p.Rows))
+			ws.Rows = p.Rows
+			ws.Total = total
+			ws.Offset = p.Next
+			ws.More = p.More && p.Next > 0 && len(p.Rows) > 0
+			m.CacheRows(p.Rows)
+		})
+	}()
+}
+
+// LoadMoreWidget 按当前查询游标拉取下一页工作台任务，去重后追加到已有列表。
+func (m *Model) LoadMoreWidget(id string) {
+	c := m.client
+	if c == nil {
+		return
+	}
+	var widget *store.Widget
+	for i := range m.Widgets {
+		if m.Widgets[i].ID == id {
+			widget = &m.Widgets[i]
+			break
+		}
+	}
+	if widget == nil || widget.Kind == store.WidgetWeekTime {
+		return
+	}
+	ws := m.WidgetState(id)
+	if ws.Busy || ws.LoadingMore || !ws.More {
+		return
+	}
+	seq := ws.task.seq
+	offset := ws.Offset
+	q := ws.query.Clone()
+	ctx := m.ctx
+	post := m.post
+	ws.LoadingMore = true
+	ws.Err = ""
+	go func() {
+		p, err := c.Search(ctx, q, offset)
+		post(func() {
+			if seq != ws.task.seq || m.client != c {
+				return
+			}
+			ws.LoadingMore = false
+			if err != nil {
+				if errors.Is(err, r.Status(401)) {
+					m.Logout(err.Error())
+					return
+				}
+				ws.Err = err.Error()
+				return
+			}
+			seen := make(map[string]bool, len(ws.Rows))
+			for _, row := range ws.Rows {
+				seen[row.Key()] = true
+			}
+			var added []r.Row
 			for _, row := range p.Rows {
 				k := row.Key()
 				if seen[k] {
 					continue
 				}
 				seen[k] = true
-				rows = append(rows, row)
-				if len(rows) >= maxWidgetRows {
-					break
-				}
+				ws.Rows = append(ws.Rows, row)
+				added = append(added, row)
 			}
-			if !p.More || p.Next <= offset || len(p.Rows) == 0 || len(rows) >= maxWidgetRows {
-				break
+			ws.Offset = p.Next
+			ws.More = p.More && p.Next > offset && len(p.Rows) > 0
+			ws.Total = max(max(ws.Total, p.Total), len(ws.Rows))
+			if len(added) > 0 {
+				m.CacheRows(added)
 			}
-			offset = p.Next
-		}
-		if total < len(rows) {
-			total = len(rows)
-		}
-		post(func() {
-			if seq != ws.task.seq || m.client != c {
-				return
-			}
-			ws.Busy = false
-			ws.Rows = rows
-			ws.Total = total
-			m.CacheRows(rows)
 		})
 	}()
 }

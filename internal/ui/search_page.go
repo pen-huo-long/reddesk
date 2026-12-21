@@ -25,7 +25,12 @@ func (m *model) searchView() {
 
 	v.Column().Fill().PadX(24).PadY(18).Gap(12).Children(func() {
 		components.Row(func() {
-			submitted := v.TextField(&m.Query.Text, "搜索", "关键词、#编号、工单或 Wiki 链接").Grow(1).Submitted()
+			searchBox := v.TextField(&m.Query.Text, "搜索", "关键词、#编号、工单或 Wiki 链接").Grow(1)
+			if m.focusSearch {
+				m.focusSearch = false
+				searchBox.RequestFocus()
+			}
+			submitted := searchBox.Submitted()
 			if components.Hand(v.Button("搜索")).Clicked() || submitted {
 				m.searchPanel = ""
 				m.filterOpens = filterOpens{}

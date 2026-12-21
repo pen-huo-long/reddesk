@@ -705,3 +705,29 @@ func TestEnsureIssueRefsCacheAndMissing(t *testing.T) {
 		t.Fatalf("cached/missing refs should not trigger version bump")
 	}
 }
+
+func TestWidgetPaginationAndDedup(t *testing.T) {
+	m, take := setup(t)
+	m.Widgets = []store.Widget{{ID: "assigned", Kind: store.WidgetAssigned, Title: "指派给我的问题", ColSpan: 6, RowSpan: 5}}
+	m.RefreshWidget("assigned")
+	take()()
+
+	ws := m.WidgetState("assigned")
+	if len(ws.Rows) != 1 || ws.Offset != 1 || !ws.More || ws.Total != 3 {
+		t.Fatalf("expected first page only (1 row, offset=1, more=true, total=3), got len=%d offset=%d more=%v total=%d",
+			len(ws.Rows), ws.Offset, ws.More, ws.Total)
+	}
+	if ws.query.Limit < 10 {
+		t.Fatalf("expected positive widget page size, got %d", ws.query.Limit)
+	}
+
+	m.LoadMoreWidget("assigned")
+	if !ws.LoadingMore {
+		t.Fatal("expected LoadingMore=true while fetching next page")
+	}
+	take()()
+	if ws.LoadingMore || ws.More || len(ws.Rows) != 2 || ws.Rows[0].ID != 1 || ws.Rows[1].ID != 2 {
+		t.Fatalf("expected deduped 2 rows after LoadMoreWidget, got loadingMore=%v more=%v rows=%+v",
+			ws.LoadingMore, ws.More, ws.Rows)
+	}
+}

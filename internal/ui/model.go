@@ -52,6 +52,8 @@ type model struct {
 	strip              *tabStrip
 	views              map[string]*tabViewState
 	recentMenu         bool
+	allTabsMenu        bool
+	focusSearch        bool
 	userMenu           bool
 	tabCtxMenu         bool
 	tabCtxRect         gfx.Rect

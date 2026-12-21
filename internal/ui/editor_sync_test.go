@@ -206,3 +206,36 @@ func TestCropCircleBitmap(t *testing.T) {
 		}
 	}
 }
+
+func TestMeasureCompactRelLayoutLongAssignee(t *testing.T) {
+	shortItems := []compactRelItem{{tracker: "Bug", id: 1, status: "新建", assignee: "林舟"}}
+	longName := "DEV-TEAM-A 欧阳长名字"
+	longItems := []compactRelItem{{tracker: "Bug", id: 1, status: "新建", assignee: longName}}
+
+	shortLayout := measureCompactRelLayoutWithCanvas(shortItems, nil)
+	longLayout := measureCompactRelLayoutWithCanvas(longItems, nil)
+	if longLayout.ownerW <= shortLayout.ownerW || longLayout.ownerW <= 120 {
+		t.Fatalf("expected long assignee column to expand without truncation at 96: short=%v long=%v", shortLayout.ownerW, longLayout.ownerW)
+	}
+}
+
+func TestTabStripScrollDirection(t *testing.T) {
+	strip := newTabStrip()
+	strip.maxOffset = 300
+	strip.offset = 50
+	// 向下滚轮（DeltaY > 0）应向右滚动（offset 增大）
+	res := strip.scroll(gfx.ScrollEvent{DeltaY: 40})
+	if !res.Handled || strip.offset != 90 {
+		t.Fatalf("expected downward wheel to scroll right (offset 50->90), got offset=%v res=%+v", strip.offset, res)
+	}
+	// 向上滚轮（DeltaY < 0）应向左滚动（offset 减小）
+	res = strip.scroll(gfx.ScrollEvent{DeltaY: -30})
+	if !res.Handled || strip.offset != 60 {
+		t.Fatalf("expected upward wheel to scroll left (offset 90->60), got offset=%v res=%+v", strip.offset, res)
+	}
+	// 超出最大偏移应夹紧到 maxOffset
+	strip.scroll(gfx.ScrollEvent{DeltaY: 1000})
+	if strip.offset != 300 {
+		t.Fatalf("expected offset clamped to 300, got %v", strip.offset)
+	}
+}

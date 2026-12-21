@@ -41,6 +41,13 @@ var (
 		gfx.MoveTo(3.5, 7.5), gfx.LineTo(4, 12), gfx.LineTo(8.5, 11),
 		gfx.MoveTo(12, 8.5), gfx.LineTo(12, 12.5), gfx.LineTo(15, 14.5),
 	}}
+	titlePlusIcon = gfx.Icon{ViewBox: 24, Stroke: 2.3, Cap: gfx.CapRound, Join: gfx.JoinRound, Commands: []gfx.PathCommand{
+		gfx.MoveTo(12, 5), gfx.LineTo(12, 19),
+		gfx.MoveTo(5, 12), gfx.LineTo(19, 12),
+	}}
+	titleChevronDownIcon = gfx.Icon{ViewBox: 24, Stroke: 2.3, Cap: gfx.CapRound, Join: gfx.JoinRound, Commands: []gfx.PathCommand{
+		gfx.MoveTo(6, 9), gfx.LineTo(12, 15), gfx.LineTo(18, 9),
+	}}
 	logoCheckIcon = gfx.Icon{ViewBox: 128, Stroke: 11, Cap: gfx.CapRound, Join: gfx.JoinRound, Commands: []gfx.PathCommand{
 		gfx.MoveTo(47, 64), gfx.LineTo(59, 76), gfx.LineTo(82, 51),
 	}}
@@ -83,6 +90,7 @@ type tabStrip struct {
 	seenKey   string
 	revealKey string
 	offset    float32
+	maxOffset float32
 	width     float32
 	hoverPart int
 	rects     []gfx.Rect
@@ -146,16 +154,30 @@ func (s *tabStrip) tabWidth(canvas *gfx.Canvas, t *v.Theme, tab *workbench.Tab) 
 	return float32(math.Ceil(float64(w)))
 }
 
-func (s *tabStrip) layout(canvas *gfx.Canvas, t *v.Theme, origin gfx.Rect, fn func(i int, r gfx.Rect)) float32 {
-	x := float32(0)
-	for i, tab := range s.tabs {
-		w := s.tabWidth(canvas, t, tab)
-		if fn != nil {
-			fn(i, gfx.Rect{X: origin.X + x - s.offset, Y: origin.Y + 2, Width: w - 4, Height: origin.Height - 4})
-		}
-		x += w
+func (s *tabStrip) overflow() bool {
+	return s.maxOffset > 1
+}
+
+func (s *tabStrip) layoutSplit(canvas *gfx.Canvas, t *v.Theme, origin gfx.Rect, fn func(i int, r gfx.Rect)) (permW, restW float32) {
+	permEnd := 0
+	for permEnd < len(s.tabs) && s.tabs[permEnd].Permanent() {
+		permEnd++
 	}
-	return x
+	for i := range permEnd {
+		w := s.tabWidth(canvas, t, s.tabs[i])
+		if fn != nil {
+			fn(i, gfx.Rect{X: origin.X + permW, Y: origin.Y + 2, Width: w - 4, Height: origin.Height - 4})
+		}
+		permW += w
+	}
+	for i := permEnd; i < len(s.tabs); i++ {
+		w := s.tabWidth(canvas, t, s.tabs[i])
+		if fn != nil {
+			fn(i, gfx.Rect{X: origin.X + permW + restW - s.offset, Y: origin.Y + 2, Width: w - 4, Height: origin.Height - 4})
+		}
+		restW += w
+	}
+	return permW, restW
 }
 
 func (s *tabStrip) scroll(event gfx.ScrollEvent) gfx.EventResult {
@@ -163,11 +185,12 @@ func (s *tabStrip) scroll(event gfx.ScrollEvent) gfx.EventResult {
 	if math.Abs(float64(event.DeltaY)) > math.Abs(float64(event.DeltaX)) {
 		delta = event.DeltaY
 	}
-	if delta == 0 {
+	if delta == 0 || s.maxOffset <= 0 {
 		return gfx.EventResult{}
 	}
 	before := s.offset
-	s.offset = max(s.offset-delta, 0)
+	// 向下滚轮（DeltaY > 0）向右滚动（offset 增大）
+	s.offset = min(max(s.offset+delta, 0), s.maxOffset)
 	return gfx.EventResult{Handled: s.offset != before, Repaint: s.offset != before}
 }
 
@@ -304,31 +327,37 @@ func (s *tabStrip) draw(d *v.DrawContext) {
 	canvas, th := d.Canvas, d.Theme
 	parts := s.handlers.Parts()
 	s.width = d.Rect.Width
-	total := s.layout(canvas, th, d.Rect, nil)
+	permW, restW := s.layoutSplit(canvas, th, d.Rect, nil)
+	restViewport := max(s.width-permW, 0)
+	s.maxOffset = max(restW-restViewport, 0)
 	if s.revealKey != "" {
 		var left, right float32
+		foundRest := false
 		x := float32(0)
 		for _, tab := range s.tabs {
+			if tab.Permanent() {
+				continue
+			}
 			w := s.tabWidth(canvas, th, tab)
 			if tab.Key == s.revealKey {
 				left, right = x, x+w
+				foundRest = true
 				break
 			}
 			x += w
 		}
-		switch {
-		case left < s.offset:
-			s.offset = left
-		case right > s.offset+d.Rect.Width:
-			s.offset = right - d.Rect.Width
+		if foundRest {
+			switch {
+			case left < s.offset:
+				s.offset = left
+			case right > s.offset+restViewport:
+				s.offset = right - restViewport
+			}
 		}
 		s.revealKey = ""
 	}
-	s.offset = float32(math.Round(float64(min(max(s.offset, 0), max(total-s.width, 0)))))
+	s.offset = float32(math.Round(float64(min(max(s.offset, 0), s.maxOffset))))
 	s.rects = s.rects[:0]
-
-	canvas.Clip(d.Rect)
-	defer canvas.Unclip()
 
 	endX := d.Rect.X
 	size := th.Metrics.FontSizeM
@@ -372,7 +401,7 @@ func (s *tabStrip) draw(d *v.DrawContext) {
 		}
 	}
 
-	s.layout(canvas, th, d.Rect, func(i int, r gfx.Rect) {
+	drawOneTab := func(i int, r gfx.Rect) {
 		tab := s.tabs[i]
 		s.rects = append(s.rects, r)
 		endX = max(endX, r.X+r.Width+4)
@@ -438,8 +467,53 @@ func (s *tabStrip) draw(d *v.DrawContext) {
 				SkipFocus:   true,
 			})
 		}
-	})
+	}
 
+	// 先在右侧裁剪区绘制可滚动标签，再在最左固定绘制永久标签（我的工作台）
+	restClip := gfx.Rect{X: d.Rect.X + permW, Y: d.Rect.Y, Width: restViewport, Height: d.Rect.Height}
+	var permItems []struct {
+		i int
+		r gfx.Rect
+	}
+	var restItems []struct {
+		i int
+		r gfx.Rect
+	}
+	s.layoutSplit(canvas, th, d.Rect, func(i int, r gfx.Rect) {
+		if s.tabs[i].Permanent() {
+			permItems = append(permItems, struct {
+				i int
+				r gfx.Rect
+			}{i, r})
+		} else {
+			restItems = append(restItems, struct {
+				i int
+				r gfx.Rect
+			}{i, r})
+		}
+	})
+	s.rects = make([]gfx.Rect, len(s.tabs))
+	drawTab := func(i int, r gfx.Rect) {
+		prev := len(s.rects)
+		_ = prev
+		saved := s.rects
+		tmp := make([]gfx.Rect, 0, 1)
+		s.rects = tmp
+		drawOneTab(i, r)
+		saved[i] = r
+		s.rects = saved
+	}
+
+	canvas.Clip(d.Rect)
+	for _, it := range permItems {
+		drawTab(it.i, it.r)
+	}
+	canvas.Unclip()
+
+	canvas.Clip(restClip)
+	for _, it := range restItems {
+		drawTab(it.i, it.r)
+	}
 	if dragTab != nil && dragIdx >= 0 && len(s.rects) == len(s.tabs) {
 		low, high := s.moveBounds(dragIdx)
 		minX := s.rects[low].X
@@ -451,6 +525,7 @@ func (s *tabStrip) draw(d *v.DrawContext) {
 		canvas.RoundedBorder(floatRect, 7, 1.5, theme.Accent, theme.White)
 		drawTabBody(dragTab, floatRect, theme.Accent, gfx.WeightSemibold, false)
 	}
+	canvas.Unclip()
 
 	if right := d.Rect.X + d.Rect.Width; endX < right {
 		canvas.MoveRegion(gfx.Rect{X: endX, Y: d.Rect.Y, Width: right - endX, Height: d.Rect.Height})
@@ -574,7 +649,6 @@ func (m *model) titlebar() {
 	padR := max(float32(14), trailing+10)
 
 	v.Row().FillWidth().Height(titlebarHeight).Background(theme.Faint).PadLeft(padL).PadRight(padR).Items(v.Center).Gap(8).MovesWindow().Children(func() {
-		v.Row().Size(24, 24).Draw(drawAppLogo)
 		if !m.Connected() {
 			v.Spacer()
 			return
@@ -607,14 +681,73 @@ func (m *model) titlebar() {
 		}
 		m.strip.View(m.Tabs, activeKey)
 
-		newActive := m.NewIssue != nil && m.NewIssue.Open && !m.updates.modalOpen && !m.updates.settingsOpen
-		newBtn := components.LabelButton("+ 新建", "新建工单").Height(28).Tooltip("新建工单")
-		if newActive {
-			newBtn = newBtn.Primary()
-		} else {
-			newBtn = newBtn.Outline()
+		if m.strip.overflow() {
+			allBg := gfx.Color{}
+			allHover := theme.Hover
+			allInk := theme.InkMuted
+			if m.allTabsMenu {
+				allBg = theme.Blue
+				allHover = theme.BlueHover
+				allInk = theme.Accent
+			}
+			allTabsBtn := components.Hoverable(
+				v.ButtonBase("全部标签").Size(28, 28).Radius(6).Background(allBg).Tooltip("全部标签"),
+				allHover, theme.Press,
+			).Children(func() {
+				v.Row().Fill().Items(v.Center).Justify(v.Center).Children(func() {
+					v.Row().Size(16, 16).Draw(func(d *v.DrawContext) {
+						d.Canvas.DrawIcon(titleChevronDownIcon, d.Rect, allInk)
+					})
+				})
+			})
+			if allTabsBtn.Clicked() {
+				m.allTabsMenu = !m.allTabsMenu
+			}
+			v.Menu(allTabsBtn, &m.allTabsMenu, func(menu *v.MenuItems) {
+				menu.Align(v.End)
+				menu.Label(fmt.Sprintf("全部标签 (%d)", len(m.Tabs)))
+				menu.Separator()
+				for _, t := range m.Tabs {
+					label := t.Title
+					if label == "" {
+						label = t.Key
+					}
+					if t.Key == activeKey {
+						label = "✓ " + label
+					}
+					if menu.Item(label).Clicked() {
+						m.updates.modalOpen = false
+						m.updates.settingsOpen = false
+						if m.NewIssue != nil && !m.NewIssue.Submitting {
+							m.CloseNewIssue()
+						}
+						m.strip.revealKey = t.Key
+						m.navigateToTab(t.Key)
+					}
+				}
+			})
 		}
-		if components.Hand(newBtn).Clicked() {
+
+		newActive := m.NewIssue != nil && m.NewIssue.Open && !m.updates.modalOpen && !m.updates.settingsOpen
+		newBg := gfx.Color{}
+		newHover := theme.Hover
+		newInk := theme.InkMuted
+		if newActive {
+			newBg = theme.Blue
+			newHover = theme.BlueHover
+			newInk = theme.Accent
+		}
+		newBtn := components.Hoverable(
+			v.ButtonBase("新建工单").Size(28, 28).Radius(6).Background(newBg).Tooltip("新建工单"),
+			newHover, theme.Press,
+		).Children(func() {
+			v.Row().Fill().Items(v.Center).Justify(v.Center).Children(func() {
+				v.Row().Size(16, 16).Draw(func(d *v.DrawContext) {
+					d.Canvas.DrawIcon(titlePlusIcon, d.Rect, newInk)
+				})
+			})
+		})
+		if newBtn.Clicked() {
 			m.updates.modalOpen = false
 			m.updates.settingsOpen = false
 			m.OpenNewIssue(nil)
@@ -649,16 +782,23 @@ func (m *model) titlebar() {
 		}
 
 		if len(m.ClosedTabs) > 0 {
+			recentBg := gfx.Color{}
+			recentHover := theme.Hover
+			recentInk := theme.InkMuted
+			if m.recentMenu {
+				recentBg = theme.Blue
+				recentHover = theme.BlueHover
+				recentInk = theme.Accent
+			}
 			recentBtn := components.Hoverable(
-				v.ButtonBase("最近关闭").Height(28).PadX(7).Radius(6).Background(theme.White).Border(1, theme.Border).
+				v.ButtonBase("最近关闭").Size(28, 28).Radius(6).Background(recentBg).
 					Tooltip(fmt.Sprintf("最近关闭 %d 个标签 (Ctrl+Shift+T)", len(m.ClosedTabs))),
-				theme.Blue, theme.BlueHover,
+				recentHover, theme.Press,
 			).Children(func() {
-				v.Row().Height(28).Items(v.Center).Gap(4).Children(func() {
-					v.Row().Size(14, 14).Draw(func(d *v.DrawContext) {
-						d.Canvas.DrawIcon(titleHistoryIcon, d.Rect, theme.Accent)
+				v.Row().Fill().Items(v.Center).Justify(v.Center).Children(func() {
+					v.Row().Size(16, 16).Draw(func(d *v.DrawContext) {
+						d.Canvas.DrawIcon(titleHistoryIcon, d.Rect, recentInk)
 					})
-					v.Text(fmt.Sprintf("%d", len(m.ClosedTabs))).FontSize(12).Bold().Color(theme.Accent)
 				})
 			})
 			if recentBtn.Clicked() {

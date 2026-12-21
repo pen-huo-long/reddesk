@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/vivaui/viva/gfx"
 	v "github.com/vivaui/viva/ui"
 
 	r "reddesk/internal/redmine"
@@ -730,7 +731,10 @@ type compactRelLayout struct {
 }
 
 func measureCompactRelLayout(items []compactRelItem) compactRelLayout {
-	canvas := v.Canvas()
+	return measureCompactRelLayoutWithCanvas(items, v.Canvas())
+}
+
+func measureCompactRelLayoutWithCanvas(items []compactRelItem, canvas *gfx.Canvas) compactRelLayout {
 	var maxKind, maxID, maxState, maxOwner float32
 	for _, it := range items {
 		if it.tracker != "" {
@@ -765,7 +769,7 @@ func measureCompactRelLayout(items []compactRelItem) compactRelLayout {
 		l.stateW = min(max(maxState+14, 48), 92)
 	}
 	if maxOwner > 0 {
-		l.ownerW = min(max(maxOwner+6, 40), 96)
+		l.ownerW = min(max(maxOwner+10, 44), 220)
 	}
 	return l
 }

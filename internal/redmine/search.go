@@ -29,6 +29,7 @@ type Query struct {
 	Watched    bool   // 我关注的
 	Wiki       bool
 	Titles     bool
+	Limit      int `json:"-"` // 运行期单页条数覆盖（工作台分页用），不持久化
 }
 
 // TodoQuery 返回默认的“我的待办”查询条件。
@@ -255,9 +256,13 @@ func (q Query) params(offset int) url.Values {
 	if q.Sort != "" {
 		sort = q.Sort
 	}
+	limit := 50
+	if q.Limit > 0 {
+		limit = q.Limit
+	}
 	v := url.Values{
 		"offset": {strconv.Itoa(offset)},
-		"limit":  {"50"},
+		"limit":  {strconv.Itoa(limit)},
 		"sort":   {sort},
 	}
 	since := sinceDate(q.Updated, time.Now())
