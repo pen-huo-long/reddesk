@@ -1615,9 +1615,11 @@ func TestProjectTreeWikiTocAndEdit(t *testing.T) {
 	click := func(label string) { t.Helper(); check(w.ClickLabel(label)) }
 
 	expect("本周工时")
+	expect("网络重连后进度未更新")
 	// 1. 新建工单项目选择器：一级/二级层级，默认收起二级，点击展开后可选中二级子项目
 	click("新建工单")
 	expect("新建工单")
+	expect("示例项目")
 	click("新建项目")
 	expect("示例项目")
 	for _, tx := range w.Snapshot().Texts {
