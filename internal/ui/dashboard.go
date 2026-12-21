@@ -236,7 +236,7 @@ func (g *dashboardGrid) draw(d *v.DrawContext) {
 		removeHovered := g.hoverPart == 3*i+2
 		draggingThis := g.mode != gridDragNone && g.orig.ID == w.ID
 
-		borderColor := gfx.RGBA(66, 84, 196, 0.55)
+		borderColor := theme.AccentSoft
 		if draggingThis || moveHovered || resizeHovered {
 			borderColor = theme.Accent
 		}
@@ -254,14 +254,14 @@ func (g *dashboardGrid) draw(d *v.DrawContext) {
 		// 左下角尺寸标牌与右下角缩放手柄
 		badgeText := fmt.Sprintf("%d × %d", w.ColSpan, w.RowSpan)
 		badge := gfx.Rect{X: r.X + 10, Y: r.Y + r.Height - 24, Width: 44, Height: 18}
-		canvas.Rounded(badge, 4, gfx.RGBA(231, 237, 255, 0.90))
+		canvas.Rounded(badge, 4, theme.Blue)
 		btw := canvas.TextWidthWeight(badgeText, 11, gfx.WeightSemibold)
 		canvas.Label(badgeText, gfx.Rect{X: badge.X + (badge.Width-btw)/2, Y: badge.Y, Width: badge.Width, Height: badge.Height}, gfx.TextStyle{
 			Size: 11, Weight: gfx.WeightSemibold, Color: theme.Accent,
 		})
 
 		handle := gfx.Rect{X: r.X + r.Width - 26, Y: r.Y + r.Height - 26, Width: 24, Height: 24}
-		handleBg := gfx.RGBA(231, 237, 255, 0.90)
+		handleBg := theme.Blue
 		if resizeHovered || (draggingThis && g.mode == gridDragResize) {
 			handleBg = theme.Accent
 		}
@@ -281,7 +281,7 @@ func (g *dashboardGrid) draw(d *v.DrawContext) {
 
 		// 右上角移除按钮
 		rem := gfx.Rect{X: r.X + r.Width - 30, Y: r.Y + 8, Width: 22, Height: 22}
-		remBg := gfx.RGBA(255, 255, 255, 0.92)
+		remBg := theme.White
 		remInk := theme.InkMuted
 		if removeHovered {
 			remBg = theme.Warn
@@ -492,7 +492,7 @@ func (m *model) dashboardGridCards(items []store.Widget, canvasH float32, totalR
 			for row := range totalRows {
 				for col := range store.GridCols {
 					cell := m.grid.rectFor(origin, cellW, col, row, 1, 1)
-					d.Canvas.RoundedBorder(cell, 6, 1, gfx.RGBA(148, 163, 184, 0.28), gfx.RGBA(241, 245, 249, 0.35))
+					d.Canvas.RoundedBorder(cell, 6, 1, theme.Border, theme.Faint)
 				}
 			}
 		}

@@ -4,6 +4,7 @@ package workbench
 import (
 	"context"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -47,6 +48,9 @@ type reader interface {
 	UpdateIssue(context.Context, int, string, r.IssuePatch) error
 	CreateIssue(context.Context, r.CreateIssueRequest) (r.Issue, error)
 	CreateTimeEntry(context.Context, r.CreateTimeEntryRequest) (r.TimeEntry, error)
+	FetchIssuePageMeta(context.Context, int) (r.IssuePageMeta, error)
+	ToggleChecklistItem(context.Context, int, int, bool) error
+	CreateRelation(context.Context, int, int, string) (r.Relation, error)
 }
 
 type SearchBucket struct {
@@ -128,6 +132,13 @@ type Model struct {
 	loadedProjUsers                 map[int]bool
 	userLoading                     map[int]bool
 	userMissing                     map[int]bool
+	userLoginLoaded                 map[int]bool
+	ProjectAllVersions              map[int]map[int]string
+	ProjectCategories               map[int]map[int]string
+	fetchedMetaTrackers             map[string]bool
+	fetchedMetaIssues               map[int]bool
+	checklistBusy                   map[int]bool
+	RelationDrafts                  map[int]*RelationDraft
 	file                            store.File
 	workspaceFile                   store.WorkspaceStore
 	Presets                         []store.Preset
@@ -176,26 +187,33 @@ type postFunc = func(func()) bool
 
 func New(ctx context.Context, post func(func()) bool, base, key string, fixture *r.Client) *Model {
 	return &Model{
-		ctx:             ctx,
-		post:            post,
-		Base:            base,
-		Key:             key,
-		fixture:         fixture,
-		WidgetStates:    make(map[string]*WidgetData),
-		SearchSnapshots: make(map[string]SearchSnapshot),
-		CommentDrafts:   make(map[int]*CommentDraft),
-		EditDrafts:      make(map[int]*IssueEditDraft),
-		TimeDrafts:      make(map[int]*TimeEntryDraft),
-		TrackerFields:   make(map[string][]r.Ref),
-		IssueRefs:       make(map[int]r.IssueBrief),
-		issueRefMissing: make(map[int]bool),
-		issueRefLoading: make(map[int]bool),
-		issueRefPending: make(map[int]bool),
-		Users:           make(map[int]string),
-		UserLogins:      make(map[string]string),
-		loadedProjUsers: make(map[int]bool),
-		userLoading:     make(map[int]bool),
-		userMissing:     make(map[int]bool),
+		ctx:                 ctx,
+		post:                post,
+		Base:                base,
+		Key:                 key,
+		fixture:             fixture,
+		WidgetStates:        make(map[string]*WidgetData),
+		SearchSnapshots:     make(map[string]SearchSnapshot),
+		CommentDrafts:       make(map[int]*CommentDraft),
+		EditDrafts:          make(map[int]*IssueEditDraft),
+		TimeDrafts:          make(map[int]*TimeEntryDraft),
+		TrackerFields:       make(map[string][]r.Ref),
+		IssueRefs:           make(map[int]r.IssueBrief),
+		issueRefMissing:     make(map[int]bool),
+		issueRefLoading:     make(map[int]bool),
+		issueRefPending:     make(map[int]bool),
+		Users:               make(map[int]string),
+		UserLogins:          make(map[string]string),
+		loadedProjUsers:     make(map[int]bool),
+		userLoading:         make(map[int]bool),
+		userMissing:         make(map[int]bool),
+		userLoginLoaded:     make(map[int]bool),
+		ProjectAllVersions:  make(map[int]map[int]string),
+		ProjectCategories:   make(map[int]map[int]string),
+		fetchedMetaTrackers: make(map[string]bool),
+		fetchedMetaIssues:   make(map[int]bool),
+		checklistBusy:       make(map[int]bool),
+		RelationDrafts:      make(map[int]*RelationDraft),
 	}
 }
 
@@ -220,29 +238,36 @@ func (m *Model) Disconnect(msg string) {
 	}
 	// Keep generation counters so even a late result for the same account is rejected.
 	*m = Model{
-		ctx:             m.ctx,
-		post:            m.post,
-		Base:            m.Base,
-		Err:             msg,
-		fixture:         m.fixture,
-		connect:         m.connect,
-		projectOpt:      m.projectOpt,
-		trackerOpt:      m.trackerOpt,
-		WidgetStates:    make(map[string]*WidgetData),
-		SearchSnapshots: make(map[string]SearchSnapshot),
-		CommentDrafts:   make(map[int]*CommentDraft),
-		EditDrafts:      make(map[int]*IssueEditDraft),
-		TimeDrafts:      make(map[int]*TimeEntryDraft),
-		TrackerFields:   make(map[string][]r.Ref),
-		IssueRefs:       make(map[int]r.IssueBrief),
-		issueRefMissing: make(map[int]bool),
-		issueRefLoading: make(map[int]bool),
-		issueRefPending: make(map[int]bool),
-		Users:           make(map[int]string),
-		UserLogins:      make(map[string]string),
-		loadedProjUsers: make(map[int]bool),
-		userLoading:     make(map[int]bool),
-		userMissing:     make(map[int]bool),
+		ctx:                 m.ctx,
+		post:                m.post,
+		Base:                m.Base,
+		Err:                 msg,
+		fixture:             m.fixture,
+		connect:             m.connect,
+		projectOpt:          m.projectOpt,
+		trackerOpt:          m.trackerOpt,
+		WidgetStates:        make(map[string]*WidgetData),
+		SearchSnapshots:     make(map[string]SearchSnapshot),
+		CommentDrafts:       make(map[int]*CommentDraft),
+		EditDrafts:          make(map[int]*IssueEditDraft),
+		TimeDrafts:          make(map[int]*TimeEntryDraft),
+		TrackerFields:       make(map[string][]r.Ref),
+		IssueRefs:           make(map[int]r.IssueBrief),
+		issueRefMissing:     make(map[int]bool),
+		issueRefLoading:     make(map[int]bool),
+		issueRefPending:     make(map[int]bool),
+		Users:               make(map[int]string),
+		UserLogins:          make(map[string]string),
+		loadedProjUsers:     make(map[int]bool),
+		userLoading:         make(map[int]bool),
+		userMissing:         make(map[int]bool),
+		userLoginLoaded:     make(map[int]bool),
+		ProjectAllVersions:  make(map[int]map[int]string),
+		ProjectCategories:   make(map[int]map[int]string),
+		fetchedMetaTrackers: make(map[string]bool),
+		fetchedMetaIssues:   make(map[int]bool),
+		checklistBusy:       make(map[int]bool),
+		RelationDrafts:      make(map[int]*RelationDraft),
 	}
 }
 
@@ -776,6 +801,158 @@ func (m *Model) LoadProjectOptions(projectID int) {
 			}
 			m.ProjectCatalog = cat
 			m.CacheProjectMembers(cat.Members)
+			m.CacheProjectMeta(projectID, cat)
+		})
+	}()
+}
+
+// CacheProjectMeta 缓存指定项目的全量版本（含已关闭/锁定）与类别映射，用于动态历史翻译。
+func (m *Model) CacheProjectMeta(projectID int, cat r.ProjectCatalog) {
+	if projectID <= 0 {
+		return
+	}
+	if m.ProjectAllVersions == nil {
+		m.ProjectAllVersions = make(map[int]map[int]string)
+	}
+	if m.ProjectCategories == nil {
+		m.ProjectCategories = make(map[int]map[int]string)
+	}
+	if len(cat.AllVersions) > 0 {
+		vm := make(map[int]string, len(cat.AllVersions))
+		for _, v := range cat.AllVersions {
+			if v.ID > 0 && strings.TrimSpace(v.Name) != "" {
+				vm[v.ID] = v.Name
+			}
+		}
+		m.ProjectAllVersions[projectID] = vm
+	}
+	if len(cat.Categories) > 0 {
+		cm := make(map[int]string, len(cat.Categories))
+		for _, c := range cat.Categories {
+			if c.ID > 0 && strings.TrimSpace(c.Name) != "" {
+				cm[c.ID] = c.Name
+			}
+		}
+		m.ProjectCategories[projectID] = cm
+	}
+}
+
+// MergeCustomFieldDefs 将从 HTML 页面提取的自定义字段定义合并入全局缓存，并同步补齐已打开草稿。
+func (m *Model) MergeCustomFieldDefs(defs map[int]r.CustomFieldDef) {
+	if len(defs) == 0 {
+		return
+	}
+	if m.Catalog.CustomFields == nil {
+		m.Catalog.CustomFields = make(map[int]r.CustomFieldDef, len(defs))
+	}
+	for id, def := range defs {
+		if id <= 0 {
+			continue
+		}
+		cur := m.Catalog.CustomFields[id]
+		if cur.ID == 0 {
+			cur.ID = id
+		}
+		if cur.Name == "" && def.Name != "" {
+			cur.Name = def.Name
+		}
+		if cur.Format == "" && def.Format != "" {
+			cur.Format = def.Format
+		}
+		if len(cur.Options) == 0 && len(def.Options) > 0 {
+			cur.Options = slices.Clone(def.Options)
+		}
+		if len(cur.PossibleValues) == 0 && len(def.PossibleValues) > 0 {
+			cur.PossibleValues = slices.Clone(def.PossibleValues)
+		}
+		if def.Required {
+			cur.Required = true
+		}
+		if def.Multiple {
+			cur.Multiple = true
+		}
+		m.Catalog.CustomFields[id] = cur
+	}
+	patchInputs := func(list []CustomFieldInput) {
+		for i := range list {
+			def, ok := m.Catalog.CustomFields[list[i].ID]
+			if !ok {
+				continue
+			}
+			if list[i].Format == "" && def.Format != "" {
+				list[i].Format = def.Format
+			}
+			if len(list[i].Options) == 0 && len(def.Options) > 0 {
+				list[i].Options = slices.Clone(def.Options)
+			}
+			if len(list[i].PossibleValues) == 0 && len(def.PossibleValues) > 0 {
+				list[i].PossibleValues = slices.Clone(def.PossibleValues)
+			}
+			if def.Required {
+				list[i].Required = true
+			}
+			if def.Multiple {
+				list[i].Multiple = true
+			}
+		}
+	}
+	for _, d := range m.EditDrafts {
+		if d != nil {
+			patchInputs(d.CustomFields)
+		}
+	}
+	if m.NewIssue != nil {
+		patchInputs(m.NewIssue.CustomFields)
+	}
+}
+
+// EnsureIssuePageMeta 异步从同源工单 HTML 页补充自定义字段下拉/布尔定义和 @mention 用户映射。
+func (m *Model) EnsureIssuePageMeta(issueID, projectID, trackerID int, needMentions bool) {
+	c := m.client
+	if c == nil || issueID <= 0 {
+		return
+	}
+	if m.fetchedMetaIssues == nil {
+		m.fetchedMetaIssues = make(map[int]bool)
+	}
+	if m.fetchedMetaTrackers == nil {
+		m.fetchedMetaTrackers = make(map[string]bool)
+	}
+	trackerKey := ""
+	if projectID > 0 && trackerID > 0 {
+		trackerKey = m.TrackerFieldKey(projectID, trackerID)
+	}
+	needIssue := needMentions && !m.fetchedMetaIssues[issueID]
+	needTracker := trackerKey != "" && !m.fetchedMetaTrackers[trackerKey]
+	if !needIssue && !needTracker {
+		return
+	}
+	if needIssue {
+		m.fetchedMetaIssues[issueID] = true
+	}
+	if needTracker {
+		m.fetchedMetaTrackers[trackerKey] = true
+	}
+	ctx := m.ctx
+	post := m.post
+	go func() {
+		meta, err := c.FetchIssuePageMeta(ctx, issueID)
+		if err != nil {
+			return
+		}
+		post(func() {
+			if m.client != c {
+				return
+			}
+			if len(meta.CustomFields) > 0 {
+				m.MergeCustomFieldDefs(meta.CustomFields)
+			}
+			for uid, name := range meta.Users {
+				m.CacheUser(uid, name, "")
+			}
+			if len(meta.MentionUserIDs) > 0 {
+				m.EnsureUserLogins(meta.MentionUserIDs)
+			}
 		})
 	}()
 }
@@ -796,6 +973,9 @@ func (m *Model) ensureUserMaps() {
 	if m.userMissing == nil {
 		m.userMissing = make(map[int]bool)
 	}
+	if m.userLoginLoaded == nil {
+		m.userLoginLoaded = make(map[int]bool)
+	}
 }
 
 // CacheUser 写入单条用户 ID 与登录名映射。
@@ -808,6 +988,9 @@ func (m *Model) CacheUser(id int, name, login string) {
 		m.Users[id] = name
 		delete(m.userMissing, id)
 		changed = true
+	}
+	if id > 0 && login != "" {
+		m.userLoginLoaded[id] = true
 	}
 	if login != "" && name != "" && m.UserLogins[login] != name {
 		m.UserLogins[login] = name
@@ -855,6 +1038,52 @@ func (m *Model) EnsureProjectUsers(projectID int) {
 				return
 			}
 			m.CacheProjectMembers(cat.Members)
+			m.CacheProjectMeta(projectID, cat)
+		})
+	}()
+}
+
+// EnsureUserLogins 异步补拉尚未取得登录名的用户（即使姓名已在缓存中），供 @mention 转换使用。
+func (m *Model) EnsureUserLogins(ids []int) {
+	c := m.client
+	if c == nil || len(ids) == 0 {
+		return
+	}
+	m.ensureUserMaps()
+	var missing []int
+	seen := make(map[int]bool, len(ids))
+	for _, id := range ids {
+		if id <= 0 || seen[id] {
+			continue
+		}
+		seen[id] = true
+		if m.userLoginLoaded[id] || m.userLoading[id] || m.userMissing[id] {
+			continue
+		}
+		m.userLoading[id] = true
+		missing = append(missing, id)
+	}
+	if len(missing) == 0 {
+		return
+	}
+	ctx := m.ctx
+	post := m.post
+	go func() {
+		found := c.UsersByIDs(ctx, missing)
+		post(func() {
+			if m.client != c {
+				return
+			}
+			m.ensureUserMaps()
+			for _, id := range missing {
+				delete(m.userLoading, id)
+				if u, ok := found[id]; ok {
+					m.CacheUser(u.ID, u.DisplayName(), u.Login)
+					m.userLoginLoaded[id] = true
+				} else {
+					m.userMissing[id] = true
+				}
+			}
 		})
 	}()
 }
@@ -925,6 +1154,7 @@ func (m *Model) LoadTrackerFields(projectID, trackerID int) {
 	c := m.client
 	ctx, seq := m.trackerOpt.begin(m.ctx)
 	post := m.post
+	needMeta := m.fetchedMetaTrackers == nil || !m.fetchedMetaTrackers[key]
 	go func() {
 		fields := c.TrackerCustomFields(ctx, projectID, trackerID)
 		post(func() {
@@ -937,6 +1167,28 @@ func (m *Model) LoadTrackerFields(projectID, trackerID int) {
 			}
 			m.TrackerFields[key] = fields
 		})
+		if len(fields) > 0 && needMeta {
+			if page, err := c.Search(ctx, r.Query{
+				Projects: []int{projectID},
+				Trackers: []int{trackerID},
+				Sort:     "updated_on:desc",
+				Limit:    1,
+			}, 0); err == nil && len(page.Rows) > 0 && page.Rows[0].ID > 0 {
+				sampleID := page.Rows[0].ID
+				if meta, merr := c.FetchIssuePageMeta(ctx, sampleID); merr == nil && len(meta.CustomFields) > 0 {
+					post(func() {
+						if m.client != c {
+							return
+						}
+						if m.fetchedMetaTrackers == nil {
+							m.fetchedMetaTrackers = make(map[string]bool)
+						}
+						m.fetchedMetaTrackers[key] = true
+						m.MergeCustomFieldDefs(meta.CustomFields)
+					})
+				}
+			}
+		}
 	}()
 }
 

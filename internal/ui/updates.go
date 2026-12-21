@@ -207,7 +207,10 @@ func (u *updates) changelogView(notes string) {
 		u.changelogTag = u.release.Tag
 		u.changelogDoc.Source = notes
 		u.changelogDoc.Style = md.Style{Size: 14, LineHeight: 22}
+		u.changelogDoc.Look = richMarkdownLook(theme.GfxTheme())
 		u.changelogDoc.Relayout()
+	} else {
+		u.changelogDoc.Look = richMarkdownLook(theme.GfxTheme())
 	}
 	v.Scroll().MaxHeight(340).FillWidth().AlwaysScrollbars().Background(theme.Faint).Radius(8).Pad(12).Children(func() {
 		h := max(float32(48), u.changelogDoc.Height())

@@ -59,16 +59,17 @@ func (m *model) currentNavEntry() workbench.NavEntry {
 		return workbench.NavEntry{}
 	}
 	st := m.viewState(t.Key)
-	sub := st.tab
-	scrollKey := sub
+	scrollKey := "统一"
 	if t.Kind == workbench.TabWiki {
 		scrollKey = "Wiki"
+	} else if t.Kind == workbench.TabDashboard {
+		scrollKey = "dashboard"
 	}
 	return workbench.NavEntry{
 		Key:     t.Key,
 		Kind:    t.Kind,
 		Row:     t.Row,
-		SubTab:  sub,
+		SubTab:  scrollKey,
 		ScrollY: st.scrollOffset[scrollKey],
 	}
 }
@@ -79,7 +80,7 @@ func (m *model) navigateToRow(row r.Row, afterActive bool) {
 	}
 	targetKey := workbench.TabKeyForRow(row)
 	cur := m.currentNavEntry()
-	if cur.Key != "" && cur.Key != targetKey {
+	if cur.Key != "" && (cur.Key != targetKey || row.Note > 0) {
 		m.RecordNav(cur)
 	}
 	m.OpenRow(row, afterActive)
@@ -122,9 +123,11 @@ func (m *model) applyNavRestore(target workbench.NavEntry) {
 		return
 	}
 	st := m.viewState(target.Key)
-	if target.Kind == workbench.TabIssue && target.SubTab != "" {
-		st.tab = target.SubTab
-		st.pendingSubTab = target.SubTab
+	st.jumpToNote = 0
+	st.jumpToComments = 0
+	st.scrollToBottom = 0
+	if target.Kind == workbench.TabIssue {
+		st.pendingSubTab = "统一"
 	} else {
 		st.pendingSubTab = "Wiki"
 	}
@@ -171,6 +174,9 @@ func bindScrollOffset(area v.Box, offsets map[string]float32, pending map[string
 			delete(pending, key)
 			offsets[key] = 0
 		}
+		return
+	}
+	if !loaded || st.Content <= 0 {
 		return
 	}
 	offsets[key] = st.Offset

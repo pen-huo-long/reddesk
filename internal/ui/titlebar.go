@@ -5,6 +5,7 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -75,6 +76,22 @@ var (
 		gfx.MoveTo(12, 4), gfx.LineTo(12, 15),
 		gfx.MoveTo(7.5, 10.5), gfx.LineTo(12, 15), gfx.LineTo(16.5, 10.5),
 		gfx.MoveTo(5, 19), gfx.LineTo(19, 19),
+	}}
+	titleMoonIcon = gfx.Icon{ViewBox: 24, Stroke: 2, Cap: gfx.CapRound, Join: gfx.JoinRound, Commands: []gfx.PathCommand{
+		gfx.MoveTo(19.5, 14.2), gfx.QuadTo(16, 15.2, 12.8, 12), gfx.QuadTo(9.8, 8.8, 10.8, 4.5),
+		gfx.QuadTo(4.5, 5.8, 4.5, 12), gfx.QuadTo(4.5, 19.5, 12, 19.5), gfx.QuadTo(17.5, 19.5, 19.5, 14.2),
+	}}
+	titleSunIcon = gfx.Icon{ViewBox: 24, Stroke: 2, Cap: gfx.CapRound, Join: gfx.JoinRound, Commands: []gfx.PathCommand{
+		gfx.MoveTo(12, 8), gfx.QuadTo(16, 8, 16, 12), gfx.QuadTo(16, 16, 12, 16),
+		gfx.QuadTo(8, 16, 8, 12), gfx.QuadTo(8, 8, 12, 8),
+		gfx.MoveTo(12, 2.5), gfx.LineTo(12, 4.5),
+		gfx.MoveTo(12, 19.5), gfx.LineTo(12, 21.5),
+		gfx.MoveTo(2.5, 12), gfx.LineTo(4.5, 12),
+		gfx.MoveTo(19.5, 12), gfx.LineTo(21.5, 12),
+		gfx.MoveTo(5.3, 5.3), gfx.LineTo(6.7, 6.7),
+		gfx.MoveTo(17.3, 17.3), gfx.LineTo(18.7, 18.7),
+		gfx.MoveTo(18.7, 5.3), gfx.LineTo(17.3, 6.7),
+		gfx.MoveTo(6.7, 17.3), gfx.LineTo(5.3, 18.7),
 	}}
 )
 
@@ -476,7 +493,7 @@ func (s *tabStrip) draw(d *v.DrawContext) {
 			dragTab = tab
 			dragIdx = i
 			dragSlotRect = r
-			canvas.RoundedBorder(r, 7, 1, gfx.RGBA(66, 84, 196, 0.45), gfx.RGBA(231, 237, 255, 0.45))
+			canvas.RoundedBorder(r, 7, 1, theme.AccentSoft, theme.Blue)
 			canvas.HitWithOptions(parts.At(2*i), r, title, gfx.HitOptions{
 				Role:     gfx.RoleTab,
 				Selected: selected,
@@ -580,7 +597,7 @@ func (s *tabStrip) draw(d *v.DrawContext) {
 		floatX := min(max(s.dragX-s.pressOffset, minX), maxX)
 		floatRect := gfx.Rect{X: floatX, Y: dragSlotRect.Y - 1, Width: dragSlotRect.Width, Height: dragSlotRect.Height}
 		shadow := gfx.Rect{X: floatRect.X, Y: floatRect.Y + 2, Width: floatRect.Width, Height: floatRect.Height}
-		canvas.Rounded(shadow, 7, gfx.RGBA(15, 23, 42, 0.14))
+		canvas.Rounded(shadow, 7, theme.Shadow)
 		canvas.RoundedBorder(floatRect, 7, 1.5, theme.Accent, theme.White)
 		drawTabBody(dragTab, floatRect, theme.Accent, gfx.WeightSemibold, false)
 	}
@@ -702,10 +719,32 @@ func drawAppLogo(d *v.DrawContext) {
 	d.Canvas.DrawIcon(logoCheckIcon, r, gfx.RGB(218, 37, 67))
 }
 
+func pointInRectPad(p gfx.Point, r gfx.Rect, pad float32) bool {
+	return r.Width > 0 && r.Height > 0 &&
+		p.X >= r.X-pad && p.X <= r.X+r.Width+pad &&
+		p.Y >= r.Y-pad && p.Y <= r.Y+r.Height+pad
+}
+
+func pointInQuickJumpCorridor(p gfx.Point, anchor, panel gfx.Rect) bool {
+	if pointInRectPad(p, anchor, 4) || pointInRectPad(p, panel, 4) {
+		return true
+	}
+	if anchor.Width <= 0 || panel.Width <= 0 {
+		return false
+	}
+	left := min(anchor.X, panel.X) - 6
+	right := max(anchor.X+anchor.Width, panel.X+panel.Width) + 6
+	top := anchor.Y
+	bottom := panel.Y + panel.Height
+	return p.X >= left && p.X <= right && p.Y >= top && p.Y <= bottom
+}
+
 func (m *model) titlebar() {
 	leading, trailing := v.TitlebarInsets()
 	padL := max(float32(14), leading+10)
 	padR := max(float32(14), trailing+10)
+	var quickJumpAnchor v.Box
+	var quickJumpBtnHovered bool
 
 	v.Row().FillWidth().Height(titlebarHeight).Background(theme.Faint).PadLeft(padL).PadRight(padR).Items(v.Center).Gap(8).MovesWindow().Children(func() {
 		if !m.Connected() {
@@ -908,24 +947,31 @@ func (m *model) titlebar() {
 			searchHover = theme.BlueHover
 			searchInk = theme.Accent
 		}
+		// 移除黑框 Tooltip，避免与快速跳转浮层重叠
 		searchBtn := components.Hoverable(
-			v.ButtonBase("搜索").Size(28, 28).Radius(6).Background(searchBg).Tooltip("搜索 (Ctrl+K) · 悬停快速跳转"),
+			v.ButtonBase("搜索").Size(28, 28).Radius(6).Background(searchBg),
 			searchHover, theme.Press,
-		).Children(func() {
+		).Draw(func(d *v.DrawContext) {
+			m.quickJumpAnchorRect = d.Rect
+		}).Children(func() {
 			v.Row().Fill().Items(v.Center).Justify(v.Center).Children(func() {
 				v.Row().Size(16, 16).Draw(func(d *v.DrawContext) {
 					d.Canvas.DrawIcon(titleSearchIcon, d.Rect, searchInk)
 				})
 			})
 		})
-		searchHovered := searchBtn.State().Hovered
-		if searchHovered && !m.quickJumpOpen && !m.IsSearchActive() {
+		quickJumpAnchor = searchBtn
+		quickJumpBtnHovered = searchBtn.State().Hovered
+		if quickJumpBtnHovered && !m.quickJumpOpen && !m.IsSearchActive() {
 			m.quickJumpOpen = true
-			m.quickJumpFocus = true
+			m.quickJumpFocusFrames = 2
+			m.quickJumpLeaveAt = 0
 			m.quickJumpErr = ""
 		}
 		if searchBtn.Clicked() {
 			m.quickJumpOpen = false
+			m.quickJumpFocusFrames = 0
+			m.quickJumpLeaveAt = 0
 			m.quickJumpErr = ""
 			m.updates.modalOpen = false
 			m.updates.settingsOpen = false
@@ -934,54 +980,6 @@ func (m *model) titlebar() {
 			}
 			m.navigateToSearch()
 		}
-		v.Popover(searchBtn, &m.quickJumpOpen, v.PopoverSpec{
-			Align:            v.End,
-			NoDismiss:        true,
-			Instant:          true,
-			KeepOpenOnAnchor: true,
-		}, func() {
-			doJump := func() {
-				id, note, ok := parseQuickJump(m.quickJumpText)
-				if !ok {
-					m.quickJumpErr = "请输入任务号，如 12345 或 #12345"
-					return
-				}
-				m.quickJumpErr = ""
-				m.quickJumpText = ""
-				m.quickJumpOpen = false
-				m.updates.modalOpen = false
-				m.updates.settingsOpen = false
-				if m.NewIssue != nil && !m.NewIssue.Submitting {
-					m.CloseNewIssue()
-				}
-				m.navigateToRow(r.Row{ID: id, Note: note}, true)
-			}
-			panel := v.Column().Width(256).Background(theme.White).Border(1, theme.Border).Radius(8).Pad(10).Gap(6)
-			panelHovered := panel.StateWithin().Hovered
-			panelFocused := panel.StateWithin().Focused
-			panel.Children(func() {
-				components.Small("快速跳转到任务")
-				v.Row().FillWidth().Items(v.Center).Gap(6).Children(func() {
-					qf := v.TextField(&m.quickJumpText, "快速跳转", "任务号或 #任务号").Basis(0).Grow(1)
-					if m.quickJumpFocus {
-						m.quickJumpFocus = false
-						qf.RequestFocus()
-					}
-					if qf.Submitted() {
-						doJump()
-					}
-					if components.Hand(components.LabelButton("跳转", "快速跳转按钮").Primary().Height(30).PadX(10)).Clicked() {
-						doJump()
-					}
-				})
-				if m.quickJumpErr != "" {
-					v.Text(m.quickJumpErr).FontSize(12).Color(theme.Warn)
-				}
-			})
-			if !searchHovered && !panelHovered && !panelFocused && strings.TrimSpace(m.quickJumpText) == "" {
-				m.quickJumpOpen = false
-			}
-		})
 
 		if len(m.ClosedTabs) > 0 {
 			recentBg := gfx.Color{}
@@ -1046,6 +1044,26 @@ func (m *model) titlebar() {
 			}
 		}
 
+		themeTip := "切换深色模式"
+		themeIcon := titleMoonIcon
+		if m.darkMode {
+			themeTip = "切换浅色模式"
+			themeIcon = titleSunIcon
+		}
+		themeBtn := components.Hoverable(
+			v.ButtonBase("切换主题").Size(28, 28).Radius(6).Tooltip(themeTip),
+			theme.Hover, theme.Press,
+		).Children(func() {
+			v.Row().Fill().Items(v.Center).Justify(v.Center).Children(func() {
+				v.Row().Size(16, 16).Draw(func(d *v.DrawContext) {
+					d.Canvas.DrawIcon(themeIcon, d.Rect, theme.InkMuted)
+				})
+			})
+		})
+		if themeBtn.Clicked() {
+			m.setDarkMode(!m.darkMode, true)
+		}
+
 		githubBtn := components.Hoverable(
 			v.ButtonBase("GitHub").Size(28, 28).Radius(6).Tooltip("RedDesk GitHub 主页"),
 			theme.Hover, theme.Press,
@@ -1095,6 +1113,101 @@ func (m *model) titlebar() {
 			}
 		})
 	})
+
+	if m.Connected() && quickJumpAnchor.Valid() && m.quickJumpOpen {
+		v.Popover(quickJumpAnchor, &m.quickJumpOpen, v.PopoverSpec{
+			Align:            v.End,
+			Width:            276,
+			Padding:          10,
+			Offset:           2,
+			NoDismiss:        true,
+			Instant:          true,
+			KeepOpenOnAnchor: true,
+			InitialFocusID:   m.quickJumpInputID,
+		}, func() {
+			doJump := func() {
+				id, note, ok := parseQuickJump(m.quickJumpText)
+				if !ok {
+					m.quickJumpErr = "请输入任务号，如 12345 或 #12345"
+					return
+				}
+				m.quickJumpErr = ""
+				m.quickJumpText = ""
+				m.quickJumpOpen = false
+				m.quickJumpFocusFrames = 0
+				m.quickJumpLeaveAt = 0
+				m.updates.modalOpen = false
+				m.updates.settingsOpen = false
+				if m.NewIssue != nil && !m.NewIssue.Submitting {
+					m.CloseNewIssue()
+				}
+				m.navigateToRow(r.Row{ID: id, Note: note}, true)
+			}
+			panel := v.Column().FillWidth().Gap(6).Draw(func(d *v.DrawContext) {
+				m.quickJumpPanelRect = d.Rect
+			})
+			panelHovered := panel.StateWithin().Hovered
+			panelFocused := panel.StateWithin().Focused
+			panel.Children(func() {
+				components.Small("快速跳转（点击图标打开搜索）")
+				v.Row().FillWidth().Items(v.Center).Gap(6).Children(func() {
+					v.Key("quick-jump-input")
+					qf := v.TextField(&m.quickJumpText, "快速跳转", "任务号或 #任务号").Basis(0).Grow(1)
+					m.quickJumpInputID = qf.N().ID
+					if m.quickJumpFocusFrames > 0 {
+						m.quickJumpFocusFrames--
+						if !qf.State().Focused {
+							qf.RequestFocus()
+						}
+					}
+					if qf.Submitted() {
+						doJump()
+					}
+					if components.Hand(components.LabelButton("跳转", "快速跳转按钮").Primary().Height(30).PadX(10)).Clicked() {
+						doJump()
+					}
+				})
+				if m.quickJumpErr != "" {
+					v.Text(m.quickJumpErr).FontSize(12).Color(theme.Warn)
+				}
+			})
+			if v.Shortcut(0, "escape") {
+				m.quickJumpOpen = false
+				m.quickJumpFocusFrames = 0
+				m.quickJumpLeaveAt = 0
+				m.quickJumpErr = ""
+				return
+			}
+			page := v.CurrentPage()
+			inCorridor := quickJumpBtnHovered || panelHovered
+			if !inCorridor && page != nil && page.GetPointerIn() {
+				inCorridor = pointInQuickJumpCorridor(page.GetPointer(), m.quickJumpAnchorRect, m.quickJumpPanelRect)
+			}
+			canvas := v.Canvas()
+			var now time.Duration
+			if canvas != nil {
+				now = canvas.Now()
+			}
+			if inCorridor || strings.TrimSpace(m.quickJumpText) != "" {
+				m.quickJumpLeaveAt = 0
+			} else if !panelFocused || !quickJumpBtnHovered {
+				if m.quickJumpLeaveAt == 0 {
+					m.quickJumpLeaveAt = now
+					if m.quickJumpLeaveAt == 0 {
+						m.quickJumpLeaveAt = time.Nanosecond
+					}
+				}
+				const closeDelay = 280 * time.Millisecond
+				if elapsed := now - m.quickJumpLeaveAt; elapsed >= closeDelay {
+					m.quickJumpOpen = false
+					m.quickJumpFocusFrames = 0
+					m.quickJumpLeaveAt = 0
+				} else if canvas != nil {
+					canvas.RequestFrameIn(closeDelay - elapsed)
+				}
+			}
+		})
+	}
 
 	if ctxTab := m.findTabByKey(m.tabCtxKey); ctxTab != nil {
 		v.MenuAt(&m.tabCtxMenu, m.tabCtxRect, func(menu *v.MenuItems) {

@@ -128,6 +128,7 @@ type CustomFieldInput struct {
 	Name           string
 	Format         string
 	PossibleValues []string
+	Options        []r.CustomFieldOption
 	Required       bool
 	Multiple       bool
 	Value          string
@@ -192,6 +193,7 @@ func buildCustomFieldInputs(refs []r.Ref, defs map[int]r.CustomFieldDef) []Custo
 			}
 			item.Format = def.Format
 			item.PossibleValues = slices.Clone(def.PossibleValues)
+			item.Options = slices.Clone(def.Options)
 			item.Required = def.Required
 			if def.Multiple {
 				item.Multiple = true
@@ -1420,6 +1422,137 @@ func (m *Model) SubmitNewIssue() {
 				m.ReloadTab(fmt.Sprintf("issue:%d", parentID))
 			}
 			m.RefreshIssueWidgets()
+		})
+	}()
+}
+
+// ── 检查列表勾选与相关问题新增 ──────────────────────────────────────────────────
+
+func (m *Model) ToggleChecklist(issueID, itemID int, done bool) {
+	c := m.client
+	if c == nil || issueID <= 0 || itemID <= 0 {
+		return
+	}
+	if m.checklistBusy == nil {
+		m.checklistBusy = make(map[int]bool)
+	}
+	if m.checklistBusy[itemID] {
+		return
+	}
+	tab := m.findTab(fmt.Sprintf("issue:%d", issueID))
+	if tab == nil {
+		return
+	}
+	prevIdx := -1
+	prevDone := false
+	for i := range tab.Issue.Checklists {
+		if tab.Issue.Checklists[i].ID == itemID {
+			prevIdx = i
+			prevDone = tab.Issue.Checklists[i].Done
+			tab.Issue.Checklists[i].Done = done
+			break
+		}
+	}
+	if prevIdx < 0 {
+		return
+	}
+	m.checklistBusy[itemID] = true
+	ctx := m.ctx
+	post := m.post
+	go func() {
+		err := c.ToggleChecklistItem(ctx, issueID, itemID, done)
+		post(func() {
+			if m.client != c {
+				return
+			}
+			delete(m.checklistBusy, itemID)
+			if err != nil {
+				if errors.Is(err, r.Status(401)) {
+					m.Logout(err.Error())
+					return
+				}
+				if cur := m.findTab(fmt.Sprintf("issue:%d", issueID)); cur != nil {
+					for i := range cur.Issue.Checklists {
+						if cur.Issue.Checklists[i].ID == itemID {
+							cur.Issue.Checklists[i].Done = prevDone
+							break
+						}
+					}
+				}
+				m.Message = "更新检查项失败：" + err.Error()
+			}
+		})
+	}()
+}
+
+type RelationDraft struct {
+	Open         bool
+	RelationType string
+	TargetText   string
+	Submitting   bool
+	Err          string
+}
+
+func (m *Model) RelationDraft(issueID int) *RelationDraft {
+	if m.RelationDrafts == nil {
+		m.RelationDrafts = make(map[int]*RelationDraft)
+	}
+	d := m.RelationDrafts[issueID]
+	if d == nil {
+		d = &RelationDraft{RelationType: "relates"}
+		m.RelationDrafts[issueID] = d
+	} else if d.RelationType == "" {
+		d.RelationType = "relates"
+	}
+	return d
+}
+
+func (m *Model) SubmitRelation(issueID int) {
+	c := m.client
+	if c == nil || issueID <= 0 {
+		return
+	}
+	d := m.RelationDraft(issueID)
+	if d.Submitting {
+		return
+	}
+	raw := strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(d.TargetText), "#"))
+	targetID, err := strconv.Atoi(raw)
+	if err != nil || targetID <= 0 {
+		d.Err = "请输入有效的工单编号"
+		return
+	}
+	if targetID == issueID {
+		d.Err = "不能关联当前工单自身"
+		return
+	}
+	relType := d.RelationType
+	if relType == "" {
+		relType = "relates"
+	}
+	d.Submitting = true
+	d.Err = ""
+	ctx := m.ctx
+	post := m.post
+	go func() {
+		_, err := c.CreateRelation(ctx, issueID, targetID, relType)
+		post(func() {
+			if m.client != c {
+				return
+			}
+			cur := m.RelationDraft(issueID)
+			cur.Submitting = false
+			if err != nil {
+				if errors.Is(err, r.Status(401)) {
+					m.Logout(err.Error())
+					return
+				}
+				cur.Err = err.Error()
+				return
+			}
+			*cur = RelationDraft{RelationType: "relates"}
+			m.Message = fmt.Sprintf("已添加关联 #%d", targetID)
+			m.ReloadTab(fmt.Sprintf("issue:%d", issueID))
 		})
 	}()
 }

@@ -281,34 +281,75 @@ func (m *Model) loadTab(t *Tab) {
 					m.EnsureProjectUsers(issue.Project.ID)
 				}
 				var unknownIDs []int
-				for _, f := range issue.Fields {
-					fn := strings.TrimSpace(f.Name)
-					if fn != "指派给(多人)" && fn != "指派给（多人）" {
-						continue
-					}
-					switch val := f.Value.(type) {
+				collectIDs := func(val any) {
+					switch v := val.(type) {
 					case []any:
-						for _, el := range val {
+						for _, el := range v {
 							if id, err := strconv.Atoi(strings.TrimSpace(fmt.Sprint(el))); err == nil && id > 0 && m.Users[id] == "" {
 								unknownIDs = append(unknownIDs, id)
 							}
 						}
 					case []string:
-						for _, s := range val {
+						for _, s := range v {
 							if id, err := strconv.Atoi(strings.TrimSpace(s)); err == nil && id > 0 && m.Users[id] == "" {
 								unknownIDs = append(unknownIDs, id)
 							}
 						}
 					case string:
-						for _, part := range strings.Split(strings.NewReplacer("、", ",", "，", ",").Replace(val), ",") {
+						for _, part := range strings.Split(strings.NewReplacer("、", ",", "，", ",").Replace(v), ",") {
 							if id, err := strconv.Atoi(strings.TrimSpace(part)); err == nil && id > 0 && m.Users[id] == "" {
 								unknownIDs = append(unknownIDs, id)
 							}
 						}
 					}
 				}
+				for _, f := range issue.Fields {
+					fn := strings.TrimSpace(f.Name)
+					if fn != "指派给(多人)" && fn != "指派给（多人）" {
+						continue
+					}
+					collectIDs(f.Value)
+				}
+				for _, j := range issue.Journals {
+					for _, d := range j.Details {
+						if d.Property == "attr" && d.Name == "assigned_to_id" {
+							collectIDs(d.Old)
+							collectIDs(d.New)
+						} else if d.Property == "cf" {
+							for _, f := range issue.Fields {
+								if strconv.Itoa(f.ID) == d.Name && (strings.TrimSpace(f.Name) == "指派给(多人)" || strings.TrimSpace(f.Name) == "指派给（多人）") {
+									collectIDs(d.Old)
+									collectIDs(d.New)
+									break
+								}
+							}
+						}
+					}
+				}
 				if len(unknownIDs) > 0 {
 					m.EnsureUserIDs(unknownIDs)
+				}
+				hasAt := strings.Contains(issue.Description, "@")
+				if !hasAt {
+					for _, j := range issue.Journals {
+						if strings.Contains(j.Notes, "@") {
+							hasAt = true
+							break
+						}
+					}
+				}
+				missingCFDef := false
+				for _, f := range issue.Fields {
+					if f.ID > 0 {
+						def, ok := m.Catalog.CustomFields[f.ID]
+						if !ok || (def.Format == "" && len(def.Options) == 0 && len(def.PossibleValues) == 0) {
+							missingCFDef = true
+							break
+						}
+					}
+				}
+				if hasAt || missingCFDef {
+					m.EnsureIssuePageMeta(issue.ID, issue.Project.ID, issue.Tracker.ID, hasAt)
 				}
 			}
 			t.Wiki = wiki

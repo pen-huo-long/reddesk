@@ -7,10 +7,25 @@ import (
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	md "github.com/vivaui/viva/ui/markdown"
+
+	"reddesk/internal/ui/theme"
 )
 
 func richMarkdownLook(base gfx.Theme) md.Look {
 	look := components.MarkdownLookFor(base)
+	if theme.Dark {
+		look.Code[md.CodeComment] = gfx.RGB(148, 163, 184)
+		look.Code[md.CodeString] = gfx.RGB(134, 239, 172)
+		look.Code[md.CodeNumber] = gfx.RGB(253, 186, 116)
+		look.Code[md.CodeKeyword] = gfx.RGB(216, 180, 254)
+		look.Code[md.CodeFunction] = gfx.RGB(147, 197, 253)
+		look.Code[md.CodeVariable] = gfx.RGB(249, 168, 212)
+		look.Code[md.CodeFlag] = gfx.RGB(103, 232, 249)
+		look.Code[md.CodeKey] = gfx.RGB(125, 211, 252)
+		look.Code[md.CodeAdded] = gfx.RGB(74, 222, 128)
+		look.Code[md.CodeRemoved] = gfx.RGB(248, 113, 113)
+		return look
+	}
 	look.Code[md.CodeComment] = gfx.RGB(100, 116, 139) // slate gray
 	look.Code[md.CodeString] = gfx.RGB(21, 128, 61)    // green
 	look.Code[md.CodeNumber] = gfx.RGB(180, 83, 9)     // amber

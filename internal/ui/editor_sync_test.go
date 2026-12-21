@@ -280,9 +280,56 @@ func TestHighlightCodeLine(t *testing.T) {
 }
 
 func TestMentionParsing(t *testing.T) {
-	got := extractMentionSpans("请 @alice 和 @bob 确认，忽略 mail@example.org 和 @code@")
-	if len(got) != 2 || got[0] != "@alice" || got[1] != "@bob" {
+	logins := map[string]string{
+		"alice": "DEV-GZ-A 艾丽丝",
+	}
+	got := extractMentionSpans("请 @alice 和 @bob 确认，忽略 mail@example.org 和 @code@", logins)
+	if len(got) != 2 || got[0] != "@DEV-GZ-A 艾丽丝" || got[1] != "@bob" {
 		t.Fatalf("unexpected mentions: %v", got)
+	}
+}
+
+func TestConsecutiveAndPathInlineCode(t *testing.T) {
+	ctx := richContext{
+		baseURL: "https://example.invalid/redmine",
+		userLogins: map[string]string{
+			"linzhou": "TEAM-A 林舟",
+		},
+	}
+	src := "@fn_a()@、@fn_b()@、@fn_c()@。RPC 和 @jsonrpc.d@，路径 @src/demo_test/item_test.cpp@，以及 @linzhou 复核（\"MR !1024\":https://example.org/demo/-/merge_requests/1024）已完成。"
+	out := markupWithContext(src, ctx)
+	for _, want := range []string{
+		"`fn_a()`",
+		"`fn_b()`",
+		"`fn_c()`",
+		"`jsonrpc.d`",
+		"`src/demo_test/item_test.cpp`",
+		"@TEAM-A 林舟",
+		"[MR !1024](https://example.org/demo/-/merge_requests/1024)）已完成",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("expected %q in output:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "~~") {
+		t.Fatalf("unexpected strikethrough from hyphen in mention display name: %s", out)
+	}
+}
+
+func TestSplitRichSegmentsAndJournalTranslation(t *testing.T) {
+	src := "前文\n|_. 列A |_. 列B |\n| 1 | 2 |\n后文"
+	segs := splitRichSegments(src, false)
+	if len(segs) != 3 || segs[0].isTable || !segs[1].isTable || segs[2].isTable {
+		t.Fatalf("unexpected rich segments: %+v", segs)
+	}
+	if len(segs[1].tableRows) != 2 || len(segs[1].tableRows[0]) != 2 {
+		t.Fatalf("unexpected table shape: %+v", segs[1].tableRows)
+	}
+	if label := journalFieldLabel(&r.Issue{}, "attr", "tag_list", nil); label != "标签" {
+		t.Fatalf("expected 标签, got %q", label)
+	}
+	if label := journalFieldLabel(&r.Issue{}, "attr", "due_date", nil); label != "计划完成日期" {
+		t.Fatalf("expected 计划完成日期, got %q", label)
 	}
 }
 
@@ -307,7 +354,7 @@ func TestParseQuickJumpAndDefaultCollapse(t *testing.T) {
 			t.Errorf("parseQuickJump(%q) = (%d, %d, %v), want (%d, %d, %v)", tc.in, id, note, ok, tc.id, tc.note, tc.ok)
 		}
 	}
-	if !defaultSectionOpen(15) || defaultSectionOpen(16) {
-		t.Fatalf("expected <=15 open and >15 collapsed")
+	if defaultSectionOpen(0) || !defaultSectionOpen(1) || !defaultSectionOpen(5) || defaultSectionOpen(6) {
+		t.Fatalf("expected 0 collapsed, 1..5 open, >5 collapsed")
 	}
 }

@@ -8,9 +8,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -144,14 +146,26 @@ type ChildIssue struct {
 	Progress int    `json:"-"`
 }
 
+type CustomFieldOption struct {
+	Value string
+	Label string
+}
+
 type CustomFieldDef struct {
 	ID             int
 	Name           string
 	Format         string
 	PossibleValues []string
+	Options        []CustomFieldOption
 	Required       bool
 	Multiple       bool
 	DefaultValue   string
+}
+
+type IssuePageMeta struct {
+	CustomFields   map[int]CustomFieldDef
+	Users          map[int]string
+	MentionUserIDs []int
 }
 
 type Relation struct {
@@ -592,9 +606,247 @@ func (c *Client) Catalog(ctx context.Context) Catalog {
 type ProjectCatalog struct {
 	Trackers     []Ref
 	Versions     []Ref
+	AllVersions  []Ref
 	Categories   []Ref
 	Members      []Ref
 	CustomFields []Ref
+}
+
+type versionJSON struct {
+	ID      int    `json:"id"`
+	Name    string `json:"name"`
+	Status  string `json:"status"`
+	DueDate string `json:"due_date"`
+}
+
+func sortVersionJSON(list []versionJSON) {
+	slices.SortStableFunc(list, func(a, b versionJSON) int {
+		aDue := strings.TrimSpace(a.DueDate)
+		bDue := strings.TrimSpace(b.DueDate)
+		if aDue != "" && bDue == "" {
+			return -1
+		}
+		if aDue == "" && bDue != "" {
+			return 1
+		}
+		if aDue != bDue {
+			return cmp.Compare(aDue, bDue)
+		}
+		an := strings.ToLower(strings.TrimSpace(a.Name))
+		bn := strings.ToLower(strings.TrimSpace(b.Name))
+		if an != bn {
+			return cmp.Compare(an, bn)
+		}
+		return cmp.Compare(a.ID, b.ID)
+	})
+}
+
+var (
+	htmlCFSelectRe   = regexp.MustCompile(`(?is)<select\b([^>]*\bid="issue_custom_field_values_(\d+)"[^>]*)>(.*?)</select>`)
+	htmlCFInputRe    = regexp.MustCompile(`(?is)<input\b([^>]*\bid="issue_custom_field_values_(\d+)"[^>]*)>`)
+	htmlCFCheckboxRe = regexp.MustCompile(`(?is)<input\b[^>]*name="issue\[custom_field_values\]\[(\d+)\]\[\]"[^>]*>`)
+	htmlOptionRe     = regexp.MustCompile(`(?is)<option\b[^>]*value="([^"]*)"[^>]*>(.*?)</option>`)
+	htmlUserLinkRe   = regexp.MustCompile(`(?is)<a\b[^>]*href="[^"]*?/users/(\d+)(?:[/?#][^"]*)?"[^>]*>(.*?)</a>`)
+	htmlTagRe        = regexp.MustCompile(`(?s)<[^>]*>`)
+	htmlClassRe      = regexp.MustCompile(`(?i)\bclass="([^"]*)"`)
+	htmlTypeRe       = regexp.MustCompile(`(?i)\btype="([^"]*)"`)
+	htmlValueAttrRe  = regexp.MustCompile(`(?i)\bvalue="([^"]*)"`)
+	htmlDigitsRe     = regexp.MustCompile(`^[0-9]+$`)
+)
+
+func stripHTMLText(s string) string {
+	s = htmlTagRe.ReplaceAllString(s, "")
+	s = html.UnescapeString(s)
+	s = strings.ReplaceAll(s, "\u00a0", " ")
+	return strings.TrimSpace(s)
+}
+
+func inferCFFormatFromAttrs(attrs string) string {
+	cls := ""
+	if m := htmlClassRe.FindStringSubmatch(attrs); m != nil {
+		cls = " " + strings.ToLower(m[1]) + " "
+	}
+	typ := ""
+	if m := htmlTypeRe.FindStringSubmatch(attrs); m != nil {
+		typ = strings.ToLower(m[1])
+	}
+	switch {
+	case strings.Contains(cls, " bool_cf "):
+		return "bool"
+	case strings.Contains(cls, " date_cf ") || typ == "date":
+		return "date"
+	case strings.Contains(cls, " user_cf "):
+		return "user"
+	case strings.Contains(cls, " version_cf "):
+		return "version"
+	case strings.Contains(cls, " list_cf "):
+		return "list"
+	case strings.Contains(cls, " int_cf "):
+		return "int"
+	case strings.Contains(cls, " float_cf "):
+		return "float"
+	case strings.Contains(cls, " string_cf "):
+		return "string"
+	default:
+		return ""
+	}
+}
+
+// FetchIssuePageMeta 从同源工单 HTML 页面只读提取自定义字段下拉/布尔/多选定义与用户艾特映射。
+// 失败或返回非 HTML 时静默返回空结果，不影响常规浏览与编辑。
+func (c *Client) FetchIssuePageMeta(ctx context.Context, issueID int) (IssuePageMeta, error) {
+	var out IssuePageMeta
+	if c == nil || c.base == nil || issueID <= 0 {
+		return out, nil
+	}
+	u := c.base.JoinPath("issues", strconv.Itoa(issueID))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return out, nil
+	}
+	req.Header.Set("X-Redmine-API-Key", c.key)
+	req.Header.Set("Accept", "text/html")
+	res, err := c.http.Do(req)
+	if err != nil {
+		return out, nil
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK || !strings.Contains(strings.ToLower(res.Header.Get("Content-Type")), "html") {
+		_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 4096))
+		return out, nil
+	}
+	const maxHTML = 4 << 20
+	b, err := io.ReadAll(io.LimitReader(res.Body, maxHTML))
+	if err != nil || len(b) == 0 {
+		return out, nil
+	}
+	text := string(b)
+	// 登录页不解析表单元数据
+	if strings.Contains(text, `name="password"`) && !strings.Contains(text, `issue_custom_field_values_`) {
+		return out, nil
+	}
+
+	out.CustomFields = make(map[int]CustomFieldDef)
+	for _, m := range htmlCFSelectRe.FindAllStringSubmatch(text, -1) {
+		attrs, idStr, body := m[1], m[2], m[3]
+		id, err := strconv.Atoi(idStr)
+		if err != nil || id <= 0 {
+			continue
+		}
+		format := inferCFFormatFromAttrs(attrs)
+		if format == "" {
+			format = "list"
+		}
+		required := strings.Contains(strings.ToLower(attrs), "required")
+		var opts []CustomFieldOption
+		var vals []string
+		for _, om := range htmlOptionRe.FindAllStringSubmatch(body, -1) {
+			val := html.UnescapeString(om[1])
+			lbl := stripHTMLText(om[2])
+			opts = append(opts, CustomFieldOption{Value: val, Label: lbl})
+			if val != "" {
+				vals = append(vals, val)
+			}
+		}
+		if len(opts) > 0 {
+			out.CustomFields[id] = CustomFieldDef{
+				ID:             id,
+				Format:         format,
+				PossibleValues: vals,
+				Options:        opts,
+				Required:       required,
+			}
+		}
+	}
+	for _, m := range htmlCFInputRe.FindAllStringSubmatch(text, -1) {
+		attrs, idStr := m[1], m[2]
+		id, err := strconv.Atoi(idStr)
+		if err != nil || id <= 0 {
+			continue
+		}
+		if _, exists := out.CustomFields[id]; exists {
+			continue
+		}
+		format := inferCFFormatFromAttrs(attrs)
+		if format == "" {
+			continue
+		}
+		required := strings.Contains(strings.ToLower(attrs), "required")
+		out.CustomFields[id] = CustomFieldDef{
+			ID:       id,
+			Format:   format,
+			Required: required,
+		}
+	}
+	checkboxCounts := make(map[int]int)
+	checkboxAllDigits := make(map[int]bool)
+	for _, m := range htmlCFCheckboxRe.FindAllStringSubmatch(text, -1) {
+		id, err := strconv.Atoi(m[1])
+		if err != nil || id <= 0 {
+			continue
+		}
+		tag := m[0]
+		vm := htmlValueAttrRe.FindStringSubmatch(tag)
+		val := ""
+		if vm != nil {
+			val = strings.TrimSpace(html.UnescapeString(vm[1]))
+		}
+		if val == "" {
+			continue
+		}
+		if checkboxCounts[id] == 0 {
+			checkboxAllDigits[id] = true
+		}
+		checkboxCounts[id]++
+		if !htmlDigitsRe.MatchString(val) {
+			checkboxAllDigits[id] = false
+		}
+	}
+	for id, cnt := range checkboxCounts {
+		if cnt == 0 {
+			continue
+		}
+		def := out.CustomFields[id]
+		def.ID = id
+		def.Multiple = true
+		if def.Format == "" && checkboxAllDigits[id] && cnt > 1 {
+			def.Format = "user"
+		}
+		out.CustomFields[id] = def
+	}
+
+	out.Users = make(map[int]string)
+	seenMention := make(map[int]bool)
+	for _, m := range htmlUserLinkRe.FindAllStringSubmatch(text, -1) {
+		uid, err := strconv.Atoi(m[1])
+		if err != nil || uid <= 0 {
+			continue
+		}
+		rawLabel := stripHTMLText(m[2])
+		if rawLabel == "" {
+			continue
+		}
+		hasAt := strings.HasPrefix(rawLabel, "@")
+		cleanName := strings.TrimSpace(strings.TrimPrefix(rawLabel, "@"))
+		if cleanName != "" && !hasAt {
+			if _, exists := out.Users[uid]; !exists {
+				out.Users[uid] = cleanName
+			}
+		} else if cleanName != "" && out.Users[uid] == "" {
+			out.Users[uid] = cleanName
+		}
+		if hasAt && !seenMention[uid] {
+			seenMention[uid] = true
+			out.MentionUserIDs = append(out.MentionUserIDs, uid)
+		}
+	}
+	if len(out.CustomFields) == 0 {
+		out.CustomFields = nil
+	}
+	if len(out.Users) == 0 {
+		out.Users = nil
+	}
+	return out, nil
 }
 
 func (c *Client) ProjectOptions(ctx context.Context, projectID int) ProjectCatalog {
@@ -615,10 +867,20 @@ func (c *Client) ProjectOptions(ctx context.Context, projectID int) ProjectCatal
 		out.CustomFields = pd.Project.CustomFields
 	}
 	var vd struct {
-		Versions []Ref `json:"versions"`
+		Versions []versionJSON `json:"versions"`
 	}
 	if c.get(ctx, fmt.Sprintf("projects/%d/versions.json", projectID), nil, &vd) == nil {
-		out.Versions = vd.Versions
+		sortVersionJSON(vd.Versions)
+		out.AllVersions = make([]Ref, 0, len(vd.Versions))
+		out.Versions = make([]Ref, 0, len(vd.Versions))
+		for _, v := range vd.Versions {
+			ref := Ref{ID: v.ID, Name: v.Name}
+			out.AllVersions = append(out.AllVersions, ref)
+			st := strings.ToLower(strings.TrimSpace(v.Status))
+			if st == "" || st == "open" {
+				out.Versions = append(out.Versions, ref)
+			}
+		}
 	}
 	if len(out.Categories) == 0 {
 		var cd struct {

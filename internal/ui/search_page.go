@@ -14,6 +14,7 @@ import (
 )
 
 func (m *model) searchView() {
+	m.lastContentKey = workbench.SearchKey
 	if m.Connected() && !m.updates.modalOpen && !m.updates.settingsOpen {
 		for i := range min(len(m.Presets), 9) {
 			if v.Shortcut(v.Primary, strconv.Itoa(i+1)) {

@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 )
@@ -201,5 +202,46 @@ func TestMembersPaginationTrackerFieldsAndCustomFieldWrite(t *testing.T) {
 	iss := putBody["issue"].(map[string]any)
 	if int(iss["parent_issue_id"].(float64)) != 167209 || len(iss["custom_fields"].([]any)) != 1 {
 		t.Fatalf("unexpected update payload: %+v", iss)
+	}
+}
+
+func TestToggleChecklistAndCreateRelation(t *testing.T) {
+	var checklistFallbackHit, relationHit bool
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		switch {
+		case req.Method == http.MethodPut && req.URL.Path == "/prefix/checklists/9.json":
+			w.WriteHeader(http.StatusNotFound)
+		case req.Method == http.MethodPut && req.URL.Path == "/prefix/issues/42.json":
+			checklistFallbackHit = true
+			w.WriteHeader(http.StatusNoContent)
+		case req.Method == http.MethodPost && req.URL.Path == "/prefix/issues/42/relations.json":
+			relationHit = true
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"relation":{"issue_id":42,"issue_to_id":99,"relation_type":"blocks"}}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	base, err := url.Parse(srv.URL + "/prefix")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &Client{base: base, key: "k", http: srv.Client()}
+	if err := c.ToggleChecklistItem(t.Context(), 42, 9, true); err != nil {
+		t.Fatalf("ToggleChecklistItem fallback failed: %v", err)
+	}
+	if !checklistFallbackHit {
+		t.Fatal("expected checklist 404 fallback to PUT issues/{id}.json")
+	}
+	rel, err := c.CreateRelation(t.Context(), 42, 99, "blocks")
+	if err != nil {
+		t.Fatalf("CreateRelation failed: %v", err)
+	}
+	if !relationHit || rel.To != 99 || rel.Kind != "blocks" {
+		t.Fatalf("unexpected created relation: %+v", rel)
+	}
+	if _, err := c.CreateRelation(t.Context(), 42, 42, "relates"); err == nil {
+		t.Fatal("expected self-relation error")
 	}
 }

@@ -111,7 +111,7 @@ func TestTextileTableAndLinks(t *testing.T) {
 		{"详见 ##8029。", "详见 [Feature #8029: 增加备份一致性检查](https://example.invalid/redmine/issues/8029)。"},
 		{"已关闭 #7994 与 ##7994", "已关闭 ~~[Bug #7994](https://example.invalid/redmine/issues/7994)~~ 与 ~~[Bug #7994: 事件重复](https://example.invalid/redmine/issues/7994)~~"},
 		{"未缓存 #167209 与 ##167209", "未缓存 [#167209](https://example.invalid/redmine/issues/167209) 与 [##167209](https://example.invalid/redmine/issues/167209)"},
-		{"定位 #8042#note-19", "定位 [Bug #8042](https://example.invalid/redmine/issues/8042#note-19)"},
+		{"定位 #8042#note-19", "定位 [Bug #8042#note-19](https://example.invalid/redmine/issues/8042#note-19)"},
 		{"代码 @#8042@ 和 @##167209@ 不转换", "代码 `#8042` 和 `##167209` 不转换"},
 		{"###123 不转换", `\###123 不转换`},
 		{"路径 /issues/#8042 不转换", "路径 /issues/#8042 不转换"},

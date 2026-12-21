@@ -85,30 +85,65 @@ func names(refs []r.Ref) string {
 
 func body(s string) { v.Wrap(value(s)).FillWidth() }
 
+var relationTypeOrder = []string{
+	"relates",
+	"duplicates",
+	"duplicated",
+	"blocks",
+	"blocked",
+	"precedes",
+	"follows",
+	"copied_to",
+	"copied_from",
+}
+
 func relationLabel(kind string) string {
 	switch kind {
 	case "relates":
-		return "相关"
+		return "关联到"
 	case "duplicates":
 		return "重复"
 	case "duplicated":
-		return "被重复"
+		return "与其重复"
 	case "blocks":
-		return "阻塞"
+		return "阻挡"
 	case "blocked":
-		return "被阻塞"
+		return "被阻挡"
 	case "precedes":
-		return "前置"
+		return "优先于"
 	case "follows":
-		return "后续"
+		return "跟随于"
 	case "copied_to":
 		return "复制到"
 	case "copied_from":
-		return "复制自"
+		return "复制于"
 	default:
 		if kind == "" {
-			return "相关"
+			return "关联到"
 		}
+		return kind
+	}
+}
+
+func inverseRelationKind(kind string) string {
+	switch kind {
+	case "duplicates":
+		return "duplicated"
+	case "duplicated":
+		return "duplicates"
+	case "blocks":
+		return "blocked"
+	case "blocked":
+		return "blocks"
+	case "precedes":
+		return "follows"
+	case "follows":
+		return "precedes"
+	case "copied_to":
+		return "copied_from"
+	case "copied_from":
+		return "copied_to"
+	default:
 		return kind
 	}
 }
@@ -217,6 +252,7 @@ func (m *model) richContextFor(tab *workbench.Tab) richContext {
 		issueRefVer:   m.IssueRefVer,
 		userLogins:    m.UserLogins,
 		userVer:       m.UserVer,
+		dark:          theme.Dark,
 	}
 }
 
@@ -246,6 +282,243 @@ func formatSpentText(spent, total *float64) string {
 	return base
 }
 
+func (m *model) formatCustomFieldDisplay(x *r.Issue, f r.Ref) any {
+	if isMultiAssigneeFieldName(f.Name) {
+		if mv := m.formatMultiAssigneeValue(x, f.Value); mv != "" {
+			return mv
+		}
+	}
+	raw := value(f.Value)
+	if raw == "—" {
+		return raw
+	}
+	if def, ok := m.Catalog.CustomFields[f.ID]; ok {
+		for _, opt := range def.Options {
+			if opt.Value == raw && strings.TrimSpace(opt.Label) != "" {
+				return opt.Label
+			}
+		}
+		if def.Format == "bool" {
+			switch raw {
+			case "1":
+				return "是"
+			case "0":
+				return "否"
+			}
+		}
+	}
+	return f.Value
+}
+
+func lookupRefName(refs []r.Ref, id int) string {
+	for _, item := range refs {
+		if item.ID == id && strings.TrimSpace(item.Name) != "" {
+			return item.Name
+		}
+	}
+	return ""
+}
+
+func (m *model) formatDetailValue(x *r.Issue, prop, name string, raw any) string {
+	if raw == nil {
+		return "—"
+	}
+	s := strings.TrimSpace(value(raw))
+	if s == "" || s == "—" {
+		return "—"
+	}
+	if prop == "cf" {
+		if id, err := strconv.Atoi(name); err == nil && id > 0 {
+			fieldName := ""
+			for _, f := range x.Fields {
+				if f.ID == id {
+					fieldName = f.Name
+					break
+				}
+			}
+			def, hasDef := m.Catalog.CustomFields[id]
+			if fieldName == "" && hasDef {
+				fieldName = def.Name
+			}
+			if isMultiAssigneeFieldName(fieldName) || (hasDef && def.Format == "user" && def.Multiple) {
+				if mv := m.formatMultiAssigneeValue(x, raw); mv != "" {
+					return mv
+				}
+			}
+			if hasDef {
+				for _, opt := range def.Options {
+					if opt.Value == s && strings.TrimSpace(opt.Label) != "" {
+						return opt.Label
+					}
+				}
+				if def.Format == "bool" {
+					switch s {
+					case "1":
+						return "是"
+					case "0":
+						return "否"
+					}
+				}
+			}
+		}
+		return s
+	}
+	if prop != "attr" {
+		return s
+	}
+	id, err := strconv.Atoi(s)
+	switch name {
+	case "status_id":
+		if err == nil && id > 0 {
+			if n := lookupRefName(m.Catalog.Statuses, id); n != "" {
+				return n
+			}
+			if n := lookupRefName(x.Allowed, id); n != "" {
+				return n
+			}
+		}
+	case "priority_id":
+		if err == nil && id > 0 {
+			if n := lookupRefName(m.Catalog.Priorities, id); n != "" {
+				return n
+			}
+		}
+	case "tracker_id":
+		if err == nil && id > 0 {
+			if n := lookupRefName(m.Catalog.Trackers, id); n != "" {
+				return n
+			}
+		}
+	case "assigned_to_id":
+		if err == nil && id > 0 {
+			return m.resolveAssigneeName(id, "")
+		}
+	case "fixed_version_id":
+		if err == nil && id > 0 {
+			if vm := m.ProjectAllVersions[x.Project.ID]; vm != nil && vm[id] != "" {
+				return vm[id]
+			}
+			if m.ProjectCatalogID == x.Project.ID {
+				if n := lookupRefName(m.ProjectCatalog.AllVersions, id); n != "" {
+					return n
+				}
+			}
+			if x.Version.ID == id && x.Version.Name != "" {
+				return x.Version.Name
+			}
+		}
+	case "category_id":
+		if err == nil && id > 0 {
+			if cm := m.ProjectCategories[x.Project.ID]; cm != nil && cm[id] != "" {
+				return cm[id]
+			}
+			if m.ProjectCatalogID == x.Project.ID {
+				if n := lookupRefName(m.ProjectCatalog.Categories, id); n != "" {
+					return n
+				}
+			}
+			if x.Category.ID == id && x.Category.Name != "" {
+				return x.Category.Name
+			}
+		}
+	case "project_id":
+		if err == nil && id > 0 {
+			if n := lookupRefName(m.Catalog.Projects, id); n != "" {
+				return n
+			}
+		}
+	case "parent_id":
+		if err == nil && id > 0 {
+			return fmt.Sprintf("#%d", id)
+		}
+	case "done_ratio":
+		if err == nil {
+			return fmt.Sprintf("%d%%", id)
+		}
+	case "estimated_hours":
+		if f, ferr := strconv.ParseFloat(s, 64); ferr == nil {
+			return fmt.Sprintf("%g h", f)
+		}
+	case "is_private":
+		switch s {
+		case "1", "true":
+			return "是"
+		case "0", "false":
+			return "否"
+		}
+	}
+	return s
+}
+
+func journalFieldLabel(x *r.Issue, prop, name string, cfDefs map[int]r.CustomFieldDef) string {
+	switch prop {
+	case "cf":
+		for _, field := range x.Fields {
+			if strconv.Itoa(field.ID) == name && strings.TrimSpace(field.Name) != "" {
+				return field.Name
+			}
+		}
+		if id, err := strconv.Atoi(name); err == nil {
+			if def, ok := cfDefs[id]; ok && strings.TrimSpace(def.Name) != "" {
+				return def.Name
+			}
+		}
+		return "自定义字段 #" + name
+	case "attachment":
+		return "附件"
+	case "relation":
+		return "关联问题"
+	case "checklist":
+		return "检查列表"
+	case "attr":
+		switch name {
+		case "subject":
+			return "主题"
+		case "description":
+			return "描述"
+		case "status_id":
+			return "状态"
+		case "priority_id":
+			return "优先级"
+		case "tracker_id":
+			return "跟踪"
+		case "assigned_to_id":
+			return "指派给"
+		case "fixed_version_id":
+			return "目标版本"
+		case "category_id":
+			return "类别"
+		case "project_id":
+			return "项目"
+		case "parent_id":
+			return "父任务"
+		case "start_date":
+			return "开始日期"
+		case "due_date":
+			return "计划完成日期"
+		case "estimated_hours":
+			return "预期时间"
+		case "done_ratio":
+			return "% 完成"
+		case "is_private":
+			return "私有"
+		case "tag_list":
+			return "标签"
+		}
+	}
+	return name
+}
+
+func (m *model) formatJournalDetail(x *r.Issue, prop, name string, oldVal, newVal any) string {
+	label := journalFieldLabel(x, prop, name, m.Catalog.CustomFields)
+	if prop == "attr" && name == "description" {
+		return label + "   已更新"
+	}
+	oldStr := m.formatDetailValue(x, prop, name, oldVal)
+	newStr := m.formatDetailValue(x, prop, name, newVal)
+	return label + "   " + oldStr + " → " + newStr
+}
+
 func (m *model) contentView(tab *workbench.Tab) {
 	if tab == nil {
 		return
@@ -253,6 +526,20 @@ func (m *model) contentView(tab *workbench.Tab) {
 	state := m.viewState(tab.Key)
 	if state.read.ctx != tab.DetailContext {
 		state.read = reading{ctx: tab.DetailContext, docs: make(map[string]*richDocument), previews: make(map[int]*preview), slots: make(chan struct{}, 2)}
+	}
+	if m.lastContentKey != tab.Key {
+		m.lastContentKey = tab.Key
+		scrollKey := "统一"
+		if tab.Kind == workbench.TabWiki {
+			scrollKey = "Wiki"
+		}
+		if !state.hasPending && state.jumpToNote == 0 && state.jumpToComments == 0 && state.scrollToBottom == 0 && tab.PendingNote == 0 {
+			if saved := state.scrollOffset[scrollKey]; saved > 0 {
+				state.hasPending = true
+				state.pendingSubTab = scrollKey
+				state.pendingScroll = saved
+			}
+		}
 	}
 	v.Column().Fill().PadX(28).PadY(16).Gap(12).Children(func() {
 		components.Row(func() {
@@ -598,9 +885,9 @@ func (m *model) contentView(tab *workbench.Tab) {
 							v.Divider()
 							for i := 0; i < len(detailFields); i += 2 {
 								if i+1 < len(detailFields) {
-									pair(detailFields[i].Name, detailFields[i].Value, detailFields[i+1].Name, detailFields[i+1].Value)
+									pair(detailFields[i].Name, m.formatCustomFieldDisplay(x, detailFields[i]), detailFields[i+1].Name, m.formatCustomFieldDisplay(x, detailFields[i+1]))
 								} else {
-									attr(detailFields[i].Name, detailFields[i].Value)
+									attr(detailFields[i].Name, m.formatCustomFieldDisplay(x, detailFields[i]))
 								}
 							}
 						}
@@ -622,10 +909,10 @@ func (m *model) contentView(tab *workbench.Tab) {
 				})
 				m.rich(state, "描述", x.Description, rctx, x.Attachments)
 
-				// 2.5 检查列表（Redmine Checklists 插件数据）
+				// 2.5 检查列表（Redmine Checklists 插件数据，支持勾选与默认折叠）
 				if len(x.Checklists) > 0 {
 					v.Divider()
-					m.checklistsSection(x)
+					m.checklistsSection(state, x)
 				}
 
 				// 3. 附件区（默认收起，点击展开/收起单行条目列表）
@@ -652,7 +939,7 @@ func (m *model) contentView(tab *workbench.Tab) {
 					}
 				}
 
-				// 4. 子任务与相关的问题（单行紧凑 6 列可选中列表，支持折叠且 >15 默认收起）
+				// 4. 子任务与相关的问题（单行紧凑列表，支持折叠且 0 条或 >5 条默认收起）
 				v.Divider()
 				m.relationsSection(state, x)
 
@@ -774,7 +1061,7 @@ func (m *model) buildCompactRelItem(relKind, tracker string, id int, subject, st
 }
 
 type compactRelLayout struct {
-	kindW, idW, stateW, ownerW float32
+	relW, kindW, idW, stateW, ownerW float32
 }
 
 func measureCompactRelLayout(items []compactRelItem) compactRelLayout {
@@ -782,8 +1069,13 @@ func measureCompactRelLayout(items []compactRelItem) compactRelLayout {
 }
 
 func measureCompactRelLayoutWithCanvas(items []compactRelItem, canvas *gfx.Canvas) compactRelLayout {
-	var maxKind, maxID, maxState, maxOwner float32
+	var maxRel, maxKind, maxID, maxState, maxOwner float32
 	for _, it := range items {
+		if it.relKind != "" && it.relKind != "子任务" {
+			if w := measureStyledWidth(canvas, relationLabel(it.relKind), 11, true); w > maxRel {
+				maxRel = w
+			}
+		}
 		if it.tracker != "" {
 			if w := measureStyledWidth(canvas, it.tracker, 12, true); w > maxKind {
 				maxKind = w
@@ -806,6 +1098,9 @@ func measureCompactRelLayoutWithCanvas(items []compactRelItem, canvas *gfx.Canva
 		}
 	}
 	var l compactRelLayout
+	if maxRel > 0 {
+		l.relW = min(max(maxRel+12, 44), 76)
+	}
 	if maxKind > 0 {
 		l.kindW = min(max(maxKind+6, 28), 84)
 	}
@@ -821,7 +1116,7 @@ func measureCompactRelLayoutWithCanvas(items []compactRelItem, canvas *gfx.Canva
 	return l
 }
 
-func (m *model) checklistsSection(x *r.Issue) {
+func (m *model) checklistsSection(state *tabViewState, x *r.Issue) {
 	total, done := 0, 0
 	for _, it := range x.Checklists {
 		if it.Section {
@@ -832,34 +1127,57 @@ func (m *model) checklistsSection(x *r.Issue) {
 			done++
 		}
 	}
+	if state.relInitIssueID != x.ID {
+		state.checklistsOpen = defaultSectionOpen(total)
+	}
 	v.Column().FillWidth().Background(theme.Faint).Radius(9).Pad(12).Gap(6).Children(func() {
 		components.Row(func() {
-			title := "检查列表"
-			if total > 0 {
-				title = fmt.Sprintf("检查列表 (%d/%d)", done, total)
+			arrow := "▸"
+			if state.checklistsOpen {
+				arrow = "▾"
 			}
-			components.Title(title)
+			title := fmt.Sprintf("%s 检查列表", arrow)
+			if total > 0 {
+				title = fmt.Sprintf("%s 检查列表 (%d/%d)", arrow, done, total)
+			}
+			if components.Hand(components.LabelButton(title, "切换检查列表").Ghost().Height(28).PadX(4)).Clicked() {
+				state.checklistsOpen = !state.checklistsOpen
+			}
+			v.Spacer()
 		})
-		for _, it := range x.Checklists {
+		if !state.checklistsOpen {
+			return
+		}
+		for idx, it := range x.Checklists {
 			if it.Section {
 				v.Text(it.Subject).FontSize(12).Bold().Color(theme.InkMuted).PadTop(4)
 				continue
 			}
-			v.Row().FillWidth().Items(v.Center).Gap(8).PadX(6).PadY(3).Children(func() {
-				if it.Done {
-					v.Text("☑").FontSize(14).Color(theme.Success).Shrink(0)
-					v.Wrap(it.Subject).Basis(0).Grow(1).Muted()
-				} else {
-					v.Text("☐").FontSize(14).Color(theme.InkMuted).Shrink(0)
-					v.Wrap(it.Subject).Basis(0).Grow(1)
-				}
+			v.Key(fmt.Sprintf("cl-%d-%d", it.ID, idx))
+			item := it
+			btn := components.Hoverable(
+				v.ButtonBase(fmt.Sprintf("检查项 %s", item.Subject)).FillWidth().Radius(6).PadX(6).PadY(4),
+				theme.Hover, theme.Press,
+			).Children(func() {
+				v.Row().FillWidth().Items(v.Center).Gap(8).Children(func() {
+					if item.Done {
+						v.Text("☑").FontSize(15).Color(theme.Success).Shrink(0)
+						v.Wrap(item.Subject).Basis(0).Grow(1).Muted()
+					} else {
+						v.Text("☐").FontSize(15).Color(theme.InkMuted).Shrink(0)
+						v.Wrap(item.Subject).Basis(0).Grow(1)
+					}
+				})
 			})
+			if btn.Clicked() && item.ID > 0 {
+				m.ToggleChecklist(x.ID, item.ID, !item.Done)
+			}
 		}
 	})
 }
 
 func defaultSectionOpen(count int) bool {
-	return count <= 15
+	return count > 0 && count <= 5
 }
 
 func (m *model) relationsSection(state *tabViewState, x *r.Issue) {
@@ -867,6 +1185,13 @@ func (m *model) relationsSection(state *tabViewState, x *r.Issue) {
 		state.relInitIssueID = x.ID
 		state.childrenOpen = defaultSectionOpen(len(x.Children))
 		state.relationsOpen = defaultSectionOpen(len(x.Relations))
+		clTotal := 0
+		for _, it := range x.Checklists {
+			if !it.Section {
+				clTotal++
+			}
+		}
+		state.checklistsOpen = defaultSectionOpen(clTotal)
 	}
 	children := make([]compactRelItem, 0, len(x.Children))
 	for _, ch := range x.Children {
@@ -875,15 +1200,18 @@ func (m *model) relationsSection(state *tabViewState, x *r.Issue) {
 	rels := make([]compactRelItem, 0, len(x.Relations))
 	for _, rel := range x.Relations {
 		other := rel.To
+		relKind := rel.Kind
 		if other == x.ID {
 			other = rel.From
+			relKind = inverseRelationKind(rel.Kind)
 		}
-		rels = append(rels, m.buildCompactRelItem(rel.Kind, rel.Tracker, other, rel.Subject, rel.Status, rel.Assignee, rel.Progress))
+		rels = append(rels, m.buildCompactRelItem(relKind, rel.Tracker, other, rel.Subject, rel.Status, rel.Assignee, rel.Progress))
 	}
 	all := make([]compactRelItem, 0, len(children)+len(rels))
 	all = append(all, children...)
 	all = append(all, rels...)
 	layout := measureCompactRelLayout(all)
+	relDraft := m.RelationDraft(x.ID)
 
 	v.Column().FillWidth().Background(theme.Faint).Radius(9).Pad(12).Gap(6).Children(func() {
 		components.Row(func() {
@@ -904,7 +1232,7 @@ func (m *model) relationsSection(state *tabViewState, x *r.Issue) {
 				components.Small("无子任务")
 			} else {
 				for _, it := range children {
-					m.compactRelatedRow(it, layout, fmt.Sprintf("子任务 #%d", it.id))
+					m.compactRelatedRow(it, layout, fmt.Sprintf("子任务 #%d", it.id), false)
 				}
 			}
 		}
@@ -920,13 +1248,47 @@ func (m *model) relationsSection(state *tabViewState, x *r.Issue) {
 				state.relationsOpen = !state.relationsOpen
 			}
 			v.Spacer()
+			if components.Hand(components.LabelButton("+ 新增", "添加相关问题").Outline()).Clicked() {
+				relDraft.Open = !relDraft.Open
+				relDraft.Err = ""
+				if relDraft.Open {
+					state.relationsOpen = true
+				}
+			}
 		})
+		if relDraft.Open {
+			v.Column().FillWidth().Background(theme.White).Border(1, theme.Border).Radius(7).Pad(10).Gap(6).Children(func() {
+				v.Row().FillWidth().Items(v.Center).Gap(8).Children(func() {
+					v.Select(&relDraft.RelationType, relationTypeOrder, relationLabel).Label("关联类型").Width(120)
+					v.Text("问题 #").FontSize(13).Muted()
+					tf := v.TextField(&relDraft.TargetText, "关联问题编号", "输入工单号，如 8026").Width(180)
+					if tf.Submitted() {
+						m.SubmitRelation(x.ID)
+					}
+					addLabel := "新增"
+					if relDraft.Submitting {
+						addLabel = "提交中…"
+					}
+					if components.Hand(components.LabelButton(addLabel, "确认添加关联").Primary().Disabled(relDraft.Submitting)).Clicked() {
+						m.SubmitRelation(x.ID)
+					}
+					if components.Hand(components.LabelButton("取消", "取消添加关联").Ghost().Disabled(relDraft.Submitting)).Clicked() {
+						relDraft.Open = false
+						relDraft.Err = ""
+						relDraft.TargetText = ""
+					}
+				})
+				if relDraft.Err != "" {
+					v.Text(relDraft.Err).FontSize(12).Color(theme.Warn)
+				}
+			})
+		}
 		if state.relationsOpen {
 			if len(rels) == 0 {
 				components.Small("无相关任务")
 			} else {
 				for _, it := range rels {
-					m.compactRelatedRow(it, layout, fmt.Sprintf("%s #%d", relationLabel(it.relKind), it.id))
+					m.compactRelatedRow(it, layout, fmt.Sprintf("%s #%d", relationLabel(it.relKind), it.id), true)
 				}
 			}
 		}
@@ -942,17 +1304,15 @@ func (m *model) relationsSection(state *tabViewState, x *r.Issue) {
 	}
 }
 
-func (m *model) compactRelatedRow(it compactRelItem, layout compactRelLayout, hitLabel string) {
-	tip := ""
-	if it.relKind != "" && it.relKind != "relates" && it.relKind != "子任务" {
-		tip = relationLabel(it.relKind)
-	}
+func (m *model) compactRelatedRow(it compactRelItem, layout compactRelLayout, hitLabel string, showRelKind bool) {
 	base := v.ButtonBase(hitLabel).FillWidth().Background(theme.White).Radius(6).PadX(10).PadY(6)
-	if tip != "" {
-		base = base.Tooltip(tip)
-	}
 	btn := components.HoverCard(base).Children(func() {
 		v.Row().FillWidth().Items(v.Center).Gap(8).Children(func() {
+			if showRelKind && layout.relW > 0 {
+				v.Row().Width(layout.relW).Shrink(0).Items(v.Center).Justify(v.Center).Background(theme.Blue).Radius(4).PadX(4).PadY(1).Children(func() {
+					v.Text(relationLabel(it.relKind)).FontSize(11).Bold().Color(theme.Accent).Ellipsis()
+				})
+			}
 			if layout.kindW > 0 {
 				v.Row().Width(layout.kindW).Shrink(0).Items(v.Center).Children(func() {
 					if it.tracker != "" {
@@ -1000,16 +1360,7 @@ func (m *model) historyList(scroll v.Box, state *tabViewState, x *r.Issue, rctx 
 		}
 		var changes []string
 		for _, d := range j.Details {
-			label := d.Name
-			if d.Property == "cf" {
-				for _, field := range x.Fields {
-					if fmt.Sprint(field.ID) == label {
-						label = field.Name
-						break
-					}
-				}
-			}
-			changes = append(changes, label+"   "+value(d.Old)+" → "+value(d.New))
+			changes = append(changes, m.formatJournalDetail(x, d.Property, d.Name, d.Old, d.New))
 		}
 		text := strings.Join(changes, "\n")
 		haystack := j.User.Name + " " + j.Notes

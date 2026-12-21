@@ -35,7 +35,7 @@ var (
 	textileStrike  = regexp.MustCompile(`(^|[[:space:]])-([^\s-][^\n-]*[^\s-]|[^\s-])-([[:space:]，。；：、,.!?;:]|$)`)
 	textileUnder   = regexp.MustCompile(`(^|[[:space:]])\+([^\s+][^\n+]*[^\s+]|[^\s+])\+([[:space:]，。；：、,.!?;:]|$)`)
 	textileSpan    = regexp.MustCompile(`%\{([^{}\n]*)\}([^%\n]+)%`)
-	textileLink    = regexp.MustCompile(`"([^"]+)":(https?://[^[:space:]]+)`)
+	textileLink    = regexp.MustCompile(`"([^"]+)":(https?://)`)
 	mentionToken   = regexp.MustCompile(`^@([A-Za-z][A-Za-z0-9_.-]{1,31})`)
 	noteAnchor     = regexp.MustCompile(`^#note-[0-9]+`)
 	issueLinkPath  = regexp.MustCompile(`/issues/([0-9]+)(?:$|[?#])`)
@@ -60,6 +60,7 @@ type richContext struct {
 	issueRefVer   int
 	userLogins    map[string]string
 	userVer       int
+	dark          bool
 }
 
 func (c richContext) key() string {
@@ -67,7 +68,11 @@ func (c richContext) key() string {
 	if c.allowMarkdown {
 		mdFlag = "1"
 	}
-	return c.baseURL + "|" + c.project + "|" + strconv.Itoa(c.localVer) + "|" + strconv.Itoa(c.issueRefVer) + "|" + strconv.Itoa(c.userVer) + "|" + mdFlag
+	darkFlag := "0"
+	if c.dark {
+		darkFlag = "1"
+	}
+	return c.baseURL + "|" + c.project + "|" + strconv.Itoa(c.localVer) + "|" + strconv.Itoa(c.issueRefVer) + "|" + strconv.Itoa(c.userVer) + "|" + mdFlag + "|" + darkFlag
 }
 
 func isPipeTableRow(trimmed string) bool {
@@ -290,9 +295,9 @@ func formatIssueRefLink(hashes, id int, anchor, prevOut, base string, ctx richCo
 	brief, ok := ctx.issueRefs[id]
 	if hashes == 2 {
 		if ok && strings.TrimSpace(brief.Subject) != "" {
-			label := fmt.Sprintf("#%d: %s", id, strings.TrimSpace(brief.Subject))
+			label := fmt.Sprintf("#%d%s: %s", id, anchor, strings.TrimSpace(brief.Subject))
 			if strings.TrimSpace(brief.Tracker) != "" {
-				label = fmt.Sprintf("%s #%d: %s", strings.TrimSpace(brief.Tracker), id, strings.TrimSpace(brief.Subject))
+				label = fmt.Sprintf("%s #%d%s: %s", strings.TrimSpace(brief.Tracker), id, anchor, strings.TrimSpace(brief.Subject))
 			}
 			link := "[" + escapeMDLabel(label) + "](" + dest + ")"
 			if brief.Closed || r.IsDimmedIssueStatus(brief.Status, false, "") {
@@ -300,16 +305,16 @@ func formatIssueRefLink(hashes, id int, anchor, prevOut, base string, ctx richCo
 			}
 			return link
 		}
-		return "[##" + strconv.Itoa(id) + "](" + dest + ")"
+		return "[##" + strconv.Itoa(id) + anchor + "](" + dest + ")"
 	}
 	if ok {
-		label := fmt.Sprintf("#%d", id)
+		label := fmt.Sprintf("#%d%s", id, anchor)
 		tracker := strings.TrimSpace(brief.Tracker)
 		if tracker != "" {
 			trimmedPrev := strings.ToLower(prevOut)
 			prefix := strings.ToLower(tracker) + " "
 			if !strings.HasSuffix(trimmedPrev, prefix) {
-				label = fmt.Sprintf("%s #%d", tracker, id)
+				label = fmt.Sprintf("%s #%d%s", tracker, id, anchor)
 			}
 		}
 		link := "[" + escapeMDLabel(label) + "](" + dest + ")"
@@ -318,7 +323,7 @@ func formatIssueRefLink(hashes, id int, anchor, prevOut, base string, ctx richCo
 		}
 		return link
 	}
-	return "[#" + strconv.Itoa(id) + "](" + dest + ")"
+	return "[#" + strconv.Itoa(id) + anchor + "](" + dest + ")"
 }
 
 func consumeIssueRef(s string, i int) (hashes, id int, anchor string, next int, ok bool) {
@@ -412,8 +417,8 @@ func extractIssueRefIDs(src string, allowMarkdown bool) []int {
 				continue
 			}
 			if line[i] == '@' {
-				if loc := textileCode.FindStringIndex(line[i:]); loc != nil && loc[0] == 0 {
-					i += loc[1]
+				if _, next, ok := consumeTextileCode(line, i); ok {
+					i = next
 					continue
 				}
 			}
@@ -692,11 +697,70 @@ func trimTrailingURLPunct(raw string) (clean, trail string) {
 	return raw[:end], raw[end:]
 }
 
-func consumeMention(line string, i int) (token string, next int, ok bool) {
+// scanURL 从 start（http:// 或 https://）扫描 ASCII URL，遇空白、引号、尖括号、反引号或任意非 ASCII 字符即停，
+// 再剥离末尾句末标点与未配对右括号。返回的 end 为 cleanURL 结束后的原始字节下标。
+func scanURL(s string, start int) (cleanURL string, end int) {
+	if start >= len(s) {
+		return "", start
+	}
+	i := start
+	for i < len(s) {
+		b := s[i]
+		// 遇非 ASCII（如全角括号 （）、中文标点、汉字）或空白/危险定界符即终止
+		if b <= ' ' || b >= 0x7f || b == '<' || b == '>' || b == '"' || b == '`' {
+			break
+		}
+		i++
+	}
+	clean, _ := trimTrailingURLPunct(s[start:i])
+	return clean, start + len(clean)
+}
+
+func isASCIIAlphaNumUnder(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
+}
+
+// consumeTextileCode 解析 Textile 行内代码 @code@：
+// 左侧不能紧接标识符/点（避免邮箱）；扫描闭合 @ 时，若遇到新开 @ 后紧跟标识符字符
+// （如 "@alice 和 @bob"），立即判定不是行内代码，防止吞掉两个 @mention 中间的正文。
+func consumeTextileCode(line string, i int) (code string, next int, ok bool) {
+	n := len(line)
+	if i >= n || line[i] != '@' {
+		return "", 0, false
+	}
+	if i > 0 && (isASCIIAlphaNumUnder(line[i-1]) || line[i-1] == '.') {
+		return "", 0, false
+	}
+	for j := i + 1; j < n; j++ {
+		if line[j] == '\n' || line[j] == '\r' {
+			return "", 0, false
+		}
+		if line[j] == '@' {
+			if j == i+1 {
+				return "", 0, false
+			}
+			// 若该 '@' 后紧跟标识符字符，说明它是下一个 @mention 的起始而非闭合符
+			if j+1 < n && isASCIIAlphaNumUnder(line[j+1]) {
+				return "", 0, false
+			}
+			return line[i+1 : j], j + 1, true
+		}
+	}
+	return "", 0, false
+}
+
+func isMentionTrailingBlocked(b byte) bool {
+	if b == '@' || b == '(' || b == '/' || b == '\\' || b == '[' || b == '{' || b == '=' || b == '+' || b == '<' || b == '>' {
+		return true
+	}
+	return isASCIIAlphaNumUnder(b)
+}
+
+func consumeMention(line string, i int) (login string, next int, ok bool) {
 	if i >= len(line) || line[i] != '@' {
 		return "", 0, false
 	}
-	if i > 0 && (isIdentByte(line[i-1]) || line[i-1] == '.') {
+	if i > 0 && (isASCIIAlphaNumUnder(line[i-1]) || line[i-1] == '.') {
 		return "", 0, false
 	}
 	m := mentionToken.FindStringIndex(line[i:])
@@ -708,14 +772,23 @@ func consumeMention(line string, i int) (token string, next int, ok bool) {
 	for end > i+2 && (line[end-1] == '.' || line[end-1] == '-') {
 		end--
 	}
-	// 如果紧跟 '@'，则这是 Textile 行内代码 @word@，不能按 @mention 处理
-	if end < len(line) && line[end] == '@' {
+	// 右侧紧接 '@'、'('、'/' 等代码/路径字符时不按 @mention 处理
+	if end < len(line) && isMentionTrailingBlocked(line[end]) {
 		return "", 0, false
 	}
-	return line[i:end], end, true
+	return line[i+1 : end], end, true
 }
 
-func extractMentionSpans(src string) []string {
+func formatMentionDisplay(login string, userLogins map[string]string) string {
+	if len(userLogins) > 0 {
+		if name := strings.TrimSpace(userLogins[strings.ToLower(login)]); name != "" {
+			return "@" + name
+		}
+	}
+	return "@" + login
+}
+
+func extractMentionSpans(src string, userLogins map[string]string) []string {
 	if !strings.Contains(src, "@") {
 		return nil
 	}
@@ -738,23 +811,23 @@ func extractMentionSpans(src string) []string {
 		}
 		for i := 0; i < len(line); {
 			if line[i] == '@' {
-				if tok, next, ok := consumeMention(line, i); ok {
-					out = append(out, tok)
+				// 先识别行内代码 @code@，再识别单 @mention
+				if _, next, ok := consumeTextileCode(line, i); ok {
 					i = next
 					continue
 				}
-				if loc := textileCode.FindStringIndex(line[i:]); loc != nil && loc[0] == 0 {
-					i += loc[1]
+				if login, next, ok := consumeMention(line, i); ok {
+					out = append(out, formatMentionDisplay(login, userLogins))
+					i = next
 					continue
 				}
 			}
 			if strings.HasPrefix(line[i:], "http://") || strings.HasPrefix(line[i:], "https://") {
-				end := i
-				for end < len(line) && line[end] > ' ' {
-					end++
+				_, end := scanURL(line, i)
+				if end > i {
+					i = end
+					continue
 				}
-				i = end
-				continue
 			}
 			i++
 		}
@@ -776,20 +849,20 @@ func transformTextileInline(line string, ctx richContext) string {
 	}
 	n := len(line)
 	for i := 0; i < n; {
-		// 1. @mention 优先于 Textile 行内代码 @...@，避免同一行两个 @user 被吞成代码
+		// 1. 先解析 Textile 行内代码 @code@，失败再按 @mention 解析并转为真实姓名
 		if line[i] == '@' {
-			if tok, next, ok := consumeMention(line, i); ok {
-				plain.WriteString(tok)
-				i = next
-				continue
-			}
-			if loc := textileCode.FindStringIndex(line[i:]); loc != nil && loc[0] == 0 {
+			if code, next, ok := consumeTextileCode(line, i); ok {
 				flushPlain()
-				code := line[i+1 : i+loc[1]-1]
 				b.WriteByte('`')
 				b.WriteString(code)
 				b.WriteByte('`')
-				i += loc[1]
+				i = next
+				continue
+			}
+			if login, next, ok := consumeMention(line, i); ok {
+				flushPlain()
+				b.WriteString(escapeMarkdownInlinePlain(formatMentionDisplay(login, ctx.userLogins)))
+				i = next
 				continue
 			}
 		}
@@ -807,29 +880,29 @@ func transformTextileInline(line string, ctx richContext) string {
 				continue
 			}
 		}
-		// 3. Textile 链接 "text":url（剥离末尾括号/中文标点）
+		// 3. Textile 链接 "text":http(s)://...（按 ASCII 扫描并剥离末尾括号/中文标点）
 		if line[i] == '"' {
 			if sm := textileLink.FindStringSubmatchIndex(line[i:]); sm != nil && sm[0] == 0 {
 				flushPlain()
 				label := line[i+sm[2] : i+sm[3]]
-				rawDest := line[i+sm[4] : i+sm[5]]
-				cleanDest, trail := trimTrailingURLPunct(rawDest)
-				b.WriteString("[" + escapeMDLabel(label) + "](" + cleanDest + ")" + trail)
-				i += sm[1]
-				continue
+				urlStart := i + sm[4]
+				cleanDest, end := scanURL(line, urlStart)
+				if cleanDest != "" {
+					b.WriteString("[" + escapeMDLabel(label) + "](" + cleanDest + ")")
+					i = end
+					continue
+				}
 			}
 		}
-		// 4. 裸 URL http:// / https://（剥离末尾括号/中文标点）
+		// 4. 裸 URL http:// / https://（按 ASCII 扫描，保留末尾全角括号/中文标点在链接外）
 		if strings.HasPrefix(line[i:], "http://") || strings.HasPrefix(line[i:], "https://") {
-			flushPlain()
-			end := i
-			for end < n && line[end] > ' ' {
-				end++
+			cleanURL, end := scanURL(line, i)
+			if cleanURL != "" && end > i {
+				flushPlain()
+				b.WriteString(cleanURL)
+				i = end
+				continue
 			}
-			cleanURL, trail := trimTrailingURLPunct(line[i:end])
-			b.WriteString(cleanURL + trail)
-			i = end
-			continue
 		}
 		// 5. Wiki 内链 [[...]]
 		if safeBase && line[i] == '[' && i+1 < n && line[i+1] == '[' {
@@ -897,12 +970,12 @@ func transformInline(line string, ctx richContext) string {
 		return "![" + name + "](" + dest + ")"
 	})
 	line = textileLink.ReplaceAllStringFunc(line, func(m string) string {
-		sm := textileLink.FindStringSubmatch(m)
+		sm := textileLink.FindStringSubmatchIndex(m)
 		if sm == nil {
 			return m
 		}
-		cleanDest, trail := trimTrailingURLPunct(sm[2])
-		return "[" + escapeMDLabel(sm[1]) + "](" + cleanDest + ")" + trail
+		cleanDest, end := scanURL(m, sm[4])
+		return "[" + escapeMDLabel(m[sm[2]:sm[3]]) + "](" + cleanDest + ")" + m[end:]
 	})
 	line = textileCode.ReplaceAllString(line, "`$1`")
 	line = applyTextileStyles(line)
@@ -1535,7 +1608,7 @@ func paintRichOverlays(d *v.DrawContext, doc *richDocument) {
 				}
 				w := lastR.X - r0.X
 				if w > 0.5 && r0.Y+r0.Height >= d.Rect.Y && r0.Y <= d.Rect.Y+d.Rect.Height {
-					d.Canvas.Fill(gfx.Rect{X: r0.X - 1, Y: r0.Y, Width: w + 2, Height: r0.Height}, gfx.RGBA(255, 255, 255, 0.56))
+					d.Canvas.Fill(gfx.Rect{X: r0.X - 1, Y: r0.Y, Width: w + 2, Height: r0.Height}, theme.OverlayFade)
 				}
 				segStart = segEnd
 			}
@@ -1590,7 +1663,7 @@ func paintRichOverlays(d *v.DrawContext, doc *richDocument) {
 				w := max(lastR.X-r0.X, d.Canvas.TextWidthStyle(frag, style))
 				if w > 0.5 && r0.Y+r0.Height >= d.Rect.Y && r0.Y <= d.Rect.Y+d.Rect.Height {
 					rect := gfx.Rect{X: r0.X, Y: r0.Y, Width: w + 1, Height: r0.Height}
-					d.Canvas.Fill(gfx.Rect{X: rect.X - 0.5, Y: rect.Y, Width: rect.Width + 1, Height: rect.Height}, gfx.RGB(255, 255, 255))
+					d.Canvas.Fill(gfx.Rect{X: rect.X - 0.5, Y: rect.Y, Width: rect.Width + 1, Height: rect.Height}, theme.White)
 					d.Canvas.Label(frag, rect, style)
 				}
 				segStart = segEnd
@@ -1721,7 +1794,7 @@ func paintIssueHoverCard(d *v.DrawContext, doc *richDocument) {
 	innerMaxW := max(maxCardW-padX*2, 120)
 
 	metaStyle := gfx.TextStyle{Size: 12, Weight: gfx.WeightSemibold, Color: theme.Accent}
-	subStyle := gfx.TextStyle{Size: 13, Weight: gfx.WeightRegular, Color: gfx.RGB(15, 23, 42)}
+	subStyle := gfx.TextStyle{Size: 13, Weight: gfx.WeightRegular, Color: d.Theme.Foreground}
 	sepW := d.Canvas.TextWidthStyle("·", gfx.TextStyle{Size: 12, Color: theme.InkMuted})
 
 	// 逐字段流式排版：当前行放不下整个字段时一起换到下一行，绝不拆断单个字段
@@ -1793,7 +1866,7 @@ func paintIssueHoverCard(d *v.DrawContext, doc *richDocument) {
 
 	d.Canvas.PushLayer(v.TooltipLayer)
 	defer d.Canvas.PopLayer()
-	d.Canvas.Rounded(gfx.Rect{X: card.X, Y: card.Y + 3, Width: card.Width, Height: card.Height}, 8, gfx.RGBA(15, 23, 42, 0.14))
+	d.Canvas.Rounded(gfx.Rect{X: card.X, Y: card.Y + 3, Width: card.Width, Height: card.Height}, 8, theme.Shadow)
 	d.Canvas.RoundedBorder(card, 8, 1, theme.Border, theme.White)
 
 	sepStyle := gfx.TextStyle{Size: 12, Color: theme.InkMuted}
@@ -1893,6 +1966,226 @@ func (m *model) activateLink(dest string) {
 	m.openExternal(dest)
 }
 
+type tableCell struct {
+	text     string
+	align    string
+	isHeader bool
+}
+
+type richSegment struct {
+	isTable   bool
+	text      string
+	tableRows [][]tableCell
+}
+
+func parseRichTableBlock(block []string, allowMarkdown bool) [][]tableCell {
+	if len(block) == 0 {
+		return nil
+	}
+	isGFM := allowMarkdown && len(block) >= 2 && isMarkdownTableSeparator(block[1])
+	var colAligns []string
+	if isGFM {
+		sepCells := splitTableCells(block[1])
+		colAligns = make([]string, len(sepCells))
+		for c, sc := range sepCells {
+			t := strings.TrimSpace(sc)
+			switch {
+			case strings.HasPrefix(t, ":") && strings.HasSuffix(t, ":"):
+				colAligns[c] = "center"
+			case strings.HasSuffix(t, ":"):
+				colAligns[c] = "right"
+			default:
+				colAligns[c] = "left"
+			}
+		}
+	}
+	rows := make([][]tableCell, 0, len(block))
+	maxCols := 0
+	for rIdx, rawLine := range block {
+		if isGFM && rIdx == 1 {
+			continue
+		}
+		rawCells := splitTableCells(rawLine)
+		row := make([]tableCell, 0, len(rawCells))
+		for cIdx, rc := range rawCells {
+			var txt, align string
+			var isHdr bool
+			if isGFM {
+				txt = strings.TrimSpace(rc)
+				if cIdx < len(colAligns) {
+					align = colAligns[cIdx]
+				}
+				isHdr = rIdx == 0
+			} else {
+				txt, align, isHdr = parseTextileCell(rc)
+				if rIdx == 0 {
+					isHdr = true
+				}
+			}
+			row = append(row, tableCell{text: txt, align: align, isHeader: isHdr})
+		}
+		if len(row) > maxCols {
+			maxCols = len(row)
+		}
+		rows = append(rows, row)
+	}
+	if maxCols == 0 || len(rows) == 0 {
+		return nil
+	}
+	// 统一每行列数并继承列对齐方式
+	aligns := make([]string, maxCols)
+	for _, row := range rows {
+		for c := 0; c < len(row); c++ {
+			if aligns[c] == "" && row[c].align != "" {
+				aligns[c] = row[c].align
+			}
+		}
+	}
+	for ri := range rows {
+		for len(rows[ri]) < maxCols {
+			rows[ri] = append(rows[ri], tableCell{align: aligns[len(rows[ri])], isHeader: ri == 0})
+		}
+		for ci := range rows[ri] {
+			if rows[ri][ci].align == "" {
+				rows[ri][ci].align = aligns[ci]
+			}
+		}
+	}
+	return rows
+}
+
+// splitRichSegments 将正文安全切分为普通文本段与 pipe 表格段（跳过 <pre> 和代码围栏）。
+func splitRichSegments(src string, allowMarkdown bool) []richSegment {
+	if !strings.Contains(src, "|") {
+		return []richSegment{{text: src}}
+	}
+	lines := strings.Split(strings.ReplaceAll(src, "\r\n", "\n"), "\n")
+	var segs []richSegment
+	var buf []string
+	flushText := func() {
+		if len(buf) == 0 {
+			return
+		}
+		joined := strings.Join(buf, "\n")
+		if strings.TrimSpace(joined) != "" {
+			segs = append(segs, richSegment{text: joined})
+		}
+		buf = nil
+	}
+	inPre := false
+	fence := ""
+	hasTable := false
+	for i := 0; i < len(lines); i++ {
+		line := lines[i]
+		t := strings.TrimSpace(line)
+		if inPre {
+			buf = append(buf, line)
+			if htmlPreClose.MatchString(t) {
+				inPre = false
+			}
+			continue
+		}
+		if allowMarkdown && fence != "" {
+			buf = append(buf, line)
+			if t == fence {
+				fence = ""
+			}
+			continue
+		}
+		if allowMarkdown && (strings.HasPrefix(t, "```") || strings.HasPrefix(t, "~~~")) {
+			fence = t[:3]
+			buf = append(buf, line)
+			continue
+		}
+		if pm := htmlPreOpen.FindStringSubmatch(t); pm != nil {
+			if !htmlPreClose.MatchString(pm[1]) {
+				inPre = true
+			}
+			buf = append(buf, line)
+			continue
+		}
+		if isPipeTableRow(t) {
+			j := i
+			var block []string
+			for j < len(lines) {
+				jt := strings.TrimSpace(lines[j])
+				if !isPipeTableRow(jt) {
+					break
+				}
+				block = append(block, jt)
+				j++
+			}
+			if rows := parseRichTableBlock(block, allowMarkdown); len(rows) > 0 {
+				flushText()
+				segs = append(segs, richSegment{isTable: true, tableRows: rows})
+				hasTable = true
+				i = j - 1
+				continue
+			}
+		}
+		buf = append(buf, line)
+	}
+	if !hasTable {
+		return []richSegment{{text: src}}
+	}
+	flushText()
+	return segs
+}
+
+func (m *model) renderBorderedTable(state *tabViewState, idPrefix string, rows [][]tableCell, ctx richContext, attachments []r.Attachment) {
+	if len(rows) == 0 {
+		return
+	}
+	cols := len(rows[0])
+	if cols == 0 {
+		return
+	}
+	// 按自然文本宽度估算各列权重（设最小/最大夹紧避免极端列宽）
+	weights := make([]float32, cols)
+	for c := 0; c < cols; c++ {
+		maxW := float32(6)
+		for ri := 0; ri < len(rows); ri++ {
+			w := estimateTextWidth(rows[ri][c].text, 14) / 14
+			if w > maxW {
+				maxW = w
+			}
+		}
+		weights[c] = min(max(maxW, 4), 28)
+	}
+	v.Column().FillWidth().Border(1, theme.Border).Radius(6).Children(func() {
+		for ri, row := range rows {
+			if ri > 0 {
+				v.Row().FillWidth().Height(1).Background(theme.Border)
+			}
+			rowBox := v.Row().FillWidth().Items(v.Stretch)
+			if ri == 0 {
+				rowBox = rowBox.Background(theme.Faint)
+			}
+			rowBox.Children(func() {
+				for ci, cell := range row {
+					if ci > 0 {
+						v.Column().Width(1).Shrink(0).Background(theme.Border)
+					}
+					cBox := v.Column().Basis(0).Grow(weights[ci]).PadX(10).PadY(6).Justify(v.Center)
+					cBox.Children(func() {
+						txt := strings.TrimSpace(cell.text)
+						if txt == "" {
+							v.Text(" ").FontSize(14)
+							return
+						}
+						cellSrc := txt
+						if cell.isHeader && !strings.HasPrefix(txt, "*") && !strings.Contains(txt, "\n") {
+							cellSrc = "*" + txt + "*"
+						}
+						cellID := fmt.Sprintf("%s-r%dc%d", idPrefix, ri, ci)
+						m.richBlock(state, cellID, cellSrc, ctx, attachments, 14, 21)
+					})
+				}
+			})
+		}
+	})
+}
+
 func (m *model) rich(state *tabViewState, id, src string, ctx richContext, attachments []r.Attachment) {
 	if state.raw || src == "" {
 		body(src)
@@ -1905,7 +2198,38 @@ func (m *model) rich(state *tabViewState, id, src string, ctx richContext, attac
 		}
 		m.EnsureIssueRefs(ids, delay)
 	}
-	ck := ctx.key()
+	segs := splitRichSegments(src, ctx.allowMarkdown)
+	if len(segs) == 1 && !segs[0].isTable {
+		m.richBlock(state, id, src, ctx, attachments, 15, 23)
+		return
+	}
+	v.Column().FillWidth().Gap(8).Children(func() {
+		usedPrimary := false
+		for idx, seg := range segs {
+			segID := fmt.Sprintf("%s#%d", id, idx)
+			if seg.isTable {
+				m.renderBorderedTable(state, segID, seg.tableRows, ctx, attachments)
+			} else {
+				if !usedPrimary {
+					segID = id
+					usedPrimary = true
+				}
+				m.richBlock(state, segID, seg.text, ctx, attachments, 15, 23)
+			}
+		}
+	})
+	if id != "Wiki" {
+		for _, a := range attachments {
+			if a.Kind() == "video" && a.Filename != "" && (strings.Contains(src, a.Filename) || strings.Contains(src, url.PathEscape(a.Filename))) {
+				body(a.Filename)
+				m.media(state, a)
+			}
+		}
+	}
+}
+
+func (m *model) richBlock(state *tabViewState, id, src string, ctx richContext, attachments []r.Attachment, fontSize, lineHeight float32) {
+	ck := ctx.key() + "|" + strconv.Itoa(int(fontSize))
 	doc := state.read.docs[id]
 	if doc == nil {
 		m.localBitmapSeq++
@@ -1913,8 +2237,8 @@ func (m *model) rich(state *tabViewState, id, src string, ctx richContext, attac
 		doc = &richDocument{
 			State: md.State{
 				Source: markupWithContext(src, ctx),
-				Style:  md.Style{Size: 15, LineHeight: 23, FillTables: true, Highlight: highlightCodeLine},
-				Look:   richMarkdownLook(gfx.LightTheme()),
+				Style:  md.Style{Size: fontSize, LineHeight: lineHeight, FillTables: true, Highlight: highlightCodeLine},
+				Look:   richMarkdownLook(theme.GfxTheme()),
 			},
 			ctxKey:       ck,
 			rawSrc:       src,
@@ -1925,7 +2249,7 @@ func (m *model) rich(state *tabViewState, id, src string, ctx richContext, attac
 			localVer:     ctx.localVer,
 			colorSpans:   extractColorSpans(src),
 			dimmedSpans:  extractDimmedLinkLabels(src, ctx),
-			mentionSpans: extractMentionSpans(src),
+			mentionSpans: extractMentionSpans(src, ctx.userLogins),
 			issueRefs:    ctx.issueRefs,
 			userLogins:   ctx.userLogins,
 			imgHitSeed:   seed,
@@ -2059,9 +2383,10 @@ func (m *model) rich(state *tabViewState, id, src string, ctx richContext, attac
 		doc.attachments = attachments
 		doc.colorSpans = extractColorSpans(src)
 		doc.dimmedSpans = extractDimmedLinkLabels(src, ctx)
-		doc.mentionSpans = extractMentionSpans(src)
+		doc.mentionSpans = extractMentionSpans(src, ctx.userLogins)
 		doc.issueRefs = ctx.issueRefs
 		doc.userLogins = ctx.userLogins
+		doc.Look = richMarkdownLook(theme.GfxTheme())
 		if doc.localVer != ctx.localVer {
 			doc.localVer = ctx.localVer
 			doc.localImgs = ctx.localImages
@@ -2108,7 +2433,7 @@ func (m *model) rich(state *tabViewState, id, src string, ctx richContext, attac
 			doc.selectAll()
 		}
 	})
-	if id != "Wiki" {
+	if id != "Wiki" && !strings.Contains(id, "#") {
 		for _, a := range attachments {
 			if doc.images[a.ID] {
 				p := state.read.previews[a.ID]

@@ -120,6 +120,18 @@ func (s *stub) CreateTimeEntry(_ context.Context, req r.CreateTimeEntryRequest) 
 	return r.TimeEntry{ID: 501, IssueID: req.IssueID, Hours: req.Hours}, nil
 }
 
+func (*stub) FetchIssuePageMeta(context.Context, int) (r.IssuePageMeta, error) {
+	return r.IssuePageMeta{}, nil
+}
+
+func (*stub) ToggleChecklistItem(context.Context, int, int, bool) error {
+	return nil
+}
+
+func (*stub) CreateRelation(_ context.Context, issueID, targetID int, relationType string) (r.Relation, error) {
+	return r.Relation{From: issueID, To: targetID, Kind: relationType}, nil
+}
+
 func (*stub) Search(_ context.Context, q r.Query, offset int) (r.Page, error) {
 	if q.Text == "expired" {
 		return r.Page{}, r.Status(401)
@@ -327,10 +339,14 @@ func TestNavigationHistoryStack(t *testing.T) {
 	take()()
 
 	m.RecordNav(NavEntry{Key: t1.Key, Kind: TabIssue, Row: t1.Row, SubTab: "详情", ScrollY: 120})
-	// 同一位置重复记录只更新 ScrollY
+	// 相近位置（<2px）重复记录合并；不同位置（如页内跳 #note-N）保留两条以便后退回原处
+	m.RecordNav(NavEntry{Key: t1.Key, Kind: TabIssue, Row: t1.Row, SubTab: "详情", ScrollY: 121})
+	if len(m.NavBack) != 1 || m.NavBack[0].ScrollY != 121 {
+		t.Fatalf("expected deduplicated nav entry with updated ScrollY=121, got %+v", m.NavBack)
+	}
 	m.RecordNav(NavEntry{Key: t1.Key, Kind: TabIssue, Row: t1.Row, SubTab: "详情", ScrollY: 240})
-	if len(m.NavBack) != 1 || m.NavBack[0].ScrollY != 240 {
-		t.Fatalf("expected deduplicated nav entry with updated ScrollY=240, got %+v", m.NavBack)
+	if len(m.NavBack) != 2 || m.NavBack[1].ScrollY != 240 {
+		t.Fatalf("expected distinct scroll position pushed for in-tab jump, got %+v", m.NavBack)
 	}
 
 	t2 := m.OpenRow(r.Row{ID: 202, Title: "子任务"}, true)

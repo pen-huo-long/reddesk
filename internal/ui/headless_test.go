@@ -23,6 +23,7 @@ import (
 	"github.com/vivaui/viva/ui/desktop"
 
 	"reddesk/internal/buildinfo"
+	"reddesk/internal/ui/theme"
 	"reddesk/internal/updater"
 	"reddesk/internal/workbench"
 	"reddesk/tools/mockserver"
@@ -329,7 +330,10 @@ func TestTabsLifecycleAndCleanup(t *testing.T) {
 	expect("子任务 (1)")
 
 	// 滚动详情页并点击下方的子任务 #8031 -> 新开标签页 -> Ctrl+W 关闭自动按 MRU 回到 #8042
-	if _, err := w.Locate("子任务 #8031"); err != nil {
+	for range 3 {
+		if _, err := w.Locate("子任务 #8031"); err == nil {
+			break
+		}
 		if richHit, lerr := w.Locate("富文本 描述"); lerr == nil {
 			check(w.Scroll(gfx.ScrollEvent{X: richHit.Bounds.X + 40, Y: richHit.Bounds.Y + 40, DeltaY: 450}))
 			check(w.Frame())
@@ -542,8 +546,8 @@ func TestRichReadingAndDetails(t *testing.T) {
 	expect("检查列表 (1/2)")
 	expect("验证断线重连游标同步")
 	expect("回归多节点并发恢复场景")
-	// 艾特员工 @linzhou 渲染正常且括号内链接保留右括号在链接外
-	expect("@linzhou")
+	// 艾特员工 @linzhou 已转换为真实姓名且括号内链接保留右括号在链接外
+	expect("@TEAM-A 林舟")
 	expect("MR !1024")
 	// 子任务/相关问题支持收起与展开
 	if _, err := w.Locate("切换子任务"); err == nil {
@@ -614,12 +618,14 @@ func TestRichReadingAndDetails(t *testing.T) {
 	}
 	check(w.Resize(1280, 850))
 	for _, tx := range w.Snapshot().Texts {
-		if strings.Contains(tx.Value, "status_id") {
+		if strings.Contains(tx.Value, "状态   新建 → 处理中") {
 			t.Fatalf("activity field change should be hidden by default")
 		}
 	}
 	check(w.ClickLabel("展开动态 (8)"))
-	expect("status_id")
+	expect("状态   新建 → 处理中")
+	expect("计划完成日期   — → 2026-12-30")
+	expect("标签   — → demo_plan")
 
 	// 6. 跳回详情并验证附件默认收起、可展开/收起，以及子任务/相关的问题紧凑列表
 	check(w.ClickLabel("跳转详情"))
@@ -1098,7 +1104,7 @@ func TestCommentPreviewUploadAndSubmit(t *testing.T) {
 	click("预览模式 评论")
 	expect("补充确认：已复测通过。")
 	if prevHit, lerr := w.Locate("富文本 编辑器预览-评论"); lerr == nil {
-		check(w.Scroll(gfx.ScrollEvent{X: prevHit.Bounds.X + 40, Y: prevHit.Bounds.Y + 40, DeltaY: 500}))
+		check(w.Scroll(gfx.ScrollEvent{X: prevHit.Bounds.X + 40, Y: prevHit.Bounds.Y + 10, DeltaY: 500}))
 		check(w.Frame())
 	}
 	check(w.WaitFor(func(snap app.Snapshot) bool {
@@ -1443,15 +1449,97 @@ func TestQuickJumpAndGitHubButton(t *testing.T) {
 		t.Fatalf("expected GitHub URL opened, got %q", openedURL)
 	}
 
-	// 2. 悬停搜索按钮弹出快速跳转，输入 #8042#note-8 回车直达并高亮对应评论
+	// 2. 悬停搜索按钮弹出快速跳转（无黑框 Tooltip），无需点击直接输入 #8042#note-8 回车直达并高亮对应评论
 	sHit, err := w.Locate("搜索")
 	check(err)
 	check(w.Move(sHit.Bounds.X+sHit.Bounds.Width/2, sHit.Bounds.Y+sHit.Bounds.Height/2))
 	check(w.Frame())
-	expect("快速跳转到任务")
+	expect("快速跳转（点击图标打开搜索）")
 	check(w.Type("#8042#note-8"))
 	check(w.Driver().Key(gfx.KeyEnter, 0))
 	check(w.Frame())
 	expect("#note-8")
 	expect("请在演示环境验证。")
+
+	// 3. 验证深色/浅色主题切换按钮可用且可复原
+	check(w.ClickLabel("切换主题"))
+	check(w.Frame())
+	if !theme.Dark {
+		t.Fatal("expected dark mode enabled after clicking 切换主题")
+	}
+	check(w.ClickLabel("切换主题"))
+	check(w.Frame())
+	if theme.Dark {
+		t.Fatal("expected light mode restored after clicking 切换主题 again")
+	}
+}
+
+func TestChecklistRelationAndThemeModal(t *testing.T) {
+	w := openMockWindow(t)
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("%v\n%v", err, w.Texts())
+		}
+	}
+	expect := func(text string) { t.Helper(); check(w.Expect("text", text, "within", "3000")) }
+	click := func(label string) { t.Helper(); check(w.ClickLabel(label)) }
+
+	expect("指派给我的问题")
+	click("#8042 网络重连后进度未更新")
+	expect("@TEAM-A 林舟")
+	expect("检查列表 (1/2)")
+	expect("相关的问题 (1)")
+	expect("关联到")
+
+	scrollTo := func(label string) {
+		t.Helper()
+		for range 4 {
+			if _, err := w.Locate(label); err == nil {
+				return
+			}
+			if richHit, lerr := w.Locate("富文本 描述"); lerr == nil {
+				check(w.Scroll(gfx.ScrollEvent{X: richHit.Bounds.X + 40, Y: richHit.Bounds.Y + 40, DeltaY: 450}))
+				check(w.Frame())
+			}
+		}
+	}
+
+	// 勾选未完成检查项
+	scrollTo("检查项 回归多节点并发恢复场景")
+	click("检查项 回归多节点并发恢复场景")
+	expect("检查列表 (2/2)")
+
+	// 新增相关问题
+	scrollTo("添加相关问题")
+	click("添加相关问题")
+	check(w.Frame())
+	scrollTo("关联问题编号")
+	click("关联问题编号")
+	check(w.Type("8029"))
+	click("确认添加关联")
+	expect("已添加关联 #8029")
+	expect("相关的问题 (2)")
+
+	// 打开编辑表单验证多人选择大表弹框与开放版本过滤
+	click("编辑工单")
+	expect("编辑工单 · #8042")
+	for _, tx := range w.Snapshot().Texts {
+		if tx.Value == "v1.0-closed" || tx.Value == "v2.0-locked" {
+			t.Fatalf("closed/locked version should not appear in edit form: %q", tx.Value)
+		}
+	}
+	for range 4 {
+		if _, err := w.Locate("选择 编辑字段 指派给(多人)"); err == nil {
+			break
+		}
+		if subjHit, lerr := w.Locate("编辑标题"); lerr == nil {
+			check(w.Scroll(gfx.ScrollEvent{X: subjHit.Bounds.X + 40, Y: subjHit.Bounds.Y + 10, DeltaY: 500}))
+			check(w.Frame())
+		}
+	}
+	click("选择 编辑字段 指派给(多人)")
+	expect("已选择 3 人")
+	click("确认多人选择")
+	click("取消编辑")
 }

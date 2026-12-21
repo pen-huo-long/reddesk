@@ -495,3 +495,76 @@ func (c *Client) CreateTimeEntry(ctx context.Context, req CreateTimeEntryRequest
 		CreatedOn: d.TimeEntry.CreatedOn,
 	}, nil
 }
+
+// ToggleChecklistItem 切换检查列表项勾选状态。
+// 优先调用 Redmine Checklists 插件独立端点 PUT checklists/{id}.json，404/405 时回退工单更新接口。
+func (c *Client) ToggleChecklistItem(ctx context.Context, issueID, itemID int, done bool) error {
+	if itemID <= 0 {
+		return errors.New("无效检查项编号")
+	}
+	payload := map[string]any{
+		"checklist": map[string]any{
+			"is_done": done,
+		},
+	}
+	err := c.doJSON(ctx, http.MethodPut, fmt.Sprintf("checklists/%d.json", itemID), payload, nil)
+	if err == nil {
+		return nil
+	}
+	if (errors.Is(err, Status(http.StatusNotFound)) || errors.Is(err, Status(http.StatusMethodNotAllowed))) && issueID > 0 {
+		fallback := map[string]any{
+			"issue": map[string]any{
+				"checklists_attributes": []map[string]any{
+					{
+						"id":      itemID,
+						"is_done": done,
+					},
+				},
+			},
+		}
+		return c.doJSON(ctx, http.MethodPut, fmt.Sprintf("issues/%d.json", issueID), fallback, nil)
+	}
+	return err
+}
+
+var validRelationTypes = map[string]bool{
+	"relates":     true,
+	"duplicates":  true,
+	"duplicated":  true,
+	"blocks":      true,
+	"blocked":     true,
+	"precedes":    true,
+	"follows":     true,
+	"copied_to":   true,
+	"copied_from": true,
+}
+
+// CreateRelation 在两个工单之间创建关联关系。
+func (c *Client) CreateRelation(ctx context.Context, issueID, targetID int, relationType string) (Relation, error) {
+	if issueID <= 0 || targetID <= 0 {
+		return Relation{}, errors.New("请输入有效的目标工单编号")
+	}
+	if issueID == targetID {
+		return Relation{}, errors.New("不能关联当前工单自身")
+	}
+	rt := strings.TrimSpace(relationType)
+	if rt == "" {
+		rt = "relates"
+	}
+	if !validRelationTypes[rt] {
+		return Relation{}, errors.New("不支持的关联类型")
+	}
+	payload := map[string]any{
+		"relation": map[string]any{
+			"issue_to_id":   targetID,
+			"relation_type": rt,
+		},
+	}
+	var d struct {
+		Relation Relation `json:"relation"`
+	}
+	if err := c.doJSON(ctx, http.MethodPost, fmt.Sprintf("issues/%d/relations.json", issueID), payload, &d); err != nil {
+		return Relation{}, err
+	}
+	return d.Relation, nil
+}

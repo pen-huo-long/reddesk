@@ -12,6 +12,7 @@ type Settings struct {
 	Manual       bool
 	AutoDownload bool
 	Skip         string
+	DarkMode     bool `json:"dark_mode,omitempty"`
 }
 
 func Load() Settings {

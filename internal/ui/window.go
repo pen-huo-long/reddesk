@@ -74,6 +74,7 @@ func (m *model) page() {
 			}
 			switch t.Kind {
 			case workbench.TabDashboard:
+				m.lastContentKey = workbench.DashboardKey
 				m.dashboardView()
 			default:
 				m.contentView(t)
@@ -81,6 +82,7 @@ func (m *model) page() {
 		})
 	})
 	m.tableModalView()
+	m.multiAssigneeModalView()
 }
 
 func (m *model) resetUIOnDisconnect() {
@@ -89,6 +91,8 @@ func (m *model) resetUIOnDisconnect() {
 		updates:         m.updates,
 		strip:           m.strip,
 		grid:            m.grid,
+		darkMode:        m.darkMode,
+		gfxTheme:        m.gfxTheme,
 		views:           make(map[string]*tabViewState),
 		searchCat:       "issues",
 		searchScrollY:   make(map[string]float32),

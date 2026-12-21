@@ -3,6 +3,7 @@ package ui
 
 import (
 	"context"
+	"time"
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
@@ -13,6 +14,7 @@ import (
 	r "reddesk/internal/redmine"
 	"reddesk/internal/store"
 	"reddesk/internal/ui/theme"
+	"reddesk/internal/updater"
 	"reddesk/internal/workbench"
 )
 
@@ -37,6 +39,7 @@ type tabViewState struct {
 	openAttachments     map[int]bool
 	showDetailAttrs     bool
 	showAttachments     bool
+	checklistsOpen      bool
 	commentComposerOpen bool
 	jumpToComments      int
 	scrollToBottom      int
@@ -56,55 +59,62 @@ type tabViewState struct {
 
 type model struct {
 	*workbench.Model
-	updates            *updates
-	restore, auto      bool
-	strip              *tabStrip
-	views              map[string]*tabViewState
-	recentMenu         bool
-	allTabsMenu        bool
-	focusSearch        bool
-	quickJumpOpen      bool
-	quickJumpText      string
-	quickJumpFocus     bool
-	quickJumpErr       string
-	quickJumpHover     bool
-	userMenu           bool
-	tabCtxMenu         bool
-	tabCtxRect         gfx.Rect
-	tabCtxKey          string
-	customizeOpen      bool
-	addWidgetMenu      bool
-	grid               *dashboardGrid
-	selectedTimeDay    string
-	searchCat          string
-	searchPanel        string
-	searchScrollY      map[string]float32
-	pendingSearchY     map[string]float32
-	presetName         string
-	editing            int
-	deleting           int
-	filterSearch       string
-	filterOpens        filterOpens
-	issueListVer       uint64
-	wikiListVer        uint64
-	issueList          v.ListState
-	wikiList           v.ListState
-	newPreviewState    *tabViewState
-	editAssigneeOpen   bool
-	editAssigneeSearch string
-	newAssigneeOpen    bool
-	newAssigneeSearch  string
-	datePickers        map[string]*datePickerState
-	editorStates       map[string]*editorSyncState
-	editorHeights      map[string]float32
-	editorResizeID     string
-	editorResizeStartY float32
-	editorResizeStartH float32
-	localBitmapSeq     uint64
-	pasteSeq           uint64
-	avatarVer          int
-	avatarBitmap       gfx.Bitmap
-	tableModal         tableModalState
+	updates              *updates
+	restore, auto        bool
+	strip                *tabStrip
+	views                map[string]*tabViewState
+	recentMenu           bool
+	allTabsMenu          bool
+	focusSearch          bool
+	quickJumpOpen        bool
+	quickJumpText        string
+	quickJumpFocusFrames int
+	quickJumpErr         string
+	quickJumpAnchorRect  gfx.Rect
+	quickJumpPanelRect   gfx.Rect
+	quickJumpInputID     gfx.ID
+	quickJumpLeaveAt     time.Duration
+	lastContentKey       string
+	darkMode             bool
+	gfxTheme             gfx.Theme
+	userMenu             bool
+	tabCtxMenu           bool
+	tabCtxRect           gfx.Rect
+	tabCtxKey            string
+	customizeOpen        bool
+	addWidgetMenu        bool
+	grid                 *dashboardGrid
+	selectedTimeDay      string
+	searchCat            string
+	searchPanel          string
+	searchScrollY        map[string]float32
+	pendingSearchY       map[string]float32
+	presetName           string
+	editing              int
+	deleting             int
+	filterSearch         string
+	filterOpens          filterOpens
+	issueListVer         uint64
+	wikiListVer          uint64
+	issueList            v.ListState
+	wikiList             v.ListState
+	newPreviewState      *tabViewState
+	editAssigneeOpen     bool
+	editAssigneeSearch   string
+	newAssigneeOpen      bool
+	newAssigneeSearch    string
+	datePickers          map[string]*datePickerState
+	editorStates         map[string]*editorSyncState
+	editorHeights        map[string]float32
+	editorResizeID       string
+	editorResizeStartY   float32
+	editorResizeStartH   float32
+	localBitmapSeq       uint64
+	pasteSeq             uint64
+	avatarVer            int
+	avatarBitmap         gfx.Bitmap
+	tableModal           tableModalState
+	multiAssigneeModal   multiAssigneeModalState
 }
 
 func Run(base, key string, fixture *r.Client) error {
@@ -134,8 +144,11 @@ func config(ctx context.Context, base, key string, fixture *r.Client) app.Config
 		m.restore = true
 	}
 	m.updates = &updates{ctx: ctx, post: delivery.Post}
-	light := gfx.LightTheme()
-	page := v.NewPage(v.PageConfig{View: m.page, Theme: &light})
+	savedDark := updater.Load().DarkMode
+	theme.Apply(savedDark)
+	m.darkMode = savedDark
+	m.gfxTheme = theme.GfxTheme()
+	page := v.NewPage(v.PageConfig{View: m.page, Theme: &m.gfxTheme})
 	return desktop.Configure(page, app.Config{
 		Title:          buildinfo.Title,
 		Width:          1280,
@@ -146,16 +159,35 @@ func config(ctx context.Context, base, key string, fixture *r.Client) app.Config
 		TitlebarHeight: titlebarHeight,
 		ClearColor:     app.Color{Red: float64(theme.White.Red), Green: float64(theme.White.Green), Blue: float64(theme.White.Blue), Alpha: 1},
 		WindowControls: func() app.WindowControlsStyle {
+			if theme.Dark {
+				return app.WindowControlsStyle{
+					Foreground:      gfx.RGB(203, 213, 225),
+					Hover:           gfx.RGBA(255, 255, 255, 0.12),
+					Pressed:         gfx.RGBA(255, 255, 255, 0.20),
+					Close:           gfx.RGB(220, 53, 69),
+					CloseForeground: gfx.RGB(255, 255, 255),
+				}
+			}
 			return app.WindowControlsStyle{
 				Foreground:      gfx.RGB(51, 65, 85),
 				Hover:           gfx.RGBA(15, 23, 42, 0.10),
 				Pressed:         gfx.RGBA(15, 23, 42, 0.18),
 				Close:           gfx.RGB(220, 53, 69),
-				CloseForeground: theme.White,
+				CloseForeground: gfx.RGB(255, 255, 255),
 			}
 		},
 		Delivery: delivery,
 	})
+}
+
+func (m *model) setDarkMode(dark, save bool) {
+	m.darkMode = dark
+	theme.Apply(dark)
+	m.gfxTheme = theme.GfxTheme()
+	if save && m.updates != nil {
+		m.updates.settings.DarkMode = dark
+		m.updates.save()
+	}
 }
 
 func (m *model) viewState(key string) *tabViewState {

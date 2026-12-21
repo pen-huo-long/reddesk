@@ -1,6 +1,10 @@
 package workbench
 
-import r "reddesk/internal/redmine"
+import (
+	"math"
+
+	r "reddesk/internal/redmine"
+)
 
 const maxNavHistory = 64
 
@@ -18,7 +22,7 @@ func (m *Model) RecordNav(from NavEntry) {
 	}
 	if n := len(m.NavBack); n > 0 {
 		top := m.NavBack[n-1]
-		if top.Key == from.Key && top.SubTab == from.SubTab {
+		if top.Key == from.Key && top.SubTab == from.SubTab && math.Abs(float64(top.ScrollY-from.ScrollY)) < 2 {
 			m.NavBack[n-1].ScrollY = from.ScrollY
 			return
 		}
@@ -42,7 +46,7 @@ func (m *Model) pushNav(stack []NavEntry, entry NavEntry) []NavEntry {
 	if entry.Key == "" {
 		return stack
 	}
-	if n := len(stack); n > 0 && stack[n-1].Key == entry.Key && stack[n-1].SubTab == entry.SubTab {
+	if n := len(stack); n > 0 && stack[n-1].Key == entry.Key && stack[n-1].SubTab == entry.SubTab && math.Abs(float64(stack[n-1].ScrollY-entry.ScrollY)) < 2 {
 		stack[n-1].ScrollY = entry.ScrollY
 		return stack
 	}

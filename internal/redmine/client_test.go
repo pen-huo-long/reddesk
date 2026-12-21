@@ -319,3 +319,71 @@ func TestParseLinkNoteAnchorAndChecklists(t *testing.T) {
 		t.Fatalf("expected sorted checklists from fallback endpoint, got %+v", iss.Checklists)
 	}
 }
+
+func TestVersionsFilterSortAndHTMLMeta(t *testing.T) {
+	c := server(t, func(w http.ResponseWriter, req *http.Request) {
+		switch req.URL.Path {
+		case "/prefix/projects/1.json":
+			fmt.Fprint(w, `{"project":{"id":1,"name":"Demo"}}`)
+		case "/prefix/projects/1/versions.json":
+			fmt.Fprint(w, `{"versions":[
+				{"id":9,"name":"v1-closed","status":"closed","due_date":"2025-01-01"},
+				{"id":8,"name":"v2-locked","status":"locked","due_date":"2026-01-01"},
+				{"id":4,"name":"z-tbd","status":"open"},
+				{"id":3,"name":"a-tbd","status":"open"},
+				{"id":2,"name":"v2-late","status":"open","due_date":"2027-06-01"},
+				{"id":1,"name":"v2-early","status":"open","due_date":"2027-01-01"}
+			]}`)
+		case "/prefix/issues/42":
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			fmt.Fprint(w, `<html><body>
+				<select id="issue_custom_field_values_11" class="list_cf required">
+					<option value="">&nbsp;</option>
+					<option value="功能测试">功能测试</option>
+					<option value="性能测试">性能测试</option>
+				</select>
+				<select id="issue_custom_field_values_14" class="bool_cf">
+					<option value="">&nbsp;</option>
+					<option value="1">是</option>
+					<option value="0">否</option>
+				</select>
+				<input type="checkbox" name="issue[custom_field_values][13][]" value="1">
+				<input type="checkbox" name="issue[custom_field_values][13][]" value="2">
+				<a class="user" href="/prefix/users/5">@alice</a>
+				<a class="user" href="/prefix/users/6">TEAM-A 张明</a>
+			</body></html>`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	pc := c.ProjectOptions(t.Context(), 1)
+	if len(pc.AllVersions) != 6 {
+		t.Fatalf("expected 6 all versions, got %d", len(pc.AllVersions))
+	}
+	wantOpen := []int{1, 2, 3, 4}
+	if len(pc.Versions) != len(wantOpen) {
+		t.Fatalf("expected %d open versions, got %+v", len(wantOpen), pc.Versions)
+	}
+	for i, wid := range wantOpen {
+		if pc.Versions[i].ID != wid {
+			t.Fatalf("open versions order mismatch at %d: got %+v", i, pc.Versions)
+		}
+	}
+
+	meta, err := c.FetchIssuePageMeta(t.Context(), 42)
+	if err != nil {
+		t.Fatalf("FetchIssuePageMeta: %v", err)
+	}
+	if cf11 := meta.CustomFields[11]; cf11.Format != "list" || !cf11.Required || len(cf11.Options) != 3 {
+		t.Fatalf("unexpected cf11 meta: %+v", cf11)
+	}
+	if cf14 := meta.CustomFields[14]; cf14.Format != "bool" || len(cf14.Options) != 3 || cf14.Options[1].Label != "是" {
+		t.Fatalf("unexpected cf14 meta: %+v", cf14)
+	}
+	if cf13 := meta.CustomFields[13]; !cf13.Multiple || cf13.Format != "user" {
+		t.Fatalf("unexpected cf13 meta: %+v", cf13)
+	}
+	if meta.Users[6] != "TEAM-A 张明" || len(meta.MentionUserIDs) != 1 || meta.MentionUserIDs[0] != 5 {
+		t.Fatalf("unexpected user meta: %+v", meta)
+	}
+}

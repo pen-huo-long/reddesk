@@ -112,6 +112,22 @@ func measureIssueRowLayoutWithCanvas(rows []r.Row, canvas *gfx.Canvas) issueRowL
 
 func trackerBadgeStyle(kind string) (bg, fg gfx.Color) {
 	k := strings.ToLower(strings.TrimSpace(kind))
+	if theme.Dark {
+		switch {
+		case strings.Contains(k, "bug") || strings.Contains(k, "缺陷") || strings.Contains(k, "错误") || strings.Contains(k, "故障"):
+			return gfx.RGB(69, 26, 26), gfx.RGB(252, 165, 165)
+		case strings.Contains(k, "task") || strings.Contains(k, "任务") || strings.Contains(k, "事务"):
+			return gfx.RGB(23, 37, 84), gfx.RGB(147, 197, 253)
+		case strings.Contains(k, "feature") || strings.Contains(k, "功能") || strings.Contains(k, "需求"):
+			return gfx.RGB(20, 83, 45), gfx.RGB(134, 239, 172)
+		case strings.Contains(k, "support") || strings.Contains(k, "支持") || strings.Contains(k, "运维"):
+			return gfx.RGB(22, 78, 99), gfx.RGB(103, 232, 249)
+		case strings.Contains(k, "wiki"):
+			return gfx.RGB(59, 7, 100), gfx.RGB(216, 180, 254)
+		default:
+			return gfx.RGB(39, 46, 60), gfx.RGB(203, 213, 225)
+		}
+	}
 	switch {
 	case strings.Contains(k, "bug") || strings.Contains(k, "缺陷") || strings.Contains(k, "错误") || strings.Contains(k, "故障"):
 		return gfx.RGB(254, 226, 226), gfx.RGB(185, 28, 28)
@@ -130,6 +146,22 @@ func trackerBadgeStyle(kind string) (bg, fg gfx.Color) {
 
 func statusBadgeStyle(state string) (bg, fg gfx.Color) {
 	s := strings.ToLower(strings.TrimSpace(state))
+	if theme.Dark {
+		switch {
+		case strings.Contains(s, "新建") || strings.Contains(s, "new") || strings.Contains(s, "待处理"):
+			return gfx.RGB(30, 58, 138), gfx.RGB(191, 219, 254)
+		case strings.Contains(s, "处理中") || strings.Contains(s, "进行中") || strings.Contains(s, "开发中") || strings.Contains(s, "in progress"):
+			return gfx.RGB(120, 53, 15), gfx.RGB(253, 230, 138)
+		case strings.Contains(s, "已解决") || strings.Contains(s, "已完成") || strings.Contains(s, "待回归") || strings.Contains(s, "待验证") || strings.Contains(s, "resolved"):
+			return gfx.RGB(20, 83, 45), gfx.RGB(187, 247, 208)
+		case strings.Contains(s, "已关闭") || strings.Contains(s, "已拒绝") || strings.Contains(s, "closed") || strings.Contains(s, "rejected"):
+			return gfx.RGB(39, 46, 60), gfx.RGB(160, 174, 192)
+		case strings.Contains(s, "反馈") || strings.Contains(s, "挂起") || strings.Contains(s, "阻塞") || strings.Contains(s, "feedback"):
+			return gfx.RGB(76, 29, 149), gfx.RGB(233, 213, 255)
+		default:
+			return gfx.RGB(45, 55, 72), gfx.RGB(226, 232, 240)
+		}
+	}
 	switch {
 	case strings.Contains(s, "新建") || strings.Contains(s, "new") || strings.Contains(s, "待处理"):
 		return gfx.RGB(219, 234, 254), gfx.RGB(29, 78, 216)
@@ -148,6 +180,18 @@ func statusBadgeStyle(state string) (bg, fg gfx.Color) {
 
 func priorityTextColor(priority string) (fg gfx.Color, bold bool) {
 	p := strings.ToLower(strings.TrimSpace(priority))
+	if theme.Dark {
+		switch {
+		case strings.Contains(p, "紧急") || strings.Contains(p, "立刻") || strings.Contains(p, "immediate") || strings.Contains(p, "urgent"):
+			return gfx.RGB(248, 113, 113), true
+		case strings.Contains(p, "高") || strings.Contains(p, "high"):
+			return gfx.RGB(251, 191, 36), true
+		case strings.Contains(p, "低") || strings.Contains(p, "low"):
+			return gfx.RGB(148, 163, 184), false
+		default:
+			return gfx.RGB(203, 213, 225), false
+		}
+	}
 	switch {
 	case strings.Contains(p, "紧急") || strings.Contains(p, "立刻") || strings.Contains(p, "immediate") || strings.Contains(p, "urgent"):
 		return gfx.RGB(220, 38, 38), true
@@ -189,7 +233,7 @@ func renderProgressBar(pct int) {
 	pct = min(max(pct, 0), 100)
 	v.Row().Width(rowProgressWidth).Shrink(0).Items(v.Center).Gap(6).Children(func() {
 		v.Row().Size(34, 5).Shrink(0).Draw(func(d *v.DrawContext) {
-			d.Canvas.Rounded(d.Rect, 2.5, gfx.RGB(226, 232, 240))
+			d.Canvas.Rounded(d.Rect, 2.5, theme.ProgressTrack)
 			if pct > 0 {
 				barColor := theme.Accent
 				if pct >= 100 {

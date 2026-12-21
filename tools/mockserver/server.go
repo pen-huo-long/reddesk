@@ -109,7 +109,9 @@ func newMockState() *mockState {
 	iss8042 := &mockIssue{
 		id: 8042, project: 1, tracker: 1, status: 1, priority: 2, owner: 1, version: 1, category: 1, progress: 60,
 		title: "网络重连后进度未更新",
-		description: "h2. 复现步骤\n断线重连后进度仍停留在 68%，刷新后恢复。请 @linzhou 协助复核（\"MR !1024\":https://example.org/demo/-/merge_requests/1024）。\n\n*%{color:red}重要提示：%* 请在复测前确认版本一致，详见 #8042#note-8。" +
+		description: "h2. 复现步骤\n断线重连后进度仍停留在 68%，刷新后恢复。请 @linzhou 协助复核（\"MR !1024\":https://example.org/demo/-/merge_requests/1024）。\n\n" +
+			"涉及接口 @resource_capabilities()@、@prepare_inventory()@、@do_refresh()@ 以及路径 @src/demo_test/inventory_test.cpp@。\n\n" +
+			"*%{color:red}重要提示：%* 请在复测前确认版本一致，详见 #8042#note-8。" +
 			"\n\n!{width: 80%}progress.png(进度)!\n\n!{width: 334px}.clipboard-202612021115-udogd.png!\n\n<pre><code class=\"shell\">\necho \"hello reddesk\"\n</code></pre>\n\n" +
 			"|_. 阶段 |_. 状态 |_. 耗时 |\n" +
 			"| 重连检测 |=. 通过 |>. 120ms |\n" +
@@ -123,6 +125,7 @@ func newMockState() *mockState {
 		customFields: []object{
 			{"id": 10, "name": "分支名称", "value": "feature/demo-8042"},
 			{"id": 11, "name": "测试任务类型", "value": "功能测试"},
+			{"id": 14, "name": "兼容性测试", "value": "是"},
 			{"id": 13, "name": "指派给(多人)", "multiple": true, "value": []any{"1", "2", "3"}},
 		},
 		checklists: []object{
@@ -136,7 +139,11 @@ func newMockState() *mockState {
 		},
 		journals: []object{
 			{"id": 1, "user": ref(2, people[1]), "notes": "", "created_on": "2026-12-17T08:10:00Z",
-				"details": []object{{"property": "attr", "name": "status_id", "old_value": "2", "new_value": "1"}}},
+				"details": []object{
+					{"property": "attr", "name": "status_id", "old_value": "2", "new_value": "1"},
+					{"property": "attr", "name": "due_date", "old_value": nil, "new_value": "2026-12-30"},
+					{"property": "attr", "name": "tag_list", "old_value": nil, "new_value": "demo_plan"},
+				}},
 			{"id": 2, "user": ref(1, people[0]), "notes": "已定位是重连后事件游标未同步导致，正在补充校验逻辑。", "created_on": "2026-12-17T10:15:00Z"},
 			{"id": 3, "user": ref(2, people[1]), "notes": "补充测试日志与现场截图供复核。", "created_on": "2026-12-17T14:20:00Z"},
 			{"id": 4, "user": ref(1, people[0]), "notes": "压测环境已连续运行 4 小时，断点续传恢复正常，待合并后提交验证。", "created_on": "2026-12-18T01:05:00Z"},
@@ -458,6 +465,40 @@ func (st *mockState) serve(w http.ResponseWriter, req *http.Request) {
 
 	switch req.Method {
 	case http.MethodPost:
+		if strings.HasPrefix(path, "issues/") && strings.HasSuffix(path, "/relations.json") {
+			idStr := strings.TrimSuffix(strings.TrimPrefix(path, "issues/"), "/relations.json")
+			issueID, err := strconv.Atoi(idStr)
+			if err != nil || issueID <= 0 {
+				w.WriteHeader(404)
+				return
+			}
+			x := st.findIssue(issueID)
+			if x == nil {
+				w.WriteHeader(404)
+				return
+			}
+			var body struct {
+				Relation struct {
+					TargetID int    `json:"issue_to_id"`
+					Kind     string `json:"relation_type"`
+				} `json:"relation"`
+			}
+			if err := json.NewDecoder(req.Body).Decode(&body); err != nil || body.Relation.TargetID <= 0 || body.Relation.TargetID == issueID {
+				w.WriteHeader(422)
+				write(object{"errors": []string{"关联工单无效"}})
+				return
+			}
+			kind := strings.TrimSpace(body.Relation.Kind)
+			if kind == "" {
+				kind = "relates"
+			}
+			rel := object{"issue_id": issueID, "issue_to_id": body.Relation.TargetID, "relation_type": kind}
+			x.relations = append(x.relations, rel)
+			x.updated = st.nextTimestamp()
+			w.WriteHeader(http.StatusCreated)
+			write(object{"relation": rel})
+			return
+		}
 		switch path {
 		case "uploads.json":
 			data, err := io.ReadAll(io.LimitReader(req.Body, redmine.MaxUploadBytes+1))
@@ -596,6 +637,36 @@ func (st *mockState) serve(w http.ResponseWriter, req *http.Request) {
 		return
 
 	case http.MethodPut:
+		if strings.HasPrefix(path, "checklists/") && strings.HasSuffix(path, ".json") {
+			idStr := strings.TrimSuffix(strings.TrimPrefix(path, "checklists/"), ".json")
+			itemID, err := strconv.Atoi(idStr)
+			if err != nil || itemID <= 0 {
+				w.WriteHeader(404)
+				return
+			}
+			var body struct {
+				Checklist struct {
+					Done bool `json:"is_done"`
+				} `json:"checklist"`
+			}
+			if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+				w.WriteHeader(422)
+				return
+			}
+			for _, x := range st.issues {
+				for i := range x.checklists {
+					if cid, _ := asInt(x.checklists[i]["id"]); cid == itemID {
+						x.checklists[i]["is_done"] = body.Checklist.Done
+						x.updated = st.nextTimestamp()
+						w.WriteHeader(http.StatusOK)
+						write(object{"checklist": x.checklists[i]})
+						return
+					}
+				}
+			}
+			w.WriteHeader(404)
+			return
+		}
 		for _, x := range st.issues {
 			if path == fmt.Sprintf("issues/%d.json", x.id) {
 				var body struct {
@@ -719,7 +790,11 @@ func (st *mockState) serve(w http.ResponseWriter, req *http.Request) {
 		draw.Draw(pic, image.Rect(10, 4, 150, 16), image.NewUniform(color.RGBA{56, 142, 60, 255}), image.Point{}, draw.Src)
 		_ = png.Encode(w, pic)
 	case "users/current.json":
-		write(object{"user": object{"id": 1, "login": people[0]}})
+		write(object{"user": object{"id": 1, "login": "linzhou", "lastname": "TEAM-A ", "firstname": "林舟"}})
+	case "users/1.json":
+		write(object{"user": object{"id": 1, "login": "linzhou", "lastname": "TEAM-A ", "firstname": "林舟"}})
+	case "users/2.json":
+		write(object{"user": object{"id": 2, "login": "zhouning", "lastname": "TEAM-B ", "firstname": "周宁"}})
 	case "users/3.json":
 		write(object{"user": object{"id": 3, "login": "chenmo", "lastname": "陈", "firstname": "墨"}})
 	case "projects.json":
@@ -755,13 +830,19 @@ func (st *mockState) serve(w http.ResponseWriter, req *http.Request) {
 			"issue_custom_fields": []object{{"id": 10, "name": "分支名称"}},
 		}})
 	case "projects/1/versions.json":
-		write(object{"versions": refs(versions...)})
+		write(object{"versions": []object{
+			{"id": 9, "name": "v1.0-closed", "status": "closed", "due_date": "2025-01-01"},
+			{"id": 3, "name": "v2.0-locked", "status": "locked", "due_date": "2026-06-01"},
+			{"id": 5, "name": "v2.3-tbd", "status": "open"},
+			{"id": 2, "name": "v2.2", "status": "open", "due_date": "2027-06-30"},
+			{"id": 1, "name": "v2.1", "status": "open", "due_date": "2027-01-15"},
+		}})
 	case "projects/1/issue_categories.json":
 		write(object{"issue_categories": refs(categories...)})
 	case "projects/2/issue_categories.json":
 		write(object{"issue_categories": []object{}})
 	case "projects/1/memberships.json", "projects/2/memberships.json":
-		allMembers := []object{{"user": ref(1, people[0])}, {"user": ref(2, people[1])}}
+		allMembers := []object{{"user": ref(1, people[0])}, {"user": ref(2, people[1])}, {"user": ref(3, "陈墨")}}
 		off, _ := strconv.Atoi(q.Get("offset"))
 		lim, _ := strconv.Atoi(q.Get("limit"))
 		if lim <= 0 {
@@ -841,6 +922,18 @@ func (st *mockState) serve(w http.ResponseWriter, req *http.Request) {
 		for _, x := range st.issues {
 			if path == fmt.Sprintf("issues/%d.json", x.id) {
 				write(object{"issue": x.json()})
+				return
+			}
+			if path == fmt.Sprintf("issues/%d", x.id) {
+				w.Header().Set("Content-Type", "text/html; charset=utf-8")
+				_, _ = io.WriteString(w, `<html><body>`+
+					`<select id="issue_custom_field_values_11" class="list_cf"><option value="">&nbsp;</option><option value="功能测试">功能测试</option><option value="回归测试">回归测试</option><option value="性能测试">性能测试</option></select>`+
+					`<select id="issue_custom_field_values_14" class="list_cf"><option value="">&nbsp;</option><option value="是">是</option><option value="否">否</option></select>`+
+					`<input type="checkbox" name="issue[custom_field_values][13][]" value="1">`+
+					`<input type="checkbox" name="issue[custom_field_values][13][]" value="2">`+
+					`<input type="checkbox" name="issue[custom_field_values][13][]" value="3">`+
+					`<a class="user" href="/demo/users/1">@linzhou</a>`+
+					`</body></html>`)
 				return
 			}
 		}
