@@ -11,11 +11,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	v "github.com/vivaui/viva/ui"
 	md "github.com/vivaui/viva/ui/markdown"
 	r "reddesk/internal/redmine"
+	"reddesk/internal/ui/theme"
 )
 
 const enableMarkdownSyntax = false
@@ -36,6 +36,7 @@ var (
 	textileUnder   = regexp.MustCompile(`(^|[[:space:]])\+([^\s+][^\n+]*[^\s+]|[^\s+])\+([[:space:]，。；：、,.!?;:]|$)`)
 	textileSpan    = regexp.MustCompile(`%\{([^{}\n]*)\}([^%\n]+)%`)
 	textileLink    = regexp.MustCompile(`"([^"]+)":(https?://[^[:space:]]+)`)
+	mentionToken   = regexp.MustCompile(`^@([A-Za-z][A-Za-z0-9_.-]{1,31})`)
 	noteAnchor     = regexp.MustCompile(`^#note-[0-9]+`)
 	issueLinkPath  = regexp.MustCompile(`/issues/([0-9]+)(?:$|[?#])`)
 
@@ -57,6 +58,8 @@ type richContext struct {
 	allowMarkdown bool
 	issueRefs     map[int]r.IssueBrief
 	issueRefVer   int
+	userLogins    map[string]string
+	userVer       int
 }
 
 func (c richContext) key() string {
@@ -64,7 +67,7 @@ func (c richContext) key() string {
 	if c.allowMarkdown {
 		mdFlag = "1"
 	}
-	return c.baseURL + "|" + c.project + "|" + strconv.Itoa(c.localVer) + "|" + strconv.Itoa(c.issueRefVer) + "|" + mdFlag
+	return c.baseURL + "|" + c.project + "|" + strconv.Itoa(c.localVer) + "|" + strconv.Itoa(c.issueRefVer) + "|" + strconv.Itoa(c.userVer) + "|" + mdFlag
 }
 
 func isPipeTableRow(trimmed string) bool {
@@ -642,6 +645,123 @@ func transformTextilePlain(chunk string) string {
 	return out.String()
 }
 
+func trimTrailingURLPunct(raw string) (clean, trail string) {
+	if raw == "" {
+		return "", ""
+	}
+	end := len(raw)
+	for end > 0 {
+		// 先检查末尾常见的全角中文标点（UTF-8 3 字节）
+		stripped := false
+		for _, p := range []string{"）", "】", "》", "」", "』", "、", "。", "，", "；", "：", "！", "？", "”", "’"} {
+			if strings.HasSuffix(raw[:end], p) {
+				end -= len(p)
+				stripped = true
+				break
+			}
+		}
+		if stripped {
+			continue
+		}
+		b := raw[end-1]
+		switch b {
+		case '.', ',', ';', ':', '!', '?', '\'', '"':
+			end--
+			continue
+		case ')':
+			sub := raw[:end]
+			if strings.Count(sub, ")") > strings.Count(sub, "(") {
+				end--
+				continue
+			}
+		case ']':
+			sub := raw[:end]
+			if strings.Count(sub, "]") > strings.Count(sub, "[") {
+				end--
+				continue
+			}
+		case '}':
+			sub := raw[:end]
+			if strings.Count(sub, "}") > strings.Count(sub, "{") {
+				end--
+				continue
+			}
+		}
+		break
+	}
+	return raw[:end], raw[end:]
+}
+
+func consumeMention(line string, i int) (token string, next int, ok bool) {
+	if i >= len(line) || line[i] != '@' {
+		return "", 0, false
+	}
+	if i > 0 && (isIdentByte(line[i-1]) || line[i-1] == '.') {
+		return "", 0, false
+	}
+	m := mentionToken.FindStringIndex(line[i:])
+	if m == nil || m[0] != 0 {
+		return "", 0, false
+	}
+	end := i + m[1]
+	// 剥离尾部孤立的 . 或 -
+	for end > i+2 && (line[end-1] == '.' || line[end-1] == '-') {
+		end--
+	}
+	// 如果紧跟 '@'，则这是 Textile 行内代码 @word@，不能按 @mention 处理
+	if end < len(line) && line[end] == '@' {
+		return "", 0, false
+	}
+	return line[i:end], end, true
+}
+
+func extractMentionSpans(src string) []string {
+	if !strings.Contains(src, "@") {
+		return nil
+	}
+	var out []string
+	lines := strings.Split(strings.ReplaceAll(src, "\r\n", "\n"), "\n")
+	inPre := false
+	for _, line := range lines {
+		t := strings.TrimSpace(line)
+		if inPre {
+			if htmlPreClose.MatchString(t) {
+				inPre = false
+			}
+			continue
+		}
+		if pm := htmlPreOpen.FindStringSubmatch(t); pm != nil {
+			if !htmlPreClose.MatchString(pm[1]) {
+				inPre = true
+			}
+			continue
+		}
+		for i := 0; i < len(line); {
+			if line[i] == '@' {
+				if tok, next, ok := consumeMention(line, i); ok {
+					out = append(out, tok)
+					i = next
+					continue
+				}
+				if loc := textileCode.FindStringIndex(line[i:]); loc != nil && loc[0] == 0 {
+					i += loc[1]
+					continue
+				}
+			}
+			if strings.HasPrefix(line[i:], "http://") || strings.HasPrefix(line[i:], "https://") {
+				end := i
+				for end < len(line) && line[end] > ' ' {
+					end++
+				}
+				i = end
+				continue
+			}
+			i++
+		}
+	}
+	return out
+}
+
 func transformTextileInline(line string, ctx richContext) string {
 	base := strings.TrimRight(strings.TrimSpace(ctx.baseURL), "/")
 	safeBase := isSafeLinkBase(ctx.baseURL)
@@ -656,8 +776,13 @@ func transformTextileInline(line string, ctx richContext) string {
 	}
 	n := len(line)
 	for i := 0; i < n; {
-		// 1. Textile 行内代码 @...@
+		// 1. @mention 优先于 Textile 行内代码 @...@，避免同一行两个 @user 被吞成代码
 		if line[i] == '@' {
+			if tok, next, ok := consumeMention(line, i); ok {
+				plain.WriteString(tok)
+				i = next
+				continue
+			}
 			if loc := textileCode.FindStringIndex(line[i:]); loc != nil && loc[0] == 0 {
 				flushPlain()
 				code := line[i+1 : i+loc[1]-1]
@@ -682,25 +807,27 @@ func transformTextileInline(line string, ctx richContext) string {
 				continue
 			}
 		}
-		// 3. Textile 链接 "text":url
+		// 3. Textile 链接 "text":url（剥离末尾括号/中文标点）
 		if line[i] == '"' {
 			if sm := textileLink.FindStringSubmatchIndex(line[i:]); sm != nil && sm[0] == 0 {
 				flushPlain()
 				label := line[i+sm[2] : i+sm[3]]
-				dest := line[i+sm[4] : i+sm[5]]
-				b.WriteString("[" + escapeMDLabel(label) + "](" + dest + ")")
+				rawDest := line[i+sm[4] : i+sm[5]]
+				cleanDest, trail := trimTrailingURLPunct(rawDest)
+				b.WriteString("[" + escapeMDLabel(label) + "](" + cleanDest + ")" + trail)
 				i += sm[1]
 				continue
 			}
 		}
-		// 4. 裸 URL http:// / https://
+		// 4. 裸 URL http:// / https://（剥离末尾括号/中文标点）
 		if strings.HasPrefix(line[i:], "http://") || strings.HasPrefix(line[i:], "https://") {
 			flushPlain()
 			end := i
-			for end < n && line[end] > ' ' && line[end] != ')' && line[end] != ']' {
+			for end < n && line[end] > ' ' {
 				end++
 			}
-			b.WriteString(line[i:end])
+			cleanURL, trail := trimTrailingURLPunct(line[i:end])
+			b.WriteString(cleanURL + trail)
 			i = end
 			continue
 		}
@@ -769,7 +896,14 @@ func transformInline(line string, ctx richContext) string {
 		}
 		return "![" + name + "](" + dest + ")"
 	})
-	line = textileLink.ReplaceAllString(line, "[$1]($2)")
+	line = textileLink.ReplaceAllStringFunc(line, func(m string) string {
+		sm := textileLink.FindStringSubmatch(m)
+		if sm == nil {
+			return m
+		}
+		cleanDest, trail := trimTrailingURLPunct(sm[2])
+		return "[" + escapeMDLabel(sm[1]) + "](" + cleanDest + ")" + trail
+	})
 	line = textileCode.ReplaceAllString(line, "`$1`")
 	line = applyTextileStyles(line)
 	return expandRefs(line, ctx)
@@ -1463,6 +1597,217 @@ func paintRichOverlays(d *v.DrawContext, doc *richDocument) {
 			}
 		}
 	}
+	// 3. 高亮 @username 艾特员工标签（避让选区）
+	if len(doc.mentionSpans) > 0 {
+		searchFrom := 0
+		mStyle := gfx.TextStyle{Size: 15, Weight: gfx.WeightSemibold, Color: theme.Accent}
+		for _, tok := range doc.mentionSpans {
+			if tok == "" || searchFrom >= len(plain) {
+				continue
+			}
+			rel := strings.Index(plain[searchFrom:], tok)
+			if rel < 0 {
+				continue
+			}
+			pos := searchFrom + rel
+			end := pos + len(tok)
+			searchFrom = end
+			if spansOverlap(pos, end, selS, selE) {
+				continue
+			}
+			r0, ok0 := doc.CaretAt(pos)
+			r1, ok1 := doc.CaretAt(end)
+			if !ok0 || !ok1 || math.Abs(float64(r1.Y-r0.Y)) > 1.5 {
+				continue
+			}
+			w := max(r1.X-r0.X, d.Canvas.TextWidthStyle(tok, mStyle))
+			if w > 0.5 && r0.Y+r0.Height >= d.Rect.Y && r0.Y <= d.Rect.Y+d.Rect.Height {
+				pill := gfx.Rect{X: r0.X - 2, Y: r0.Y + 1, Width: w + 4, Height: max(r0.Height-2, 18)}
+				d.Canvas.Rounded(pill, 4, theme.Blue)
+				d.Canvas.Label(tok, gfx.Rect{X: r0.X, Y: r0.Y, Width: w + 2, Height: r0.Height}, mStyle)
+			}
+		}
+	}
+}
+
+func paintImageCursorHits(d *v.DrawContext, doc *richDocument) {
+	if doc == nil || d.Canvas == nil {
+		return
+	}
+	imgs := d.Canvas.Images()
+	if len(imgs) == 0 {
+		return
+	}
+	hits := d.Canvas.Hits()
+	overlapsLink := func(r gfx.Rect) bool {
+		for i := range hits {
+			h := &hits[i]
+			if _, isLink := doc.LinkIndex(h.ID); !isLink {
+				continue
+			}
+			if r.X < h.Bounds.X+h.Bounds.Width && r.X+r.Width > h.Bounds.X &&
+				r.Y < h.Bounds.Y+h.Bounds.Height && r.Y+r.Height > h.Bounds.Y {
+				return true
+			}
+		}
+		return false
+	}
+	// 用独立且与控件 ID 无冲突的范围为非链接图片覆写默认箭头光标
+	baseID := doc.imgHitSeed
+	for idx, img := range imgs {
+		b := img.Bounds
+		if b.Width <= 0 || b.Height <= 0 || img.Bitmap.Width <= 0 {
+			continue
+		}
+		if b.Y+b.Height < d.Rect.Y || b.Y > d.Rect.Y+d.Rect.Height || b.X+b.Width < d.Rect.X || b.X > d.Rect.X+d.Rect.Width {
+			continue
+		}
+		if overlapsLink(b) {
+			continue
+		}
+		hitID := gfx.Item(int(0x60000000 | ((baseID*64 + uint64(idx)) & 0x0fffffff)))
+		d.Canvas.HitWithOptions(hitID, b, "", gfx.HitOptions{
+			Role:      gfx.RoleGroup,
+			Cursor:    gfx.PointerCursorDefault,
+			SkipTab:   true,
+			SkipFocus: true,
+		})
+	}
+}
+
+func paintIssueHoverCard(d *v.DrawContext, doc *richDocument) {
+	if doc == nil || d.Frame == nil || d.Theme == nil {
+		return
+	}
+	id := doc.hoverLinkID
+	vp := d.Frame.GetBounds()
+	if vp.Width <= 0 || vp.Height <= 0 {
+		return
+	}
+	b, ok := doc.issueRefs[id]
+	var tokens []string
+	subject := ""
+	if ok {
+		if strings.TrimSpace(b.Tracker) != "" {
+			tokens = append(tokens, fmt.Sprintf("[%s] #%d", b.Tracker, id))
+		} else {
+			tokens = append(tokens, fmt.Sprintf("#%d", id))
+		}
+		if strings.TrimSpace(b.Status) != "" {
+			tokens = append(tokens, b.Status)
+		}
+		if strings.TrimSpace(b.Priority) != "" {
+			tokens = append(tokens, b.Priority)
+		}
+		if strings.TrimSpace(b.Assignee) != "" {
+			tokens = append(tokens, b.Assignee)
+		}
+		if b.Progress > 0 || b.Status != "" {
+			tokens = append(tokens, fmt.Sprintf("%d%%", min(max(b.Progress, 0), 100)))
+		}
+		subject = strings.TrimSpace(b.Subject)
+	} else {
+		tokens = []string{fmt.Sprintf("工单 #%d", id)}
+	}
+
+	const (
+		padX   float32 = 12
+		padY   float32 = 9
+		sepGap float32 = 10
+		metaH  float32 = 20
+		bodyH  float32 = 19
+	)
+	maxCardW := min(float32(480), max(vp.Width-24, 180))
+	innerMaxW := max(maxCardW-padX*2, 120)
+
+	metaStyle := gfx.TextStyle{Size: 12, Weight: gfx.WeightSemibold, Color: theme.Accent}
+	subStyle := gfx.TextStyle{Size: 13, Weight: gfx.WeightRegular, Color: gfx.RGB(15, 23, 42)}
+	sepW := d.Canvas.TextWidthStyle("·", gfx.TextStyle{Size: 12, Color: theme.InkMuted})
+
+	// 逐字段流式排版：当前行放不下整个字段时一起换到下一行，绝不拆断单个字段
+	type tokenPos struct {
+		text string
+		x, y float32
+		w    float32
+		sepX float32
+	}
+	var placed []tokenPos
+	curX, curY := float32(0), float32(0)
+	maxLineW := float32(0)
+	for idx, tok := range tokens {
+		tw := d.Canvas.TextWidthStyle(tok, metaStyle)
+		needSep := idx > 0 && curX > 0
+		extra := float32(0)
+		if needSep {
+			extra = sepGap + sepW
+		}
+		if curX > 0 && curX+extra+tw > innerMaxW {
+			curX = 0
+			curY += metaH
+			needSep = false
+			extra = 0
+		}
+		sepX := float32(-1)
+		if needSep {
+			sepX = curX + sepGap/2 - sepW/2
+		}
+		placed = append(placed, tokenPos{text: tok, x: curX + extra, y: curY, w: tw, sepX: sepX})
+		curX += extra + tw
+		if curX > maxLineW {
+			maxLineW = curX
+		}
+	}
+	metaTotalH := curY + metaH
+
+	var subjectLines []string
+	if subject != "" {
+		subjectLines = d.Canvas.WrapLines(nil, subject, subStyle.Size, subStyle.Weight, innerMaxW, 3)
+		for _, ln := range subjectLines {
+			if w := d.Canvas.TextWidthStyle(ln, subStyle); w > maxLineW {
+				maxLineW = w
+			}
+		}
+	}
+
+	cardW := min(max(maxLineW+padX*2, 120), maxCardW)
+	cardH := padY*2 + metaTotalH
+	if len(subjectLines) > 0 {
+		cardH += 4 + float32(len(subjectLines))*bodyH
+	}
+
+	x := doc.hoverAnchor.X
+	if x+cardW > vp.X+vp.Width-10 {
+		x = vp.X + vp.Width - cardW - 10
+	}
+	if x < vp.X+10 {
+		x = vp.X + 10
+	}
+	y := doc.hoverAnchor.Y + doc.hoverAnchor.Height + 6
+	if y+cardH > vp.Y+vp.Height-10 {
+		y = doc.hoverAnchor.Y - cardH - 6
+	}
+	if y < vp.Y+10 {
+		y = vp.Y + 10
+	}
+	card := gfx.Rect{X: x, Y: y, Width: cardW, Height: cardH}
+
+	d.Canvas.PushLayer(v.TooltipLayer)
+	defer d.Canvas.PopLayer()
+	d.Canvas.Rounded(gfx.Rect{X: card.X, Y: card.Y + 3, Width: card.Width, Height: card.Height}, 8, gfx.RGBA(15, 23, 42, 0.14))
+	d.Canvas.RoundedBorder(card, 8, 1, theme.Border, theme.White)
+
+	sepStyle := gfx.TextStyle{Size: 12, Color: theme.InkMuted}
+	for _, tp := range placed {
+		if tp.sepX >= 0 {
+			d.Canvas.Label("·", gfx.Rect{X: card.X + padX + tp.sepX, Y: card.Y + padY + tp.y, Width: sepW + 2, Height: metaH}, sepStyle)
+		}
+		d.Canvas.Label(tp.text, gfx.Rect{X: card.X + padX + tp.x, Y: card.Y + padY + tp.y, Width: tp.w + 2, Height: metaH}, metaStyle)
+	}
+	sy := card.Y + padY + metaTotalH + 4
+	for _, ln := range subjectLines {
+		d.Canvas.Label(ln, gfx.Rect{X: card.X + padX, Y: sy, Width: cardW - padX*2, Height: bodyH}, subStyle)
+		sy += bodyH
+	}
 }
 
 func utf8DecodeFirst(s string) (rune, int) {
@@ -1497,10 +1842,14 @@ type richDocument struct {
 	press        gfx.Point
 	colorSpans   []richColorSpan
 	dimmedSpans  []string
+	mentionSpans []string
 	issueRefs    map[int]r.IssueBrief
+	userLogins   map[string]string
 	hoveringLink bool
 	hoverLinkID  int
+	hoverTarget  gfx.ID
 	hoverAnchor  gfx.Rect
+	imgHitSeed   uint64
 }
 
 func (d *richDocument) clearSelection() {
@@ -1559,18 +1908,27 @@ func (m *model) rich(state *tabViewState, id, src string, ctx richContext, attac
 	ck := ctx.key()
 	doc := state.read.docs[id]
 	if doc == nil {
+		m.localBitmapSeq++
+		seed := m.localBitmapSeq
 		doc = &richDocument{
-			State:       md.State{Source: markupWithContext(src, ctx), Style: md.Style{Size: 15, LineHeight: 23, FillTables: true}},
-			ctxKey:      ck,
-			rawSrc:      src,
-			images:      make(map[int]bool),
-			attachments: attachments,
-			localBitMap: make(map[string]gfx.Bitmap),
-			localImgs:   ctx.localImages,
-			localVer:    ctx.localVer,
-			colorSpans:  extractColorSpans(src),
-			dimmedSpans: extractDimmedLinkLabels(src, ctx),
-			issueRefs:   ctx.issueRefs,
+			State: md.State{
+				Source: markupWithContext(src, ctx),
+				Style:  md.Style{Size: 15, LineHeight: 23, FillTables: true, Highlight: highlightCodeLine},
+				Look:   richMarkdownLook(gfx.LightTheme()),
+			},
+			ctxKey:       ck,
+			rawSrc:       src,
+			images:       make(map[int]bool),
+			attachments:  attachments,
+			localBitMap:  make(map[string]gfx.Bitmap),
+			localImgs:    ctx.localImages,
+			localVer:     ctx.localVer,
+			colorSpans:   extractColorSpans(src),
+			dimmedSpans:  extractDimmedLinkLabels(src, ctx),
+			mentionSpans: extractMentionSpans(src),
+			issueRefs:    ctx.issueRefs,
+			userLogins:   ctx.userLogins,
+			imgHitSeed:   seed,
 		}
 		doc.Style.Image = func(dest string) (gfx.Bitmap, bool) {
 			if a, ok := inlineImage(dest, m.Base, doc.attachments); ok {
@@ -1637,14 +1995,17 @@ func (m *model) rich(state *tabViewState, id, src string, ctx richContext, attac
 			case gfx.PointerMove:
 				prevHover, prevID := doc.hoveringLink, doc.hoverLinkID
 				nextHover, nextID := false, 0
+				nextTarget := gfx.ID{}
 				if li, isLink := doc.LinkIndex(event.Target); isLink {
 					if issueID, ok := parseIssueIDFromURL(doc.Link(li)); ok {
 						nextHover, nextID = true, issueID
+						nextTarget = event.Target
 						doc.hoverAnchor = gfx.Rect{X: event.X, Y: event.Y - 6, Width: 1, Height: 16}
 					}
 				}
 				doc.hoveringLink = nextHover
 				doc.hoverLinkID = nextID
+				doc.hoverTarget = nextTarget
 				hoverChanged := prevHover != nextHover || prevID != nextID
 				if !doc.sel.Dragging() {
 					return gfx.EventResult{Repaint: hoverChanged}
@@ -1670,6 +2031,7 @@ func (m *model) rich(state *tabViewState, id, src string, ctx richContext, attac
 				wasHover := doc.hoveringLink
 				doc.hoveringLink = false
 				doc.hoverLinkID = 0
+				doc.hoverTarget = gfx.ID{}
 				if !doc.sel.Dragging() {
 					return gfx.EventResult{Repaint: wasHover}
 				}
@@ -1697,7 +2059,9 @@ func (m *model) rich(state *tabViewState, id, src string, ctx richContext, attac
 		doc.attachments = attachments
 		doc.colorSpans = extractColorSpans(src)
 		doc.dimmedSpans = extractDimmedLinkLabels(src, ctx)
+		doc.mentionSpans = extractMentionSpans(src)
 		doc.issueRefs = ctx.issueRefs
+		doc.userLogins = ctx.userLogins
 		if doc.localVer != ctx.localVer {
 			doc.localVer = ctx.localVer
 			doc.localImgs = ctx.localImages
@@ -1716,9 +2080,15 @@ func (m *model) rich(state *tabViewState, id, src string, ctx richContext, attac
 		doc.controlID = d.Node.ID
 		doc.paintY = d.Rect.Y
 		paintRichOverlays(d, doc)
-		if doc.hoveringLink && doc.hoverLinkID > 0 && d.Theme != nil && d.Frame != nil {
-			tip := formatIssueTooltip(doc.hoverLinkID, doc.issueRefs)
-			components.BeginTooltip(d.Canvas, *d.Theme, d.Frame.GetBounds(), doc.hoverAnchor, components.TooltipOptions{Layer: v.TooltipLayer}).Paint(tip)
+		paintImageCursorHits(d, doc)
+		if doc.hoveringLink && doc.hoverLinkID > 0 {
+			if !doc.hoverTarget.IsZero() && d.Canvas.Hovered() != doc.hoverTarget {
+				doc.hoveringLink = false
+				doc.hoverLinkID = 0
+				doc.hoverTarget = gfx.ID{}
+			} else if d.Theme != nil && d.Frame != nil {
+				paintIssueHoverCard(d, doc)
+			}
 		}
 		if max(float32(24), doc.Height()) != h || imageCount != len(doc.images) {
 			d.Frame.RequestRelayout()

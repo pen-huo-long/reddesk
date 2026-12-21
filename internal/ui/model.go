@@ -43,6 +43,15 @@ type tabViewState struct {
 	scrollTopY          float32
 	commentsTopY        float32
 	commentsOffset      float32
+	relInitIssueID      int
+	childrenOpen        bool
+	relationsOpen       bool
+	targetNote          int
+	jumpToNote          int
+	highlightNote       int
+	noteTopY            float32
+	noteOffset          float32
+	lastUnifiedScroll   float32
 }
 
 type model struct {
@@ -54,6 +63,11 @@ type model struct {
 	recentMenu         bool
 	allTabsMenu        bool
 	focusSearch        bool
+	quickJumpOpen      bool
+	quickJumpText      string
+	quickJumpFocus     bool
+	quickJumpErr       string
+	quickJumpHover     bool
 	userMenu           bool
 	tabCtxMenu         bool
 	tabCtxRect         gfx.Rect

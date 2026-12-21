@@ -238,4 +238,76 @@ func TestTabStripScrollDirection(t *testing.T) {
 	if strip.offset != 300 {
 		t.Fatalf("expected offset clamped to 300, got %v", strip.offset)
 	}
+	if !strip.canScrollLeft() || strip.canScrollRight() {
+		t.Fatalf("expected left arrow only at right end: offset=%v max=%v", strip.offset, strip.maxOffset)
+	}
+	strip.scrollBy(-300)
+	if strip.canScrollLeft() || !strip.canScrollRight() {
+		t.Fatalf("expected right arrow only at left end: offset=%v max=%v", strip.offset, strip.maxOffset)
+	}
+}
+
+func TestTrimTrailingURLPunct(t *testing.T) {
+	cases := []struct {
+		raw, clean, trail string
+	}{
+		{"https://example.org/demo/-/merge_requests/1024）", "https://example.org/demo/-/merge_requests/1024", "）"},
+		{"https://example.org/wiki/Foo_(bar))", "https://example.org/wiki/Foo_(bar)", ")"},
+		{"https://example.org/wiki/Foo_(bar)。", "https://example.org/wiki/Foo_(bar)", "。"},
+		{"https://example.org/a/b.", "https://example.org/a/b", "."},
+	}
+	for _, tc := range cases {
+		c, tr := trimTrailingURLPunct(tc.raw)
+		if c != tc.clean || tr != tc.trail {
+			t.Errorf("trimTrailingURLPunct(%q) = (%q, %q), want (%q, %q)", tc.raw, c, tr, tc.clean, tc.trail)
+		}
+	}
+}
+
+func TestHighlightCodeLine(t *testing.T) {
+	if runs := highlightCodeLine("shell", `echo "hello" --flag # comment`, nil); len(runs) < 3 {
+		t.Fatalf("expected shell syntax runs >= 3, got %+v", runs)
+	}
+	if runs := highlightCodeLine("go", `func main() { return 42 // ok }`, nil); len(runs) < 4 {
+		t.Fatalf("expected go syntax runs >= 4, got %+v", runs)
+	}
+	if runs := highlightCodeLine("json", `{"key": true, "num": 1}`, nil); len(runs) < 3 {
+		t.Fatalf("expected json syntax runs >= 3, got %+v", runs)
+	}
+	if runs := highlightCodeLine("diff", `+added line`, nil); len(runs) != 1 {
+		t.Fatalf("expected diff added run, got %+v", runs)
+	}
+}
+
+func TestMentionParsing(t *testing.T) {
+	got := extractMentionSpans("请 @alice 和 @bob 确认，忽略 mail@example.org 和 @code@")
+	if len(got) != 2 || got[0] != "@alice" || got[1] != "@bob" {
+		t.Fatalf("unexpected mentions: %v", got)
+	}
+}
+
+func TestParseQuickJumpAndDefaultCollapse(t *testing.T) {
+	cases := []struct {
+		in   string
+		id   int
+		note int
+		ok   bool
+	}{
+		{"12345", 12345, 0, true},
+		{"#12345", 12345, 0, true},
+		{"##12345", 12345, 0, true},
+		{"#12345#note-19", 12345, 19, true},
+		{"12345#note-7", 12345, 7, true},
+		{"abc", 0, 0, false},
+		{"", 0, 0, false},
+	}
+	for _, tc := range cases {
+		id, note, ok := parseQuickJump(tc.in)
+		if ok != tc.ok || id != tc.id || note != tc.note {
+			t.Errorf("parseQuickJump(%q) = (%d, %d, %v), want (%d, %d, %v)", tc.in, id, note, ok, tc.id, tc.note, tc.ok)
+		}
+	}
+	if !defaultSectionOpen(15) || defaultSectionOpen(16) {
+		t.Fatalf("expected <=15 open and >15 collapsed")
+	}
 }

@@ -534,10 +534,24 @@ func TestRichReadingAndDetails(t *testing.T) {
 	if math.Abs(float64(xPrio-xDue)) > 0.5 {
 		t.Fatalf("second column not aligned: 优先级 X=%v, 计划完成日期 X=%v", xPrio, xDue)
 	}
-	// 分支名称与有值的指派给(多人)直接在主要属性展示，并解析出成员姓名
+	// 分支名称与有值的指派给(多人)直接在主要属性展示，并异步解析出包括非基础 ref 在内的成员姓名（陈墨）
 	expect("分支名称")
 	expect("指派给(多人)")
-	expect("林舟、周宁")
+	expect("林舟、周宁、陈墨")
+	// 检查列表已渲染（1/2）
+	expect("检查列表 (1/2)")
+	expect("验证断线重连游标同步")
+	expect("回归多节点并发恢复场景")
+	// 艾特员工 @linzhou 渲染正常且括号内链接保留右括号在链接外
+	expect("@linzhou")
+	expect("MR !1024")
+	// 子任务/相关问题支持收起与展开
+	if _, err := w.Locate("切换子任务"); err == nil {
+		check(w.ClickLabel("切换子任务"))
+		check(w.Frame())
+		check(w.ClickLabel("切换子任务"))
+		check(w.Frame())
+	}
 	for _, tx := range snap.Texts {
 		if tx.Value == "开始日期" || tx.Value == "测试任务类型" {
 			t.Fatalf("detail attribute %q should be hidden under collapsed 详细属性 by default", tx.Value)
@@ -872,6 +886,18 @@ func TestRichTableLinksAndBackNav(t *testing.T) {
 	}
 	if !strings.Contains(linkTip, "增加备份一致性检查") || !strings.Contains(linkTip, "80%") {
 		t.Fatalf("expected hover tooltip on #8029 link with subject and progress, got %q", linkTip)
+	}
+	// 鼠标移到空白标题处后，悬停卡片必须立刻消失
+	check(w.Move(300, 120))
+	check(w.Frame())
+	var afterMoveTip string
+	for _, l := range w.Snapshot().Labels {
+		if l.Layer == v.TooltipLayer {
+			afterMoveTip += l.Value
+		}
+	}
+	if strings.Contains(afterMoveTip, "增加备份一致性检查") {
+		t.Fatalf("expected hover card dismissed after moving away, still got %q", afterMoveTip)
 	}
 	clickText("#8029:")
 	expect("增加备份一致性检查")
@@ -1356,9 +1382,25 @@ func TestTabStripOverflowAndWheel(t *testing.T) {
 	check(w.Frame())
 	check(w.Frame())
 
-	// 溢出时右侧应出现「全部标签」下箭头按钮，且点击可展示全部标签
+	// 溢出时右侧应出现「全部标签」下箭头按钮与向左/向右箭头（到底自动隐藏不占空间）
 	if _, err := w.Locate("全部标签"); err != nil {
 		t.Fatalf("expected 全部标签 overflow button when tab strip overflows: %v", err)
+	}
+	if _, err := w.Locate("向左滚动标签"); err == nil {
+		t.Fatal("expected 向左滚动标签 hidden at left edge")
+	}
+	if _, err := w.Locate("向右滚动标签"); err != nil {
+		t.Fatalf("expected 向右滚动标签 at left edge when overflowed: %v", err)
+	}
+	click("向右滚动标签")
+	check(w.Frame())
+	if _, err := w.Locate("向左滚动标签"); err != nil {
+		t.Fatalf("expected 向左滚动标签 after scrolling right: %v", err)
+	}
+	click("向左滚动标签")
+	check(w.Frame())
+	if _, err := w.Locate("向左滚动标签"); err == nil {
+		t.Fatal("expected 向左滚动标签 hidden again after scrolling back to left edge")
 	}
 	// 向下滚轮向右滚动后，「我的工作台」仍固定在最左侧
 	homeBefore, err := w.Locate("我的工作台")
@@ -1374,4 +1416,42 @@ func TestTabStripOverflowAndWheel(t *testing.T) {
 	expect("全部标签 (4)")
 	click("#8042 网络重连后进度未更新")
 	expect("相关的问题 (1)")
+}
+
+func TestQuickJumpAndGitHubButton(t *testing.T) {
+	origOpen := openExternalURL
+	var openedURL string
+	openExternalURL = func(raw string) error {
+		openedURL = raw
+		return nil
+	}
+	t.Cleanup(func() { openExternalURL = origOpen })
+
+	w := openMockWindow(t)
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("%v\n%v", err, w.Texts())
+		}
+	}
+	expect := func(text string) { t.Helper(); check(w.Expect("text", text, "within", "3000")) }
+
+	expect("指派给我的问题")
+	// 1. 点击右上角 GitHub 按钮打开仓库主页
+	check(w.ClickLabel("GitHub"))
+	if openedURL != "https://github.com/pen-huo-long/reddesk" {
+		t.Fatalf("expected GitHub URL opened, got %q", openedURL)
+	}
+
+	// 2. 悬停搜索按钮弹出快速跳转，输入 #8042#note-8 回车直达并高亮对应评论
+	sHit, err := w.Locate("搜索")
+	check(err)
+	check(w.Move(sHit.Bounds.X+sHit.Bounds.Width/2, sHit.Bounds.Y+sHit.Bounds.Height/2))
+	check(w.Frame())
+	expect("快速跳转到任务")
+	check(w.Type("#8042#note-8"))
+	check(w.Driver().Key(gfx.KeyEnter, 0))
+	check(w.Frame())
+	expect("#note-8")
+	expect("请在演示环境验证。")
 }

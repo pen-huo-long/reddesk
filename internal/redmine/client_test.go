@@ -84,6 +84,8 @@ func TestSearchAndDetails(t *testing.T) {
 			fmt.Fprint(w, `{"issues":[{"id":43,"subject":"标题"}],"offset":0,"total_count":1}`)
 		case "/prefix/issues/43.json":
 			fmt.Fprint(w, `{"issue":{"id":43,"parent":{"id":10},"relations":[{"issue_id":43,"issue_to_id":20,"relation_type":"relates"}],"journals":[{"notes":"说明","details":[{"old_value":"1","new_value":"2"}]}],"custom_fields":[{"value":["A","B"]}],"spent_hours":0}}`)
+		case "/prefix/issues/43/checklists.json":
+			w.WriteHeader(404)
 		default:
 			t.Error(req.URL.Path)
 			w.WriteHeader(404)
@@ -286,5 +288,34 @@ func TestMedia(t *testing.T) {
 	a.Filesize = 17 << 20
 	if _, e := c.Media(t.Context(), a); e == nil {
 		t.Fatal("oversized image accepted")
+	}
+}
+
+func TestParseLinkNoteAnchorAndChecklists(t *testing.T) {
+	c, err := New("https://example.org/redmine", "synthetic")
+	if err != nil {
+		t.Fatal(err)
+	}
+	row, ok := c.ParseLink("http://example.org/redmine/issues/12345#note-19")
+	if !ok || row.ID != 12345 || row.Note != 19 {
+		t.Fatalf("expected #note-19 parsed, got row=%+v ok=%v", row, ok)
+	}
+
+	sc := server(t, func(w http.ResponseWriter, req *http.Request) {
+		switch req.URL.Path {
+		case "/prefix/issues/77.json":
+			fmt.Fprint(w, `{"issue":{"id":77,"subject":"清单测试"}}`)
+		case "/prefix/issues/77/checklists.json":
+			fmt.Fprint(w, `{"checklists":[{"id":2,"subject":"第二项","is_done":true,"position":2},{"id":1,"subject":"第一项","is_done":false,"position":1}]}`)
+		default:
+			w.WriteHeader(404)
+		}
+	})
+	iss, err := sc.Issue(t.Context(), 77)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(iss.Checklists) != 2 || iss.Checklists[0].Subject != "第一项" || iss.Checklists[1].Subject != "第二项" || !iss.Checklists[1].Done {
+		t.Fatalf("expected sorted checklists from fallback endpoint, got %+v", iss.Checklists)
 	}
 }

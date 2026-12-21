@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"math"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -10,6 +11,7 @@ import (
 	"github.com/vivaui/viva/gfx"
 	v "github.com/vivaui/viva/ui"
 
+	r "reddesk/internal/redmine"
 	"reddesk/internal/ui/components"
 	"reddesk/internal/ui/theme"
 	"reddesk/internal/workbench"
@@ -47,6 +49,24 @@ var (
 	}}
 	titleChevronDownIcon = gfx.Icon{ViewBox: 24, Stroke: 2.3, Cap: gfx.CapRound, Join: gfx.JoinRound, Commands: []gfx.PathCommand{
 		gfx.MoveTo(6, 9), gfx.LineTo(12, 15), gfx.LineTo(18, 9),
+	}}
+	titleChevronLeftIcon = gfx.Icon{ViewBox: 24, Stroke: 2.3, Cap: gfx.CapRound, Join: gfx.JoinRound, Commands: []gfx.PathCommand{
+		gfx.MoveTo(15, 6), gfx.LineTo(9, 12), gfx.LineTo(15, 18),
+	}}
+	titleChevronRightIcon = gfx.Icon{ViewBox: 24, Stroke: 2.3, Cap: gfx.CapRound, Join: gfx.JoinRound, Commands: []gfx.PathCommand{
+		gfx.MoveTo(9, 6), gfx.LineTo(15, 12), gfx.LineTo(9, 18),
+	}}
+	titleGitHubIcon = gfx.Icon{ViewBox: 24, Stroke: 1.9, Cap: gfx.CapRound, Join: gfx.JoinRound, Commands: []gfx.PathCommand{
+		gfx.MoveTo(12, 3), gfx.QuadTo(21, 3, 21, 12), gfx.QuadTo(21, 21, 12, 21),
+		gfx.QuadTo(3, 21, 3, 12), gfx.QuadTo(3, 3, 12, 3),
+		gfx.MoveTo(9.5, 20.4), gfx.LineTo(9.5, 17), gfx.QuadTo(9.5, 15.6, 10.6, 15),
+		gfx.QuadTo(7.4, 14.5, 7.4, 11.4), gfx.QuadTo(7.4, 9.8, 8.3, 8.8),
+		gfx.QuadTo(8.1, 7.6, 8.6, 6.7), gfx.QuadTo(9.8, 6.7, 10.8, 7.6),
+		gfx.QuadTo(12, 7.3, 13.2, 7.6), gfx.QuadTo(14.2, 6.7, 15.4, 6.7),
+		gfx.QuadTo(15.9, 7.6, 15.7, 8.8), gfx.QuadTo(16.6, 9.8, 16.6, 11.4),
+		gfx.QuadTo(16.6, 14.5, 13.4, 15), gfx.QuadTo(14.5, 15.6, 14.5, 17),
+		gfx.LineTo(14.5, 20.4),
+		gfx.MoveTo(9.5, 17.5), gfx.QuadTo(7.5, 18.2, 6.6, 16.8),
 	}}
 	logoCheckIcon = gfx.Icon{ViewBox: 128, Stroke: 11, Cap: gfx.CapRound, Join: gfx.JoinRound, Commands: []gfx.PathCommand{
 		gfx.MoveTo(47, 64), gfx.LineTo(59, 76), gfx.LineTo(82, 51),
@@ -156,6 +176,45 @@ func (s *tabStrip) tabWidth(canvas *gfx.Canvas, t *v.Theme, tab *workbench.Tab) 
 
 func (s *tabStrip) overflow() bool {
 	return s.maxOffset > 1
+}
+
+func (s *tabStrip) canScrollLeft() bool {
+	return s.offset > 1
+}
+
+func (s *tabStrip) canScrollRight() bool {
+	return s.maxOffset > 1 && s.offset < s.maxOffset-1
+}
+
+func (s *tabStrip) scrollBy(delta float32) {
+	if s.maxOffset <= 0 {
+		s.offset = 0
+		return
+	}
+	s.offset = float32(math.Round(float64(min(max(s.offset+delta, 0), s.maxOffset))))
+}
+
+func parseQuickJump(raw string) (id, note int, ok bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return 0, 0, false
+	}
+	s = strings.TrimLeft(s, "#")
+	numPart := s
+	if hash := strings.IndexByte(s, '#'); hash >= 0 {
+		numPart = s[:hash]
+		frag := strings.ToLower(strings.TrimSpace(s[hash+1:]))
+		if strings.HasPrefix(frag, "note-") {
+			if n, err := strconv.Atoi(strings.TrimPrefix(frag, "note-")); err == nil && n > 0 {
+				note = n
+			}
+		}
+	}
+	parsed, err := strconv.Atoi(strings.TrimSpace(numPart))
+	if err != nil || parsed <= 0 {
+		return 0, 0, false
+	}
+	return parsed, note, true
 }
 
 func (s *tabStrip) layoutSplit(canvas *gfx.Canvas, t *v.Theme, origin gfx.Rect, fn func(i int, r gfx.Rect)) (permW, restW float32) {
@@ -654,6 +713,10 @@ func (m *model) titlebar() {
 			return
 		}
 
+		permCount := 0
+		for permCount < len(m.Tabs) && m.Tabs[permCount].Permanent() {
+			permCount++
+		}
 		ev := m.strip.takeEvent()
 		switch ev.kind {
 		case tabActionActivate:
@@ -670,7 +733,7 @@ func (m *model) titlebar() {
 			m.tabCtxRect = ev.rect
 			m.tabCtxMenu = true
 		case tabActionMove:
-			m.MoveTab(ev.key, ev.target)
+			m.MoveTab(ev.key, permCount+ev.target)
 		}
 
 		activeKey := ""
@@ -679,7 +742,90 @@ func (m *model) titlebar() {
 				activeKey = active.Key
 			}
 		}
-		m.strip.View(m.Tabs, activeKey)
+
+		// 1. 独立固定在最左侧的永久标签（我的工作台）
+		for i := range permCount {
+			pt := m.Tabs[i]
+			selected := pt.Key == activeKey
+			bg := gfx.Color{}
+			hoverBg := theme.Blue
+			ink := theme.InkMuted
+			if selected {
+				bg = theme.White
+				hoverBg = theme.White
+				ink = theme.Accent
+			}
+			pLabel := pt.Title
+			if pLabel == "" {
+				pLabel = pt.Key
+			}
+			pBtn := components.Hoverable(
+				v.ButtonBase(pLabel).Height(tabStripHeight-4).PadX(10).Radius(7).Background(bg).Tooltip(pLabel),
+				hoverBg, theme.BlueHover,
+			)
+			if selected {
+				pBtn = pBtn.Border(1, theme.Border)
+			}
+			pBtn = pBtn.HitWith(pBtn.N().ID, pLabel, gfx.HitOptions{
+				Role:     gfx.RoleTab,
+				Selected: selected,
+				Cursor:   gfx.PointerCursorHand,
+			})
+			pBtn = pBtn.Children(func() {
+				v.Row().Items(v.Center).Gap(6).Children(func() {
+					v.Row().Size(14, 14).Draw(func(d *v.DrawContext) {
+						d.Canvas.DrawIcon(tabHomeIcon, d.Rect, ink)
+					})
+					v.Text(pLabel).FontSize(13).Bold().Color(ink)
+				})
+			})
+			if pBtn.Clicked() {
+				m.updates.modalOpen = false
+				m.updates.settingsOpen = false
+				if m.NewIssue != nil && !m.NewIssue.Submitting {
+					m.CloseNewIssue()
+				}
+				m.navigateToTab(pt.Key)
+			}
+		}
+
+		// 2. 向左滚动箭头（未到最左才显示，否则不占空间）
+		otherTabs := m.Tabs[permCount:]
+		if m.strip.canScrollLeft() {
+			leftBtn := components.Hoverable(
+				v.ButtonBase("向左滚动标签").Size(24, 28).Radius(6).Tooltip("向左滚动一个标签"),
+				theme.Hover, theme.Press,
+			).Children(func() {
+				v.Row().Fill().Items(v.Center).Justify(v.Center).Children(func() {
+					v.Row().Size(14, 14).Draw(func(d *v.DrawContext) {
+						d.Canvas.DrawIcon(titleChevronLeftIcon, d.Rect, theme.InkMuted)
+					})
+				})
+			})
+			if leftBtn.Clicked() {
+				m.strip.scrollBy(-180)
+			}
+		}
+
+		// 3. 可滚动的其余标签区域
+		m.strip.View(otherTabs, activeKey)
+
+		// 4. 向右滚动箭头（未到最右才显示，否则不占空间）
+		if m.strip.canScrollRight() {
+			rightBtn := components.Hoverable(
+				v.ButtonBase("向右滚动标签").Size(24, 28).Radius(6).Tooltip("向右滚动一个标签"),
+				theme.Hover, theme.Press,
+			).Children(func() {
+				v.Row().Fill().Items(v.Center).Justify(v.Center).Children(func() {
+					v.Row().Size(14, 14).Draw(func(d *v.DrawContext) {
+						d.Canvas.DrawIcon(titleChevronRightIcon, d.Rect, theme.InkMuted)
+					})
+				})
+			})
+			if rightBtn.Clicked() {
+				m.strip.scrollBy(180)
+			}
+		}
 
 		if m.strip.overflow() {
 			allBg := gfx.Color{}
@@ -763,7 +909,7 @@ func (m *model) titlebar() {
 			searchInk = theme.Accent
 		}
 		searchBtn := components.Hoverable(
-			v.ButtonBase("搜索").Size(28, 28).Radius(6).Background(searchBg).Tooltip("搜索 (Ctrl+K)"),
+			v.ButtonBase("搜索").Size(28, 28).Radius(6).Background(searchBg).Tooltip("搜索 (Ctrl+K) · 悬停快速跳转"),
 			searchHover, theme.Press,
 		).Children(func() {
 			v.Row().Fill().Items(v.Center).Justify(v.Center).Children(func() {
@@ -772,7 +918,15 @@ func (m *model) titlebar() {
 				})
 			})
 		})
+		searchHovered := searchBtn.State().Hovered
+		if searchHovered && !m.quickJumpOpen && !m.IsSearchActive() {
+			m.quickJumpOpen = true
+			m.quickJumpFocus = true
+			m.quickJumpErr = ""
+		}
 		if searchBtn.Clicked() {
+			m.quickJumpOpen = false
+			m.quickJumpErr = ""
 			m.updates.modalOpen = false
 			m.updates.settingsOpen = false
 			if m.NewIssue != nil && !m.NewIssue.Submitting {
@@ -780,6 +934,54 @@ func (m *model) titlebar() {
 			}
 			m.navigateToSearch()
 		}
+		v.Popover(searchBtn, &m.quickJumpOpen, v.PopoverSpec{
+			Align:            v.End,
+			NoDismiss:        true,
+			Instant:          true,
+			KeepOpenOnAnchor: true,
+		}, func() {
+			doJump := func() {
+				id, note, ok := parseQuickJump(m.quickJumpText)
+				if !ok {
+					m.quickJumpErr = "请输入任务号，如 12345 或 #12345"
+					return
+				}
+				m.quickJumpErr = ""
+				m.quickJumpText = ""
+				m.quickJumpOpen = false
+				m.updates.modalOpen = false
+				m.updates.settingsOpen = false
+				if m.NewIssue != nil && !m.NewIssue.Submitting {
+					m.CloseNewIssue()
+				}
+				m.navigateToRow(r.Row{ID: id, Note: note}, true)
+			}
+			panel := v.Column().Width(256).Background(theme.White).Border(1, theme.Border).Radius(8).Pad(10).Gap(6)
+			panelHovered := panel.StateWithin().Hovered
+			panelFocused := panel.StateWithin().Focused
+			panel.Children(func() {
+				components.Small("快速跳转到任务")
+				v.Row().FillWidth().Items(v.Center).Gap(6).Children(func() {
+					qf := v.TextField(&m.quickJumpText, "快速跳转", "任务号或 #任务号").Basis(0).Grow(1)
+					if m.quickJumpFocus {
+						m.quickJumpFocus = false
+						qf.RequestFocus()
+					}
+					if qf.Submitted() {
+						doJump()
+					}
+					if components.Hand(components.LabelButton("跳转", "快速跳转按钮").Primary().Height(30).PadX(10)).Clicked() {
+						doJump()
+					}
+				})
+				if m.quickJumpErr != "" {
+					v.Text(m.quickJumpErr).FontSize(12).Color(theme.Warn)
+				}
+			})
+			if !searchHovered && !panelHovered && !panelFocused && strings.TrimSpace(m.quickJumpText) == "" {
+				m.quickJumpOpen = false
+			}
+		})
 
 		if len(m.ClosedTabs) > 0 {
 			recentBg := gfx.Color{}
@@ -842,6 +1044,20 @@ func (m *model) titlebar() {
 				m.updates.settingsOpen = false
 				m.updates.modalOpen = true
 			}
+		}
+
+		githubBtn := components.Hoverable(
+			v.ButtonBase("GitHub").Size(28, 28).Radius(6).Tooltip("RedDesk GitHub 主页"),
+			theme.Hover, theme.Press,
+		).Children(func() {
+			v.Row().Fill().Items(v.Center).Justify(v.Center).Children(func() {
+				v.Row().Size(16, 16).Draw(func(d *v.DrawContext) {
+					d.Canvas.DrawIcon(titleGitHubIcon, d.Rect, theme.InkMuted)
+				})
+			})
+		})
+		if githubBtn.Clicked() {
+			m.openExternal("https://github.com/pen-huo-long/reddesk")
 		}
 
 		bm, hasAvatar := m.currentAvatarBitmap()

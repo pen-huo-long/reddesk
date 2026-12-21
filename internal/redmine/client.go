@@ -2,6 +2,7 @@
 package redmine
 
 import (
+	"cmp"
 	"context"
 	"crypto/x509"
 	"encoding/json"
@@ -10,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -163,6 +165,14 @@ type Relation struct {
 	Progress int    `json:"-"`
 }
 
+type ChecklistItem struct {
+	ID       int    `json:"id"`
+	Subject  string `json:"subject"`
+	Done     bool   `json:"is_done"`
+	Position int    `json:"position"`
+	Section  bool   `json:"is_section"`
+}
+
 type Issue struct {
 	ID                                                           int
 	Project, Tracker, Status, Priority, Author, Category, Parent Ref
@@ -201,12 +211,53 @@ type Issue struct {
 	}
 	Attachments []Attachment
 	Changesets  []struct{ Revision, Comments string }
+	Checklists  []ChecklistItem `json:"checklists,omitempty"`
 }
 
 type User struct {
 	ID                         int
 	Login, Firstname, Lastname string
 	AvatarURL                  string `json:"avatar_url,omitempty"`
+}
+
+// DisplayName 返回用户展示姓名，姓名均为空时回退登录名。
+func (u User) DisplayName() string {
+	name := strings.TrimSpace(u.Lastname + u.Firstname)
+	if name != "" {
+		return name
+	}
+	return strings.TrimSpace(u.Login)
+}
+
+// UsersByIDs 按 ID 批量读取用户姓名与登录名（上限 20 个，无权限或 404 静默跳过）。
+func (c *Client) UsersByIDs(ctx context.Context, ids []int) map[int]User {
+	if c == nil || len(ids) == 0 {
+		return nil
+	}
+	seen := make(map[int]bool, len(ids))
+	out := make(map[int]User)
+	const maxUsers = 20
+	count := 0
+	for _, id := range ids {
+		if id <= 0 || seen[id] {
+			continue
+		}
+		seen[id] = true
+		if count >= maxUsers {
+			break
+		}
+		count++
+		var d struct {
+			User User `json:"user"`
+		}
+		if err := c.get(ctx, fmt.Sprintf("users/%d.json", id), nil, &d); err != nil {
+			continue
+		}
+		if d.User.ID > 0 {
+			out[d.User.ID] = d.User
+		}
+	}
+	return out
 }
 
 // UserAvatar 按同源 HTTPS 拉取当前用户头像（优先 avatar_url，其次常见 Redmine 头像插件端点）。
@@ -286,11 +337,24 @@ func (c *Client) Me(ctx context.Context) (User, error) {
 
 func (c *Client) Issue(ctx context.Context, id int) (Issue, error) {
 	var d struct{ Issue Issue }
-	e := c.get(ctx, fmt.Sprintf("issues/%d.json", id), url.Values{"include": {"journals,attachments,relations,children,watchers,allowed_statuses,changesets"}}, &d)
+	e := c.get(ctx, fmt.Sprintf("issues/%d.json", id), url.Values{"include": {"journals,attachments,relations,children,watchers,allowed_statuses,changesets,checklists"}}, &d)
 	if e == nil && d.Issue.ID != id {
 		e = errors.New("详情编号不匹配")
 	}
 	if e == nil {
+		if len(d.Issue.Checklists) == 0 {
+			var cd struct {
+				Checklists []ChecklistItem `json:"checklists"`
+			}
+			if cerr := c.get(ctx, fmt.Sprintf("issues/%d/checklists.json", id), nil, &cd); cerr == nil && len(cd.Checklists) > 0 {
+				d.Issue.Checklists = cd.Checklists
+			}
+		}
+		if len(d.Issue.Checklists) > 1 {
+			slices.SortStableFunc(d.Issue.Checklists, func(a, b ChecklistItem) int {
+				return cmp.Compare(a.Position, b.Position)
+			})
+		}
 		c.fillRelated(ctx, &d.Issue)
 	}
 	return d.Issue, e

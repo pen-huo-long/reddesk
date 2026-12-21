@@ -53,6 +53,7 @@ type mockIssue struct {
 	attachments                                                                          []object
 	journals                                                                             []object
 	customFields                                                                         []object
+	checklists                                                                           []object
 }
 
 type mockState struct {
@@ -108,7 +109,7 @@ func newMockState() *mockState {
 	iss8042 := &mockIssue{
 		id: 8042, project: 1, tracker: 1, status: 1, priority: 2, owner: 1, version: 1, category: 1, progress: 60,
 		title: "网络重连后进度未更新",
-		description: "h2. 复现步骤\n断线重连后进度仍停留在 68%，刷新后恢复。\n\n*%{color:red}重要提示：%* 请在复测前确认版本一致。" +
+		description: "h2. 复现步骤\n断线重连后进度仍停留在 68%，刷新后恢复。请 @linzhou 协助复核（\"MR !1024\":https://example.org/demo/-/merge_requests/1024）。\n\n*%{color:red}重要提示：%* 请在复测前确认版本一致，详见 #8042#note-8。" +
 			"\n\n!{width: 80%}progress.png(进度)!\n\n!{width: 334px}.clipboard-202612021115-udogd.png!\n\n<pre><code class=\"shell\">\necho \"hello reddesk\"\n</code></pre>\n\n" +
 			"|_. 阶段 |_. 状态 |_. 耗时 |\n" +
 			"| 重连检测 |=. 通过 |>. 120ms |\n" +
@@ -122,7 +123,11 @@ func newMockState() *mockState {
 		customFields: []object{
 			{"id": 10, "name": "分支名称", "value": "feature/demo-8042"},
 			{"id": 11, "name": "测试任务类型", "value": "功能测试"},
-			{"id": 13, "name": "指派给(多人)", "multiple": true, "value": []any{"1", "2"}},
+			{"id": 13, "name": "指派给(多人)", "multiple": true, "value": []any{"1", "2", "3"}},
+		},
+		checklists: []object{
+			{"id": 1, "subject": "验证断线重连游标同步", "is_done": true, "position": 1},
+			{"id": 2, "subject": "回归多节点并发恢复场景", "is_done": false, "position": 2},
 		},
 		attachments: []object{
 			{"id": 17, "filename": "progress.png"},
@@ -233,6 +238,9 @@ func (x *mockIssue) json() object {
 	}
 	if len(x.attachments) > 0 {
 		d["attachments"] = x.attachments
+	}
+	if len(x.checklists) > 0 {
+		d["checklists"] = x.checklists
 	}
 	return d
 }
@@ -712,6 +720,8 @@ func (st *mockState) serve(w http.ResponseWriter, req *http.Request) {
 		_ = png.Encode(w, pic)
 	case "users/current.json":
 		write(object{"user": object{"id": 1, "login": people[0]}})
+	case "users/3.json":
+		write(object{"user": object{"id": 3, "login": "chenmo", "lastname": "陈", "firstname": "墨"}})
 	case "projects.json":
 		projs := make([]object, 0, len(projects))
 		for i, n := range projects {

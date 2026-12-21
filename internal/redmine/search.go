@@ -124,6 +124,7 @@ func (q *Query) UnmarshalJSON(data []byte) error {
 
 type Row struct {
 	ID                                                          int
+	Note                                                        int `json:"-"`
 	Title, Project, Kind, State, Priority, Owner, Updated, Wiki string
 	Progress                                                    int
 }
@@ -171,6 +172,18 @@ func (c *Client) ParseLink(raw string) (Row, bool) {
 	return c.parseLink(raw)
 }
 
+func parseNoteFragment(fragment string) int {
+	f := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(fragment)), "#")
+	if !strings.HasPrefix(f, "note-") {
+		return 0
+	}
+	n, err := strconv.Atoi(strings.TrimPrefix(f, "note-"))
+	if err != nil || n <= 0 {
+		return 0
+	}
+	return n
+}
+
 func (c *Client) parseLink(raw string) (Row, bool) {
 	u, e := url.Parse(raw)
 	if e != nil || u.User != nil || u.Host != "" && !strings.EqualFold(u.Host, c.base.Host) {
@@ -191,7 +204,7 @@ func (c *Client) parseLink(raw string) (Row, bool) {
 	parts := strings.Split(strings.TrimSuffix(path, "/"), "/")
 	if len(parts) == 2 && parts[0] == "issues" {
 		id, e := strconv.Atoi(parts[1])
-		return Row{ID: id}, e == nil && id > 0
+		return Row{ID: id, Note: parseNoteFragment(u.Fragment)}, e == nil && id > 0
 	}
 	if len(parts) == 4 && parts[0] == "projects" && parts[2] == "wiki" && parts[3] != "" {
 		return Row{Title: parts[3], Kind: "Wiki", Project: parts[1], Wiki: parts[3]}, true

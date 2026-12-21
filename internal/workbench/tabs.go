@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	r "reddesk/internal/redmine"
@@ -29,6 +30,7 @@ type Tab struct {
 	Wiki          r.Wiki
 	Loading       bool
 	Err           string
+	PendingNote   int
 	DetailContext context.Context
 	detail        task
 }
@@ -194,6 +196,9 @@ func (m *Model) OpenRow(row r.Row, afterActive bool) *Tab {
 	}
 	key := TabKeyForRow(row)
 	if t := m.findTab(key); t != nil {
+		if row.Note > 0 {
+			t.PendingNote = row.Note
+		}
 		m.ActivateTab(key)
 		return t
 	}
@@ -202,10 +207,11 @@ func (m *Model) OpenRow(row r.Row, afterActive bool) *Tab {
 		kind = TabWiki
 	}
 	t := &Tab{
-		Key:   key,
-		Kind:  kind,
-		Title: titleForRow(row),
-		Row:   row,
+		Key:         key,
+		Kind:        kind,
+		Title:       titleForRow(row),
+		Row:         row,
+		PendingNote: row.Note,
 	}
 	m.insertTab(t, afterActive)
 	m.loadTab(t)
@@ -262,6 +268,49 @@ func (m *Model) loadTab(t *Tab) {
 			}
 			t.Issue = issue
 			m.CacheIssue(issue)
+			if t.Kind == TabIssue && issue.ID > 0 {
+				m.CacheUser(issue.Author.ID, issue.Author.Name, "")
+				m.CacheUser(issue.Assignee.ID, issue.Assignee.Name, "")
+				for _, w := range issue.Watchers {
+					m.CacheUser(w.ID, w.Name, "")
+				}
+				for _, j := range issue.Journals {
+					m.CacheUser(j.User.ID, j.User.Name, "")
+				}
+				if issue.Project.ID > 0 {
+					m.EnsureProjectUsers(issue.Project.ID)
+				}
+				var unknownIDs []int
+				for _, f := range issue.Fields {
+					fn := strings.TrimSpace(f.Name)
+					if fn != "指派给(多人)" && fn != "指派给（多人）" {
+						continue
+					}
+					switch val := f.Value.(type) {
+					case []any:
+						for _, el := range val {
+							if id, err := strconv.Atoi(strings.TrimSpace(fmt.Sprint(el))); err == nil && id > 0 && m.Users[id] == "" {
+								unknownIDs = append(unknownIDs, id)
+							}
+						}
+					case []string:
+						for _, s := range val {
+							if id, err := strconv.Atoi(strings.TrimSpace(s)); err == nil && id > 0 && m.Users[id] == "" {
+								unknownIDs = append(unknownIDs, id)
+							}
+						}
+					case string:
+						for _, part := range strings.Split(strings.NewReplacer("、", ",", "，", ",").Replace(val), ",") {
+							if id, err := strconv.Atoi(strings.TrimSpace(part)); err == nil && id > 0 && m.Users[id] == "" {
+								unknownIDs = append(unknownIDs, id)
+							}
+						}
+					}
+				}
+				if len(unknownIDs) > 0 {
+					m.EnsureUserIDs(unknownIDs)
+				}
+			}
 			t.Wiki = wiki
 			if t.Kind == TabIssue && issue.ID > 0 {
 				t.Row.Title = issue.Subject

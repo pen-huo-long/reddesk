@@ -60,6 +60,14 @@ func (*stub) IssueBriefs(_ context.Context, ids []int) map[int]r.IssueBrief {
 
 func (*stub) UserAvatar(context.Context, int, string) ([]byte, error) { return nil, nil }
 
+func (*stub) UsersByIDs(_ context.Context, ids []int) map[int]r.User {
+	out := make(map[int]r.User, len(ids))
+	for _, id := range ids {
+		out[id] = r.User{ID: id, Login: "user" + strconv.Itoa(id), Lastname: "成员", Firstname: strconv.Itoa(id)}
+	}
+	return out
+}
+
 func (*stub) TimeEntries(context.Context, string, string) ([]r.TimeEntry, error) {
 	return []r.TimeEntry{
 		{ID: 1, IssueID: 8042, Subject: "重连", Hours: 3.5, SpentOn: "2026-12-18"},

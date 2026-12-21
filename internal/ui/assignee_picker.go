@@ -17,6 +17,11 @@ func (m *model) resolveAssigneeName(id int, knownName string) string {
 	if id > 0 && id == m.UserID && strings.TrimSpace(m.Username) != "" {
 		return m.Username
 	}
+	if m.Users != nil {
+		if name := strings.TrimSpace(m.Users[id]); name != "" {
+			return name
+		}
+	}
 	for _, member := range m.ProjectCatalog.Members {
 		if member.ID == id && strings.TrimSpace(member.Name) != "" {
 			return member.Name

@@ -215,6 +215,8 @@ func (m *model) richContextFor(tab *workbench.Tab) richContext {
 		allowMarkdown: enableMarkdownSyntax,
 		issueRefs:     m.IssueRefs,
 		issueRefVer:   m.IssueRefVer,
+		userLogins:    m.UserLogins,
+		userVer:       m.UserVer,
 	}
 }
 
@@ -400,11 +402,28 @@ func (m *model) contentView(tab *workbench.Tab) {
 		if state.showActivity {
 			activityCount = len(x.Journals)
 		}
+		if tab.PendingNote > 0 {
+			state.targetNote = tab.PendingNote
+			state.highlightNote = tab.PendingNote
+			state.jumpToNote = 4
+			state.jumpToComments = 0
+			state.scrollToBottom = 0
+			state.noteTopY = 0
+			state.noteOffset = 0
+			// 若目标 note 为纯字段变更动态，自动展开动态确保可定位到
+			if tab.PendingNote >= 1 && tab.PendingNote <= len(x.Journals) {
+				if strings.TrimSpace(x.Journals[tab.PendingNote-1].Notes) == "" {
+					state.showActivity = true
+				}
+			}
+			tab.PendingNote = 0
+		}
 		// 统一单页布局：顶部提供「详情」「评论」快捷跳转按钮
 		components.Row(func() {
 			detailBtn := components.LabelButton("详情", "跳转详情").Ghost().Height(28).PadX(10)
 			if components.Hand(detailBtn).Clicked() {
 				state.jumpToComments = 0
+				state.jumpToNote = 0
 				state.scrollToBottom = 0
 				state.hasPending = true
 				state.pendingSubTab = "统一"
@@ -415,6 +434,7 @@ func (m *model) contentView(tab *workbench.Tab) {
 				cLabel = fmt.Sprintf("评论  %d", activityCount)
 			}
 			if components.Hand(components.LabelButton(cLabel, "跳转评论").Ghost().Height(28).PadX(10)).Clicked() {
+				state.jumpToNote = 0
 				state.jumpToComments = 3
 			}
 			v.Spacer()
@@ -424,6 +444,20 @@ func (m *model) contentView(tab *workbench.Tab) {
 		scroll := v.Scroll().Basis(0).Grow(1).FillWidth().AlwaysScrollbars().PadRight(12)
 		m.bindTabScroll(scroll, state, "统一", !tab.Loading)
 		if pst := scroll.ScrollState(); pst != nil {
+			if pst.Offset != state.lastUnifiedScroll {
+				diff := pst.Offset - state.lastUnifiedScroll
+				if diff < 0 {
+					diff = -diff
+				}
+				if diff > 0.5 {
+					for _, doc := range state.read.docs {
+						doc.hoveringLink = false
+						doc.hoverLinkID = 0
+						doc.hoverTarget = gfx.ID{}
+					}
+				}
+				state.lastUnifiedScroll = pst.Offset
+			}
 			if state.scrollToBottom > 0 {
 				if pst.Max() > 0 {
 					target := pst.Max()
@@ -431,6 +465,13 @@ func (m *model) contentView(tab *workbench.Tab) {
 					state.scrollOffset["统一"] = target
 				}
 				state.scrollToBottom--
+			} else if state.jumpToNote > 0 {
+				if state.noteOffset >= 0 && state.noteTopY > 0 {
+					target := min(max(state.noteOffset-12, 0), pst.Max())
+					pst.ScrollTo(target)
+					state.scrollOffset["统一"] = target
+				}
+				state.jumpToNote--
 			} else if state.jumpToComments > 0 {
 				if state.commentsOffset >= 0 && state.commentsTopY > 0 {
 					target := min(max(state.commentsOffset-8, 0), pst.Max())
@@ -442,7 +483,7 @@ func (m *model) contentView(tab *workbench.Tab) {
 		}
 		scroll.Draw(func(d *v.DrawContext) {
 			state.scrollTopY = d.Rect.Y
-			if state.scrollToBottom > 0 || state.jumpToComments > 0 {
+			if state.scrollToBottom > 0 || state.jumpToComments > 0 || state.jumpToNote > 0 {
 				d.Frame.RequestRelayout()
 			}
 		})
@@ -581,6 +622,12 @@ func (m *model) contentView(tab *workbench.Tab) {
 				})
 				m.rich(state, "描述", x.Description, rctx, x.Attachments)
 
+				// 2.5 检查列表（Redmine Checklists 插件数据）
+				if len(x.Checklists) > 0 {
+					v.Divider()
+					m.checklistsSection(x)
+				}
+
 				// 3. 附件区（默认收起，点击展开/收起单行条目列表）
 				if len(x.Attachments) > 0 {
 					v.Divider()
@@ -605,9 +652,9 @@ func (m *model) contentView(tab *workbench.Tab) {
 					}
 				}
 
-				// 4. 子任务与相关的问题（单行紧凑 6 列可选中列表）
+				// 4. 子任务与相关的问题（单行紧凑 6 列可选中列表，支持折叠且 >15 默认收起）
 				v.Divider()
-				m.relationsSection(x)
+				m.relationsSection(state, x)
 
 				// 5. 评论与动态区（直接接在详情下方）
 				v.Divider()
@@ -626,7 +673,7 @@ func (m *model) contentView(tab *workbench.Tab) {
 					v.TextField(&state.notes, "查找评论", "查找评论/作者/动态").Width(220)
 					v.Checkbox(&state.showActivity, fmt.Sprintf("展开动态 (%d)", len(x.Journals)))
 				})
-				m.historyList(state, x, rctx)
+				m.historyList(scroll, state, x, rctx)
 
 				// 6. 页面最底部评论输入区（默认折叠为入口条，点击展开编辑框）
 				draft := m.CommentDraft(x.ID)
@@ -774,7 +821,53 @@ func measureCompactRelLayoutWithCanvas(items []compactRelItem, canvas *gfx.Canva
 	return l
 }
 
-func (m *model) relationsSection(x *r.Issue) {
+func (m *model) checklistsSection(x *r.Issue) {
+	total, done := 0, 0
+	for _, it := range x.Checklists {
+		if it.Section {
+			continue
+		}
+		total++
+		if it.Done {
+			done++
+		}
+	}
+	v.Column().FillWidth().Background(theme.Faint).Radius(9).Pad(12).Gap(6).Children(func() {
+		components.Row(func() {
+			title := "检查列表"
+			if total > 0 {
+				title = fmt.Sprintf("检查列表 (%d/%d)", done, total)
+			}
+			components.Title(title)
+		})
+		for _, it := range x.Checklists {
+			if it.Section {
+				v.Text(it.Subject).FontSize(12).Bold().Color(theme.InkMuted).PadTop(4)
+				continue
+			}
+			v.Row().FillWidth().Items(v.Center).Gap(8).PadX(6).PadY(3).Children(func() {
+				if it.Done {
+					v.Text("☑").FontSize(14).Color(theme.Success).Shrink(0)
+					v.Wrap(it.Subject).Basis(0).Grow(1).Muted()
+				} else {
+					v.Text("☐").FontSize(14).Color(theme.InkMuted).Shrink(0)
+					v.Wrap(it.Subject).Basis(0).Grow(1)
+				}
+			})
+		}
+	})
+}
+
+func defaultSectionOpen(count int) bool {
+	return count <= 15
+}
+
+func (m *model) relationsSection(state *tabViewState, x *r.Issue) {
+	if state.relInitIssueID != x.ID {
+		state.relInitIssueID = x.ID
+		state.childrenOpen = defaultSectionOpen(len(x.Children))
+		state.relationsOpen = defaultSectionOpen(len(x.Relations))
+	}
 	children := make([]compactRelItem, 0, len(x.Children))
 	for _, ch := range x.Children {
 		children = append(children, m.buildCompactRelItem("子任务", ch.Tracker.Name, ch.ID, ch.Subject, ch.Status, ch.Assignee, ch.Progress))
@@ -794,28 +887,47 @@ func (m *model) relationsSection(x *r.Issue) {
 
 	v.Column().FillWidth().Background(theme.Faint).Radius(9).Pad(12).Gap(6).Children(func() {
 		components.Row(func() {
-			components.Title(fmt.Sprintf("子任务 (%d)", len(children)))
+			arrow := "▸"
+			if state.childrenOpen {
+				arrow = "▾"
+			}
+			if components.Hand(components.LabelButton(fmt.Sprintf("%s 子任务 (%d)", arrow, len(children)), "切换子任务").Ghost().Height(28).PadX(4)).Clicked() {
+				state.childrenOpen = !state.childrenOpen
+			}
 			v.Spacer()
 			if components.Hand(components.LabelButton("+ 新增", "添加子任务").Outline()).Clicked() {
 				m.OpenNewIssue(x)
 			}
 		})
-		if len(children) == 0 {
-			components.Small("无子任务")
-		} else {
-			for _, it := range children {
-				m.compactRelatedRow(it, layout, fmt.Sprintf("子任务 #%d", it.id))
+		if state.childrenOpen {
+			if len(children) == 0 {
+				components.Small("无子任务")
+			} else {
+				for _, it := range children {
+					m.compactRelatedRow(it, layout, fmt.Sprintf("子任务 #%d", it.id))
+				}
 			}
 		}
 	})
 
 	v.Column().FillWidth().Background(theme.Faint).Radius(9).Pad(12).Gap(6).Children(func() {
-		components.Title(fmt.Sprintf("相关的问题 (%d)", len(rels)))
-		if len(rels) == 0 {
-			components.Small("无相关任务")
-		} else {
-			for _, it := range rels {
-				m.compactRelatedRow(it, layout, fmt.Sprintf("%s #%d", relationLabel(it.relKind), it.id))
+		components.Row(func() {
+			arrow := "▸"
+			if state.relationsOpen {
+				arrow = "▾"
+			}
+			if components.Hand(components.LabelButton(fmt.Sprintf("%s 相关的问题 (%d)", arrow, len(rels)), "切换相关的问题").Ghost().Height(28).PadX(4)).Clicked() {
+				state.relationsOpen = !state.relationsOpen
+			}
+			v.Spacer()
+		})
+		if state.relationsOpen {
+			if len(rels) == 0 {
+				components.Small("无相关任务")
+			} else {
+				for _, it := range rels {
+					m.compactRelatedRow(it, layout, fmt.Sprintf("%s #%d", relationLabel(it.relKind), it.id))
+				}
 			}
 		}
 	})
@@ -877,9 +989,10 @@ func (m *model) compactRelatedRow(it compactRelItem, layout compactRelLayout, hi
 	}
 }
 
-func (m *model) historyList(state *tabViewState, x *r.Issue, rctx richContext) {
+func (m *model) historyList(scroll v.Box, state *tabViewState, x *r.Issue, rctx richContext) {
 	shown := 0
 	for i := 0; i < len(x.Journals); i++ {
+		noteNum := i + 1
 		j := x.Journals[i]
 		hasNote := strings.TrimSpace(j.Notes) != ""
 		if !state.showActivity && !hasNote {
@@ -907,26 +1020,42 @@ func (m *model) historyList(state *tabViewState, x *r.Issue, rctx richContext) {
 			continue
 		}
 		shown++
-		label := j.User.Name + "   ·   " + date(j.Created)
+		label := fmt.Sprintf("#note-%d  ·  %s   ·   %s", noteNum, j.User.Name, date(j.Created))
 		if j.Private {
 			label += "   ·   私有备注"
 		}
-		components.Row(func() {
-			v.Wrap(label).Bold().Color(theme.Accent).Basis(0).Grow(1)
-			if hasNote {
-				if components.Hand(components.LabelButton("引用", fmt.Sprintf("引用评论 %d", j.ID)).Ghost()).Clicked() {
-					m.QuoteJournal(x.ID, j.User.Name, j.Notes)
-					state.commentComposerOpen = true
-					state.scrollToBottom = 3
+		card := v.Column().FillWidth().Gap(6)
+		if state.highlightNote == noteNum {
+			card = card.Background(theme.Blue).Border(1, theme.Accent).Radius(7).PadX(10).PadY(8)
+		} else {
+			card = card.PadY(2)
+		}
+		if state.targetNote == noteNum {
+			card.Draw(func(d *v.DrawContext) {
+				state.noteTopY = d.Rect.Y
+				if cur := scroll.ScrollState(); cur != nil && state.scrollTopY > 0 {
+					state.noteOffset = cur.Offset + (d.Rect.Y - state.scrollTopY)
 				}
+			})
+		}
+		card.Children(func() {
+			components.Row(func() {
+				v.Wrap(label).Bold().Color(theme.Accent).Basis(0).Grow(1)
+				if hasNote {
+					if components.Hand(components.LabelButton("引用", fmt.Sprintf("引用评论 %d", j.ID)).Ghost()).Clicked() {
+						m.QuoteJournal(x.ID, j.User.Name, j.Notes)
+						state.commentComposerOpen = true
+						state.scrollToBottom = 3
+					}
+				}
+			})
+			if state.showActivity && text != "" {
+				v.Wrap(text).Muted().FillWidth()
+			}
+			if j.Notes != "" {
+				m.rich(state, fmt.Sprintf("评论 %d", i), j.Notes, rctx, x.Attachments)
 			}
 		})
-		if state.showActivity && text != "" {
-			v.Wrap(text).Muted().FillWidth()
-		}
-		if j.Notes != "" {
-			m.rich(state, fmt.Sprintf("评论 %d", i), j.Notes, rctx, x.Attachments)
-		}
 		v.Divider()
 	}
 	if shown == 0 {
