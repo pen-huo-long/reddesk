@@ -38,6 +38,7 @@ type updates struct {
 	currentVersion            string
 	allowInMock               bool
 	checkInterval             time.Duration
+	beforeInstall             func()
 }
 
 func (u *updates) supported() bool {
@@ -181,6 +182,9 @@ func (u *updates) install() {
 	u.status = "正在启动新版…"
 	if u.deb {
 		u.status = "请在系统窗口授权，安装完成后将重启…"
+	}
+	if u.beforeInstall != nil {
+		u.beforeInstall()
 	}
 	r, payload := u.release, u.payload
 	go func() {

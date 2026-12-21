@@ -33,11 +33,57 @@ func widgetPageSize(w store.Widget) int {
 	return min(max(n, 10), 25)
 }
 
+func widgetSortParam(sort string) string {
+	switch sort {
+	case "status":
+		return "status:asc,updated_on:desc,id:desc"
+	case "created_desc":
+		return "created_on:desc,id:desc"
+	case "created_asc":
+		return "created_on:asc,id:asc"
+	case "done_desc":
+		return "done_ratio:desc,updated_on:desc,id:desc"
+	case "done_asc":
+		return "done_ratio:asc,updated_on:desc,id:desc"
+	default:
+		return ""
+	}
+}
+
+func normalizeWidgetSort(sort string) string {
+	switch sort {
+	case "status", "created_desc", "created_asc", "done_desc", "done_asc":
+		return sort
+	default:
+		return ""
+	}
+}
+
+func normalizeWidgetStatuses(ids []int) []int {
+	if len(ids) == 0 {
+		return nil
+	}
+	var out []int
+	for _, id := range ids {
+		if id > 0 && !slices.Contains(out, id) {
+			out = append(out, id)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
 func (m *Model) widgetQuery(w store.Widget) (r.Query, string) {
 	var q r.Query
 	switch w.Kind {
 	case store.WidgetAssigned:
 		q = r.TodoQuery()
+		if statuses := normalizeWidgetStatuses(w.Statuses); len(statuses) > 0 {
+			q.Statuses = statuses
+		}
+		if s := widgetSortParam(w.Sort); s != "" {
+			q.Sort = s
+		}
 	case store.WidgetAuthored:
 		q = r.Query{Authored: true, Statuses: []int{-1}}
 	case store.WidgetWatched:
@@ -339,6 +385,21 @@ func (m *Model) RemoveWidget(id string) bool {
 	}
 	next := slices.Delete(slices.Clone(m.Widgets), idx, idx+1)
 	return m.SaveWidgets(next)
+}
+
+func (m *Model) UpdateWidgetFilter(id, sort string, statuses []int) bool {
+	idx := slices.IndexFunc(m.Widgets, func(item store.Widget) bool { return item.ID == id })
+	if idx < 0 {
+		return false
+	}
+	next := slices.Clone(m.Widgets)
+	next[idx].Sort = normalizeWidgetSort(sort)
+	next[idx].Statuses = normalizeWidgetStatuses(statuses)
+	if !m.SaveWidgets(next) {
+		return false
+	}
+	m.RefreshWidget(id)
+	return true
 }
 
 func (m *Model) MoveWidget(id string, delta int) bool {

@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -923,10 +924,50 @@ func (st *mockState) serve(w http.ResponseWriter, req *http.Request) {
 		rows := []object{}
 		key := "issues"
 		if path == "issues.json" {
+			var matched []*mockIssue
 			for _, x := range st.issues {
 				if x.matches(q) {
-					rows = append(rows, x.json())
+					matched = append(matched, x)
 				}
+			}
+			sortParam := strings.ToLower(strings.TrimSpace(q.Get("sort")))
+			statusRank := func(statusID int) int {
+				switch statusID {
+				case 2: // 新建
+					return 0
+				case 1: // 处理中
+					return 1
+				default: // 已关闭
+					return 2
+				}
+			}
+			slices.SortStableFunc(matched, func(a, b *mockIssue) int {
+				switch {
+				case strings.HasPrefix(sortParam, "status:asc"):
+					if d := statusRank(a.status) - statusRank(b.status); d != 0 {
+						return d
+					}
+				case strings.HasPrefix(sortParam, "created_on:asc"):
+					if a.created != b.created {
+						return strings.Compare(a.created, b.created)
+					}
+				case strings.HasPrefix(sortParam, "created_on:desc"):
+					if a.created != b.created {
+						return strings.Compare(b.created, a.created)
+					}
+				case strings.HasPrefix(sortParam, "done_ratio:desc"):
+					if a.progress != b.progress {
+						return b.progress - a.progress
+					}
+				case strings.HasPrefix(sortParam, "done_ratio:asc"):
+					if a.progress != b.progress {
+						return a.progress - b.progress
+					}
+				}
+				return b.id - a.id
+			})
+			for _, x := range matched {
+				rows = append(rows, x.json())
 			}
 		} else {
 			key = "results"
@@ -957,6 +998,10 @@ func (st *mockState) serve(w http.ResponseWriter, req *http.Request) {
 			if l, err := strconv.Atoi(q.Get("limit")); err == nil && l > 0 {
 				limit = l
 			}
+		} else if path == "issues.json" && q.Get("sort") != "" {
+			if l, err := strconv.Atoi(q.Get("limit")); err == nil && l > 0 {
+				limit = l
+			}
 		}
 		write(object{key: rows[off:min(off+limit, len(rows))], "offset": off, "total_count": len(rows), "limit": limit})
 	default:
@@ -974,6 +1019,10 @@ func (st *mockState) serve(w http.ResponseWriter, req *http.Request) {
 			}
 		}
 		for _, x := range st.issues {
+			if path == fmt.Sprintf("issues/%d/checklists.json", x.id) {
+				write(object{"checklists": x.checklists})
+				return
+			}
 			if path == fmt.Sprintf("issues/%d.json", x.id) {
 				write(object{"issue": x.json()})
 				return

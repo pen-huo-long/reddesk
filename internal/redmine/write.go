@@ -531,35 +531,120 @@ func (c *Client) CreateTimeEntry(ctx context.Context, req CreateTimeEntryRequest
 	}, nil
 }
 
+func (c *Client) readChecklistDone(ctx context.Context, issueID, itemID int) (done bool, ok bool) {
+	if issueID <= 0 || itemID <= 0 {
+		return false, false
+	}
+	var cd struct {
+		Checklists []ChecklistItem `json:"checklists"`
+	}
+	if err := c.get(ctx, fmt.Sprintf("issues/%d/checklists.json", issueID), nil, &cd); err == nil {
+		for _, it := range cd.Checklists {
+			if it.ID == itemID {
+				return it.Done, true
+			}
+		}
+	}
+	var d struct {
+		Issue Issue `json:"issue"`
+	}
+	if err := c.get(ctx, fmt.Sprintf("issues/%d.json", issueID), url.Values{"include": {"checklists"}}, &d); err == nil {
+		for _, it := range d.Issue.Checklists {
+			if it.ID == itemID {
+				return it.Done, true
+			}
+		}
+	}
+	return false, false
+}
+
+func (c *Client) doChecklistForm(ctx context.Context, method, path string, done bool) error {
+	val := "false"
+	if done {
+		val = "true"
+	}
+	form := url.Values{"is_done": {val}}.Encode()
+	u := c.base.JoinPath(path)
+	u.RawQuery = form
+	req, err := http.NewRequestWithContext(ctx, method, u.String(), strings.NewReader(form))
+	if err != nil {
+		return errors.New("无效请求")
+	}
+	req.Header.Set("X-Redmine-API-Key", c.key)
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	res, err := c.http.Do(req)
+	if err != nil {
+		return c.mapTransportErr(ctx, err)
+	}
+	defer res.Body.Close()
+	if res.StatusCode >= 200 && res.StatusCode < 300 {
+		return nil
+	}
+	return Status(res.StatusCode)
+}
+
 // ToggleChecklistItem 切换检查列表项勾选状态。
-// 优先调用 Redmine Checklists 插件独立端点 PUT checklists/{id}.json，404/405 时回退工单更新接口。
-func (c *Client) ToggleChecklistItem(ctx context.Context, issueID, itemID int, done bool) error {
+// 按多种 Redmine Checklists 插件兼容端点依次尝试，并在每次 2xx 后回读校验实际状态是否已落库。
+func (c *Client) ToggleChecklistItem(ctx context.Context, issueID, itemID int, subject string, done bool) error {
 	if itemID <= 0 {
 		return errors.New("无效检查项编号")
 	}
-	payload := map[string]any{
-		"checklist": map[string]any{
-			"is_done": done,
+	subject = strings.TrimSpace(subject)
+	checklistPayload := map[string]any{"is_done": done}
+	issueItemPayload := map[string]any{"id": itemID, "is_done": done}
+	if subject != "" {
+		checklistPayload["subject"] = subject
+		issueItemPayload["subject"] = subject
+	}
+	attempts := []func() error{
+		func() error {
+			return c.doJSON(ctx, http.MethodPut, fmt.Sprintf("checklists/%d.json", itemID), map[string]any{
+				"checklist": checklistPayload,
+			}, nil)
+		},
+		func() error {
+			return c.doChecklistForm(ctx, http.MethodPut, fmt.Sprintf("checklists/done/%d", itemID), done)
+		},
+		func() error {
+			return c.doChecklistForm(ctx, http.MethodPut, fmt.Sprintf("checklists/%d/done", itemID), done)
+		},
+		func() error {
+			if issueID <= 0 {
+				return Status(http.StatusNotFound)
+			}
+			return c.doJSON(ctx, http.MethodPut, fmt.Sprintf("issues/%d.json", issueID), map[string]any{
+				"issue": map[string]any{
+					"checklists_attributes": []map[string]any{issueItemPayload},
+				},
+			}, nil)
 		},
 	}
-	err := c.doJSON(ctx, http.MethodPut, fmt.Sprintf("checklists/%d.json", itemID), payload, nil)
-	if err == nil {
-		return nil
-	}
-	if (errors.Is(err, Status(http.StatusNotFound)) || errors.Is(err, Status(http.StatusMethodNotAllowed))) && issueID > 0 {
-		fallback := map[string]any{
-			"issue": map[string]any{
-				"checklists_attributes": []map[string]any{
-					{
-						"id":      itemID,
-						"is_done": done,
-					},
-				},
-			},
+	var lastErr error
+	anyOK := false
+	sawMismatch := false
+	for _, attempt := range attempts {
+		err := attempt()
+		if err != nil {
+			if errors.Is(err, Status(http.StatusUnauthorized)) {
+				return err
+			}
+			lastErr = err
+			continue
 		}
-		return c.doJSON(ctx, http.MethodPut, fmt.Sprintf("issues/%d.json", issueID), fallback, nil)
+		anyOK = true
+		actual, ok := c.readChecklistDone(ctx, issueID, itemID)
+		if !ok || actual == done {
+			return nil
+		}
+		sawMismatch = true
 	}
-	return err
+	if sawMismatch || anyOK {
+		return errors.New("检查项未能写入服务器，请检查插件权限或服务端接口")
+	}
+	if lastErr != nil {
+		return lastErr
+	}
+	return errors.New("检查项更新失败")
 }
 
 var validRelationTypes = map[string]bool{

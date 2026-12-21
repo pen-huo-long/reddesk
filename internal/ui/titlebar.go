@@ -1112,7 +1112,7 @@ func (m *model) titlebar() {
 			if label == "" {
 				label = "当前用户"
 			}
-			menu.Label(label + " · 预览版")
+			menu.Label(label)
 			menu.Separator()
 			if menu.Item("设置").Clicked() {
 				m.updates.modalOpen = false

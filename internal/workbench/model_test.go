@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -154,7 +155,7 @@ func (*stub) FetchIssuePageMeta(context.Context, int) (r.IssuePageMeta, error) {
 	return r.IssuePageMeta{}, nil
 }
 
-func (*stub) ToggleChecklistItem(context.Context, int, int, bool) error {
+func (*stub) ToggleChecklistItem(context.Context, int, int, string, bool) error {
 	return nil
 }
 
@@ -869,5 +870,45 @@ func TestWidgetPaginationAndDedup(t *testing.T) {
 	if ws.LoadingMore || ws.More || len(ws.Rows) != 2 || ws.Rows[0].ID != 1 || ws.Rows[1].ID != 2 {
 		t.Fatalf("expected deduped 2 rows after LoadMoreWidget, got loadingMore=%v more=%v rows=%+v",
 			ws.LoadingMore, ws.More, ws.Rows)
+	}
+}
+
+func TestUpdateWidgetFilterAndRestoreTabs(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	m, take := setup(t)
+	m.UserID = 1
+	m.Base = "https://example.invalid/redmine"
+	m.Widgets = []store.Widget{{ID: "assigned", Kind: store.WidgetAssigned, Title: "指派给我的问题", ColSpan: 6, RowSpan: 4}}
+	if !m.UpdateWidgetFilter("assigned", "status", []int{2, 1, 2}) {
+		t.Fatal("UpdateWidgetFilter failed")
+	}
+	take()()
+	if m.Widgets[0].Sort != "status" || !slices.Equal(m.Widgets[0].Statuses, []int{1, 2}) {
+		t.Fatalf("unexpected normalized widget filter: %+v", m.Widgets[0])
+	}
+	q, errMsg := m.widgetQuery(m.Widgets[0])
+	if errMsg != "" || q.Sort != "status:asc,updated_on:desc,id:desc" || !slices.Equal(q.Statuses, []int{1, 2}) {
+		t.Fatalf("unexpected widgetQuery: q=%+v err=%q", q, errMsg)
+	}
+	// 保存并恢复更新重启标签页
+	m.OpenDashboard()
+	t1 := m.OpenRow(r.Row{ID: 8042, Title: "示例一"}, false)
+	t1.Pinned = true
+	m.OpenRow(r.Row{ID: 8031, Title: "示例二"}, false)
+	m.ActivateTab("issue:8042")
+	if err := m.SaveTabsForUpdate(); err != nil {
+		t.Fatalf("SaveTabsForUpdate failed: %v", err)
+	}
+	m2, _ := setup(t)
+	m2.UserID = 1
+	m2.Base = m.Base
+	m2.Tabs = nil
+	m2.OpenDashboard()
+	m2.restoreUpdateTabs(m.Base, 1)
+	if m2.ActiveKey != "issue:8042" || len(m2.Tabs) < 3 {
+		t.Fatalf("expected restored tabs active=issue:8042, got active=%q tabs=%d", m2.ActiveKey, len(m2.Tabs))
+	}
+	if tab := m2.findTab("issue:8042"); tab == nil || !tab.Pinned {
+		t.Fatalf("expected issue:8042 pinned after restore: %+v", tab)
 	}
 }

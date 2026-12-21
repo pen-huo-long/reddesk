@@ -138,6 +138,10 @@ type model struct {
 	msgLastText          string
 	msgShownAt           time.Duration
 	msgShownPage         string
+	winState             store.WindowState
+	persistWindow        bool
+	widgetSettingsID     string
+	widgetSettingsOpen   bool
 }
 
 func Run(base, key string, fixture *r.Client) error {
@@ -167,21 +171,62 @@ func config(ctx context.Context, base, key string, fixture *r.Client) app.Config
 	if base == "" && key == "" && fixture == nil {
 		m.restore = true
 	}
-	m.updates = &updates{ctx: ctx, post: delivery.Post}
+	m.updates = &updates{
+		ctx:  ctx,
+		post: delivery.Post,
+		beforeInstall: func() {
+			m.saveWindowState()
+			_ = m.SaveTabsForUpdate()
+		},
+	}
+	ws := store.DefaultWindowState()
+	if fixture == nil {
+		ws = store.LoadWindowState()
+		m.persistWindow = true
+	}
+	m.winState = ws
 	savedDark := updater.Load().DarkMode
 	theme.Apply(savedDark)
 	m.darkMode = savedDark
 	m.gfxTheme = theme.GfxTheme()
 	page := v.NewPage(v.PageConfig{View: m.page, Theme: &m.gfxTheme})
+	var origin *gfx.Point
+	if ws.HasOrigin {
+		pt := gfx.Point{X: ws.X, Y: ws.Y}
+		origin = &pt
+	}
 	return desktop.Configure(page, app.Config{
 		Title:          buildinfo.Title,
-		Width:          1280,
-		Height:         850,
-		MinWidth:       960,
-		MinHeight:      640,
+		Width:          ws.Width,
+		Height:         ws.Height,
+		Origin:         origin,
+		Maximized:      ws.Maximized,
+		MinWidth:       store.MinWindowWidth,
+		MinHeight:      store.MinWindowHeight,
 		WindowMode:     app.WindowCustomTitlebar,
 		TitlebarHeight: titlebarHeight,
-		ClearColor:     app.Color{Red: float64(theme.White.Red), Green: float64(theme.White.Green), Blue: float64(theme.White.Blue), Alpha: 1},
+		OnFrameChange: func(frame gfx.Rect) {
+			if !m.winState.Maximized && frame.Width >= store.MinWindowWidth && frame.Height >= store.MinWindowHeight {
+				m.winState.HasOrigin = true
+				m.winState.X = frame.X
+				m.winState.Y = frame.Y
+				m.winState.Width = int(frame.Width)
+				m.winState.Height = int(frame.Height)
+			}
+		},
+		OnResize: func(size gfx.Size) {
+			if !m.winState.Maximized && size.Width >= store.MinWindowWidth && size.Height >= store.MinWindowHeight {
+				m.winState.Width = int(size.Width)
+				m.winState.Height = int(size.Height)
+			}
+		},
+		OnMaximize: func(maximized bool) {
+			m.winState.Maximized = maximized
+		},
+		OnClosed: func() {
+			m.saveWindowState()
+		},
+		ClearColor: app.Color{Red: float64(theme.White.Red), Green: float64(theme.White.Green), Blue: float64(theme.White.Blue), Alpha: 1},
 		WindowControls: func() app.WindowControlsStyle {
 			if theme.Dark {
 				return app.WindowControlsStyle{
@@ -202,6 +247,13 @@ func config(ctx context.Context, base, key string, fixture *r.Client) app.Config
 		},
 		Delivery: delivery,
 	})
+}
+
+func (m *model) saveWindowState() {
+	if !m.persistWindow {
+		return
+	}
+	_ = store.SaveWindowState(m.winState)
 }
 
 func (m *model) setDarkMode(dark, save bool) {

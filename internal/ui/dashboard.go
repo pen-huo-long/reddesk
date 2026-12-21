@@ -528,6 +528,19 @@ func hasWidget(items []store.Widget, id string) bool {
 	return false
 }
 
+var widgetSettingsIcon = gfx.Icon{ViewBox: 24, Stroke: 1.9, Cap: gfx.CapRound, Join: gfx.JoinRound, Commands: []gfx.PathCommand{
+	gfx.MoveTo(12, 8.5), gfx.QuadTo(15.5, 8.5, 15.5, 12), gfx.QuadTo(15.5, 15.5, 12, 15.5),
+	gfx.QuadTo(8.5, 15.5, 8.5, 12), gfx.QuadTo(8.5, 8.5, 12, 8.5),
+	gfx.MoveTo(12, 2.5), gfx.LineTo(12, 5.2),
+	gfx.MoveTo(12, 18.8), gfx.LineTo(12, 21.5),
+	gfx.MoveTo(2.5, 12), gfx.LineTo(5.2, 12),
+	gfx.MoveTo(18.8, 12), gfx.LineTo(21.5, 12),
+	gfx.MoveTo(5.3, 5.3), gfx.LineTo(7.2, 7.2),
+	gfx.MoveTo(16.8, 16.8), gfx.LineTo(18.7, 18.7),
+	gfx.MoveTo(18.7, 5.3), gfx.LineTo(16.8, 7.2),
+	gfx.MoveTo(7.2, 16.8), gfx.LineTo(5.3, 18.7),
+}}
+
 func (m *model) widgetCardBox(w store.Widget, x, y, width, height float32) {
 	ws := m.WidgetState(w.ID)
 	card := v.Column().Size(width, height).Self(v.Start).MarginLeft(x).MarginTop(y).
@@ -543,6 +556,45 @@ func (m *model) widgetCardBox(w store.Widget, x, y, width, height float32) {
 			}
 			v.Spacer()
 			if !m.customizeOpen {
+				if w.Kind == store.WidgetAssigned {
+					hasFilter := w.Sort != "" || len(w.Statuses) > 0
+					isOpen := m.widgetSettingsOpen && m.widgetSettingsID == w.ID
+					btnBg := gfx.Color{}
+					btnHover := theme.Hover
+					iconColor := theme.InkMuted
+					if hasFilter || isOpen {
+						btnBg = theme.Blue
+						btnHover = theme.BlueHover
+						iconColor = theme.Accent
+					}
+					setBtn := components.Hoverable(
+						v.ButtonBase("设置 "+w.Title).Size(26, 26).Radius(6).Background(btnBg).Tooltip("排序与状态筛选"),
+						btnHover, theme.Press,
+					).Children(func() {
+						v.Row().Fill().Items(v.Center).Justify(v.Center).Children(func() {
+							v.Icon(widgetSettingsIcon).Size(14, 14).Color(iconColor)
+						})
+					})
+					if setBtn.Clicked() {
+						if isOpen {
+							m.widgetSettingsOpen = false
+						} else {
+							m.widgetSettingsID = w.ID
+							m.widgetSettingsOpen = true
+						}
+					}
+					if m.widgetSettingsID == w.ID && m.widgetSettingsOpen {
+						v.Popover(setBtn, &m.widgetSettingsOpen, v.PopoverSpec{
+							Align:   v.End,
+							Width:   288,
+							Padding: 12,
+							Offset:  4,
+							Instant: true,
+						}, func() {
+							m.widgetSettingsContent(w)
+						})
+					}
+				}
 				refreshBtn := components.Hoverable(
 					v.ButtonBase("刷新 "+w.Title).Size(26, 26).Radius(6).Disabled(ws.Busy).Tooltip("刷新"),
 					theme.Hover, theme.Press,
@@ -604,6 +656,104 @@ func (m *model) widgetCardBox(w store.Widget, x, y, width, height float32) {
 				m.LoadMoreWidget(w.ID)
 			}
 		}
+	})
+}
+
+func (m *model) widgetSettingsContent(w store.Widget) {
+	type sortOpt struct {
+		key   string
+		label string
+	}
+	sortOpts := []sortOpt{
+		{"", "最近更新"},
+		{"status", "状态顺序"},
+		{"created_desc", "创建时间 ↓"},
+		{"created_asc", "创建时间 ↑"},
+		{"done_desc", "完成度 ↓"},
+		{"done_asc", "完成度 ↑"},
+	}
+	v.Column().FillWidth().Gap(10).Children(func() {
+		v.Row().FillWidth().Items(v.Center).Children(func() {
+			v.Text("排序方式").FontSize(12).Bold().Color(theme.InkMuted)
+			v.Spacer()
+			if w.Sort != "" || len(w.Statuses) > 0 {
+				if components.Hand(components.LabelButton("重置默认", "重置待办筛选").Ghost().Height(22).PadX(6)).Clicked() {
+					m.UpdateWidgetFilter(w.ID, "", nil)
+				}
+			}
+		})
+		for i := 0; i < len(sortOpts); i += 2 {
+			v.Row().FillWidth().Gap(6).Children(func() {
+				for j := range 2 {
+					if i+j >= len(sortOpts) {
+						return
+					}
+					opt := sortOpts[i+j]
+					selected := w.Sort == opt.key
+					bg := theme.Faint
+					fg := theme.Text
+					hoverBg := theme.Hover
+					border := theme.Border
+					if selected {
+						bg = theme.Blue
+						fg = theme.Accent
+						hoverBg = theme.BlueHover
+						border = theme.Accent
+					}
+					btn := components.Hoverable(
+						v.ButtonBase("排序 "+opt.label).Basis(0).Grow(1).Height(28).Radius(6).Background(bg).Border(1, border),
+						hoverBg, theme.Press,
+					).Children(func() {
+						v.Text(opt.label).FontSize(12).Color(fg)
+					})
+					if btn.Clicked() {
+						m.UpdateWidgetFilter(w.ID, opt.key, w.Statuses)
+					}
+				}
+			})
+		}
+		v.Divider()
+		v.Column().FillWidth().Gap(6).Children(func() {
+			components.Small("状态筛选（多选，不选则显示全部未关闭）")
+			if len(m.Catalog.Statuses) == 0 {
+				components.Small("正在读取状态列表…")
+				return
+			}
+			v.Flow().FillWidth().Gap(6).Children(func() {
+				for _, st := range m.Catalog.Statuses {
+					checked := slices.Contains(w.Statuses, st.ID)
+					bg := theme.Faint
+					fg := theme.Text
+					border := theme.Border
+					mark := "☐ "
+					if checked {
+						bg = theme.Blue
+						fg = theme.Accent
+						border = theme.Accent
+						mark = "☑ "
+					}
+					btn := components.Hoverable(
+						v.ButtonBase("筛选状态 "+st.Name).Height(26).PadX(8).Radius(6).Background(bg).Border(1, border),
+						theme.BlueHover, theme.Press,
+					).Children(func() {
+						v.Text(mark + st.Name).FontSize(12).Color(fg)
+					})
+					if btn.Clicked() {
+						var next []int
+						if checked {
+							for _, id := range w.Statuses {
+								if id != st.ID {
+									next = append(next, id)
+								}
+							}
+						} else {
+							next = append(slices.Clone(w.Statuses), st.ID)
+						}
+						m.UpdateWidgetFilter(w.ID, w.Sort, next)
+					}
+				}
+			})
+		})
 	})
 }
 

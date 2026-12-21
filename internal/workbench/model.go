@@ -51,7 +51,7 @@ type reader interface {
 	CreateTimeEntry(context.Context, r.CreateTimeEntryRequest) (r.TimeEntry, error)
 	UpdateWiki(context.Context, r.UpdateWikiRequest) error
 	FetchIssuePageMeta(context.Context, int) (r.IssuePageMeta, error)
-	ToggleChecklistItem(context.Context, int, int, bool) error
+	ToggleChecklistItem(context.Context, int, int, string, bool) error
 	CreateRelation(context.Context, int, int, string) (r.Relation, error)
 }
 
@@ -304,6 +304,78 @@ func (m *Model) RestoreSession() {
 	}()
 }
 
+func (m *Model) SaveTabsForUpdate() error {
+	if !m.Connected() || m.UserID <= 0 {
+		return nil
+	}
+	base := m.Base
+	if m.fixture != nil && base == "" {
+		base = "mock"
+	}
+	saved := make([]store.SavedTab, 0, len(m.Tabs))
+	for _, t := range m.Tabs {
+		st := store.SavedTab{
+			Key:    t.Key,
+			Title:  t.Title,
+			Row:    t.Row,
+			Pinned: t.Pinned,
+		}
+		switch t.Kind {
+		case TabDashboard:
+			st.Kind = "dashboard"
+		case TabIssue:
+			if t.Row.ID <= 0 {
+				continue
+			}
+			st.Kind = "issue"
+			st.Row = t.Row
+		case TabWiki:
+			if t.Row.Project == "" || t.Row.Wiki == "" {
+				continue
+			}
+			st.Kind = "wiki"
+			st.Row = t.Row
+		default:
+			continue
+		}
+		saved = append(saved, st)
+	}
+	return store.SaveUpdateTabs(base, m.UserID, m.ActiveKey, saved)
+}
+
+func (m *Model) restoreUpdateTabs(base string, userID int) {
+	snap, ok := store.ConsumeUpdateTabs(base, userID)
+	if !ok {
+		return
+	}
+	for _, st := range snap.Tabs {
+		switch st.Kind {
+		case "issue":
+			if st.Row.ID > 0 {
+				t := m.OpenRow(st.Row, false)
+				if t != nil {
+					t.Pinned = st.Pinned
+				}
+			}
+		case "wiki":
+			if st.Row.Project != "" && st.Row.Wiki != "" {
+				t := m.OpenRow(st.Row, false)
+				if t != nil {
+					t.Pinned = st.Pinned
+				}
+			}
+		}
+	}
+	switch {
+	case snap.ActiveKey == SearchKey:
+		m.OpenSearch()
+	case snap.ActiveKey != "" && m.findTab(snap.ActiveKey) != nil:
+		m.ActivateTab(snap.ActiveKey)
+	default:
+		m.OpenDashboard()
+	}
+}
+
 func (m *Model) Logout(msg string) {
 	saved := m.saved
 	m.Disconnect(msg)
@@ -411,6 +483,7 @@ func (m *Model) login(restoring bool) {
 			m.Query = r.Query{}
 			m.Applied = r.Query{}
 			m.OpenDashboard()
+			m.restoreUpdateTabs(base, u.ID)
 			m.RefreshAllWidgets()
 		})
 		if err != nil {

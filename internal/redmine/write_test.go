@@ -206,13 +206,23 @@ func TestMembersPaginationTrackerFieldsAndCustomFieldWrite(t *testing.T) {
 }
 
 func TestToggleChecklistAndCreateRelation(t *testing.T) {
-	var checklistFallbackHit, relationHit bool
+	var checklistFallbackHit, formHit, relationHit bool
+	serverDone := false
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		switch {
 		case req.Method == http.MethodPut && req.URL.Path == "/prefix/checklists/9.json":
 			w.WriteHeader(http.StatusNotFound)
+		case req.Method == http.MethodPut && req.URL.Path == "/prefix/checklists/done/9":
+			formHit = true
+			if req.URL.Query().Get("is_done") == "true" {
+				serverDone = true
+			}
+			w.WriteHeader(http.StatusOK)
+		case req.Method == http.MethodGet && req.URL.Path == "/prefix/issues/42/checklists.json":
+			_, _ = w.Write([]byte(`{"checklists":[{"id":9,"subject":"item","is_done":` + map[bool]string{true: "true", false: "false"}[serverDone] + `}]}`))
 		case req.Method == http.MethodPut && req.URL.Path == "/prefix/issues/42.json":
 			checklistFallbackHit = true
+			serverDone = true
 			w.WriteHeader(http.StatusNoContent)
 		case req.Method == http.MethodPost && req.URL.Path == "/prefix/issues/42/relations.json":
 			relationHit = true
@@ -228,11 +238,52 @@ func TestToggleChecklistAndCreateRelation(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := &Client{base: base, key: "k", http: srv.Client()}
-	if err := c.ToggleChecklistItem(t.Context(), 42, 9, true); err != nil {
-		t.Fatalf("ToggleChecklistItem fallback failed: %v", err)
+	if err := c.ToggleChecklistItem(t.Context(), 42, 9, "item", true); err != nil {
+		t.Fatalf("ToggleChecklistItem form fallback failed: %v", err)
 	}
-	if !checklistFallbackHit {
-		t.Fatal("expected checklist 404 fallback to PUT issues/{id}.json")
+	if !formHit || !serverDone {
+		t.Fatalf("expected checklists/done/{id} hit and updated state, formHit=%v serverDone=%v", formHit, serverDone)
+	}
+	// 场景 2：前三个端点返回 200 但服务端静默未更新，回读发现不一致后应继续回退 PUT issues/{id}.json
+	serverDone = false
+	silentSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		switch {
+		case req.Method == http.MethodPut && req.URL.Path == "/prefix/checklists/9.json":
+			w.WriteHeader(http.StatusOK) // 静默未落库
+		case req.Method == http.MethodPut && (req.URL.Path == "/prefix/checklists/done/9" || req.URL.Path == "/prefix/checklists/9/done"):
+			w.WriteHeader(http.StatusOK) // 静默未落库
+		case req.Method == http.MethodPut && req.URL.Path == "/prefix/issues/42.json":
+			checklistFallbackHit = true
+			serverDone = true
+			w.WriteHeader(http.StatusNoContent)
+		case req.Method == http.MethodGet && req.URL.Path == "/prefix/issues/42/checklists.json":
+			_, _ = w.Write([]byte(`{"checklists":[{"id":9,"subject":"item","is_done":` + map[bool]string{true: "true", false: "false"}[serverDone] + `}]}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer silentSrv.Close()
+	sBase, _ := url.Parse(silentSrv.URL + "/prefix")
+	sc := &Client{base: sBase, key: "k", http: silentSrv.Client()}
+	if err := sc.ToggleChecklistItem(t.Context(), 42, 9, "item", true); err != nil {
+		t.Fatalf("ToggleChecklistItem silent-ignore fallback failed: %v", err)
+	}
+	if !checklistFallbackHit || !serverDone {
+		t.Fatal("expected fallback to PUT issues/{id}.json after silent mismatch")
+	}
+	// 场景 3：所有端点都返回 200 但回读仍未变化，必须报错而非假成功
+	noopSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Method == http.MethodGet && req.URL.Path == "/prefix/issues/42/checklists.json" {
+			_, _ = w.Write([]byte(`{"checklists":[{"id":9,"subject":"item","is_done":false}]}`))
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer noopSrv.Close()
+	nBase, _ := url.Parse(noopSrv.URL + "/prefix")
+	nc := &Client{base: nBase, key: "k", http: noopSrv.Client()}
+	if err := nc.ToggleChecklistItem(t.Context(), 42, 9, "item", true); err == nil {
+		t.Fatal("expected error when server ignores all checklist update attempts")
 	}
 	rel, err := c.CreateRelation(t.Context(), 42, 99, "blocks")
 	if err != nil {

@@ -2,7 +2,7 @@ package store
 
 import (
 	"os"
-	"slices"
+	"reflect"
 	"testing"
 )
 
@@ -17,7 +17,7 @@ func TestWorkspaceIsolationAndDefaults(t *testing.T) {
 		t.Fatal("workspace file collision")
 	}
 	items, err := a.Load()
-	if err != nil || !slices.Equal(items, DefaultWidgets()) {
+	if err != nil || !reflect.DeepEqual(items, DefaultWidgets()) {
 		t.Fatalf("default widgets = %+v, err=%v", items, err)
 	}
 	custom := []Widget{
@@ -33,11 +33,11 @@ func TestWorkspaceIsolationAndDefaults(t *testing.T) {
 	}
 	got, err := a.Load()
 	want := NormalizeWidgets(custom)
-	if err != nil || !slices.Equal(got, want) {
+	if err != nil || !reflect.DeepEqual(got, want) {
 		t.Fatalf("loaded = %+v, want %+v, err=%v", got, want, err)
 	}
 	other, err := b.Load()
-	if err != nil || !slices.Equal(other, DefaultWidgets()) {
+	if err != nil || !reflect.DeepEqual(other, DefaultWidgets()) {
 		t.Fatalf("other user = %+v, err=%v", other, err)
 	}
 }

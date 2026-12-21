@@ -28,15 +28,17 @@ const (
 )
 
 type Widget struct {
-	ID      string     `json:"id"`
-	Kind    WidgetKind `json:"kind"`
-	Title   string     `json:"title"`
-	Preset  string     `json:"preset,omitempty"`
-	Limit   int        `json:"limit,omitempty"`
-	Col     int        `json:"col"`
-	Row     int        `json:"row"`
-	ColSpan int        `json:"col_span,omitempty"`
-	RowSpan int        `json:"row_span,omitempty"`
+	ID       string     `json:"id"`
+	Kind     WidgetKind `json:"kind"`
+	Title    string     `json:"title"`
+	Preset   string     `json:"preset,omitempty"`
+	Limit    int        `json:"limit,omitempty"`
+	Sort     string     `json:"sort,omitempty"`     // "", "status", "created_desc", "created_asc", "done_desc", "done_asc"
+	Statuses []int      `json:"statuses,omitempty"` // 空表示全部未关闭状态；非空为复选的状态 ID 列表
+	Col      int        `json:"col"`
+	Row      int        `json:"row"`
+	ColSpan  int        `json:"col_span,omitempty"`
+	RowSpan  int        `json:"row_span,omitempty"`
 }
 
 func DefaultSpan(kind WidgetKind) (colSpan, rowSpan int) {

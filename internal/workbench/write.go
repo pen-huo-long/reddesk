@@ -1779,10 +1779,12 @@ func (m *Model) ToggleChecklist(issueID, itemID int, done bool) {
 	}
 	prevIdx := -1
 	prevDone := false
+	subject := ""
 	for i := range tab.Issue.Checklists {
 		if tab.Issue.Checklists[i].ID == itemID {
 			prevIdx = i
 			prevDone = tab.Issue.Checklists[i].Done
+			subject = tab.Issue.Checklists[i].Subject
 			tab.Issue.Checklists[i].Done = done
 			break
 		}
@@ -1794,7 +1796,13 @@ func (m *Model) ToggleChecklist(issueID, itemID int, done bool) {
 	ctx := m.ctx
 	post := m.post
 	go func() {
-		err := c.ToggleChecklistItem(ctx, issueID, itemID, done)
+		err := c.ToggleChecklistItem(ctx, issueID, itemID, subject, done)
+		var refreshed *r.Issue
+		if err == nil {
+			if iss, rerr := c.Issue(ctx, issueID); rerr == nil && iss.ID == issueID {
+				refreshed = &iss
+			}
+		}
 		post(func() {
 			if m.client != c {
 				return
@@ -1814,6 +1822,15 @@ func (m *Model) ToggleChecklist(issueID, itemID int, done bool) {
 					}
 				}
 				m.Message = "更新检查项失败：" + err.Error()
+				return
+			}
+			if refreshed != nil {
+				if cur := m.findTab(fmt.Sprintf("issue:%d", issueID)); cur != nil && cur.Issue.ID == issueID {
+					cur.Issue.Updated = refreshed.Updated
+					if len(refreshed.Checklists) > 0 {
+						cur.Issue.Checklists = refreshed.Checklists
+					}
+				}
 			}
 		})
 	}()

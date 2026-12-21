@@ -1679,6 +1679,24 @@ func TestProjectTreeWikiTocAndEdit(t *testing.T) {
 	// 3. 验证新建工单/搜索再次点击关闭返回、工作台刷新图标、附件点击展开/收回
 	click("我的工作台")
 	expect("自定义布局")
+	// 验证头像用户菜单不再显示「预览版」
+	click("用户菜单")
+	expect("断开连接")
+	for _, tx := range w.Snapshot().Texts {
+		if strings.Contains(tx.Value, "预览版") {
+			t.Fatalf("user menu should not contain 预览版, got %q", tx.Value)
+		}
+	}
+	check(w.Keys("escape"))
+	// 验证「指派给我的问题」排序与状态筛选弹窗
+	click("设置 指派给我的问题")
+	expect("排序方式")
+	click("排序 状态顺序")
+	click("筛选状态 新建")
+	expect("#8031")
+	click("重置待办筛选")
+	expect("#8042")
+	check(w.Keys("escape"))
 	click("新建工单")
 	expect("新建工单")
 	click("新建工单")
