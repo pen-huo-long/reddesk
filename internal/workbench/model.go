@@ -38,6 +38,7 @@ type reader interface {
 	ProjectOptions(context.Context, int) r.ProjectCatalog
 	TrackerCustomFields(context.Context, int, int) []r.Ref
 	IssueBriefs(context.Context, []int) map[int]r.IssueBrief
+	UserAvatar(context.Context, int, string) ([]byte, error)
 	TimeEntries(context.Context, string, string) ([]r.TimeEntry, error)
 	ParseLink(string) (r.Row, bool)
 	UploadAttachment(context.Context, string, []byte) (r.UploadToken, error)
@@ -104,6 +105,8 @@ type Model struct {
 	client                          reader
 	Base, Key, Username, Err        string
 	UserID                          int
+	UserAvatar                      []byte
+	UserAvatarVer                   int
 	Connecting, Remember            bool
 	saved                           bool
 	Catalog                         r.Catalog
@@ -357,6 +360,15 @@ func (m *Model) login(restoring bool) {
 		})
 		if err != nil {
 			return
+		}
+		avatarData, avatarErr := c.UserAvatar(ctx, u.ID, u.AvatarURL)
+		if avatarErr == nil && len(avatarData) > 0 {
+			post(func() {
+				if m.connect.seq == seq && m.client == c {
+					m.UserAvatar = avatarData
+					m.UserAvatarVer++
+				}
+			})
 		}
 		catalog := c.Catalog(ctx)
 		post(func() {

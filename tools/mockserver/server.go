@@ -108,12 +108,12 @@ func newMockState() *mockState {
 	iss8042 := &mockIssue{
 		id: 8042, project: 1, tracker: 1, status: 1, priority: 2, owner: 1, version: 1, category: 1, progress: 60,
 		title: "网络重连后进度未更新",
-		description: "h2. 复现步骤\n断线重连后进度仍停留在 68%，刷新后恢复。" +
+		description: "h2. 复现步骤\n断线重连后进度仍停留在 68%，刷新后恢复。\n\n*%{color:red}重要提示：%* 请在复测前确认版本一致。" +
 			"\n\n!{width: 80%}progress.png(进度)!\n\n!{width: 334px}.clipboard-202612021115-udogd.png!\n\n<pre><code class=\"shell\">\necho \"hello reddesk\"\n</code></pre>\n\n" +
 			"|_. 阶段 |_. 状态 |_. 耗时 |\n" +
 			"| 重连检测 |=. 通过 |>. 120ms |\n" +
 			"| 游标同步 |=. 待验证 |>. 45ms |\n\n" +
-			"参考 [[恢复排障手册|查看排障手册]] 与关联工单 #8031、##8029。",
+			"参考 [[恢复排障手册|查看排障手册]] 与关联工单 #8031、##8029、#7994。",
 		created: "2026-12-15T01:30:00Z", updated: "2026-12-18T02:20:00Z",
 		estimate: 5, hasEstimate: true, spent: 3,
 		parentID:  8029,
@@ -807,7 +807,13 @@ func (st *mockState) serve(w http.ResponseWriter, req *http.Request) {
 		}
 		off, _ := strconv.Atoi(q.Get("offset"))
 		off = min(max(0, off), len(rows))
-		write(object{key: rows[off:min(off+2, len(rows))], "offset": off, "total_count": len(rows), "limit": 2})
+		limit := 2
+		if path == "issues.json" && q.Get("issue_id") != "" {
+			if l, err := strconv.Atoi(q.Get("limit")); err == nil && l > 0 {
+				limit = l
+			}
+		}
+		write(object{key: rows[off:min(off+limit, len(rows))], "offset": off, "total_count": len(rows), "limit": limit})
 	default:
 		if strings.HasPrefix(path, "attachments/download/") {
 			idStr := strings.TrimPrefix(path, "attachments/download/")

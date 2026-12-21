@@ -80,6 +80,7 @@ func (m *model) page() {
 			}
 		})
 	})
+	m.tableModalView()
 }
 
 func (m *model) resetUIOnDisconnect() {

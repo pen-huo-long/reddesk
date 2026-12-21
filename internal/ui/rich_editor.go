@@ -12,6 +12,7 @@ import (
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/text"
 	v "github.com/vivaui/viva/ui"
 
 	r "reddesk/internal/redmine"
@@ -225,6 +226,117 @@ func isImageExt(name string) bool {
 	}
 }
 
+func runeSliceToByteOffset(s string, rIdx int) int {
+	if rIdx <= 0 {
+		return 0
+	}
+	count := 0
+	for i := range s {
+		if count == rIdx {
+			return i
+		}
+		count++
+	}
+	return len(s)
+}
+
+func wrapTextAtRunes(src string, start, end int, prefix, suffix string) (next string, selStart, selEnd int) {
+	if start > end {
+		start, end = end, start
+	}
+	total := utf8.RuneCountInString(src)
+	start = min(max(start, 0), total)
+	end = min(max(end, 0), total)
+	bStart := runeSliceToByteOffset(src, start)
+	bEnd := runeSliceToByteOffset(src, end)
+	selected := src[bStart:bEnd]
+	next = src[:bStart] + prefix + selected + suffix + src[bEnd:]
+	pRunes := utf8.RuneCountInString(prefix)
+	if start < end {
+		return next, start + pRunes, end + pRunes
+	}
+	caret := start + pRunes
+	return next, caret, caret
+}
+
+func prefixLinesAtRunes(src string, start, end int, prefix string) (next string, caret int) {
+	if start > end {
+		start, end = end, start
+	}
+	total := utf8.RuneCountInString(src)
+	start = min(max(start, 0), total)
+	end = min(max(end, 0), total)
+	bStart := runeSliceToByteOffset(src, start)
+	bEnd := runeSliceToByteOffset(src, end)
+	lineStart := strings.LastIndexByte(src[:bStart], '\n') + 1
+	pRunes := utf8.RuneCountInString(prefix)
+	if start == end {
+		next = src[:lineStart] + prefix + src[lineStart:]
+		return next, start + pRunes
+	}
+	block := src[lineStart:bEnd]
+	lines := strings.Split(block, "\n")
+	added := 0
+	for i, ln := range lines {
+		if strings.TrimSpace(ln) != "" || len(lines) == 1 {
+			lines[i] = prefix + ln
+			added += pRunes
+		}
+	}
+	replaced := strings.Join(lines, "\n")
+	next = src[:lineStart] + replaced + src[bEnd:]
+	return next, end + added
+}
+
+func editorSelectionRange(st *editorSyncState, src string) (int, int) {
+	if ed := st.field.GetEditor(); ed != nil {
+		sel := ed.Selection()
+		return sel.Start, sel.End
+	}
+	total := utf8.RuneCountInString(src)
+	return total, total
+}
+
+func commitEditorText(st *editorSyncState, dst *string, next string, selStart, selEnd int) {
+	*dst = next
+	st.field.SetText(next)
+	st.field.Select(selStart, selEnd)
+	if ed := st.field.GetEditor(); ed != nil {
+		ed.SetSelection(text.Range{Start: selStart, End: selEnd})
+	}
+	st.lastSrc = next
+}
+
+func applyEditorInlineWrap(st *editorSyncState, dst *string, prefix, suffix string) {
+	src := *dst
+	if ed := st.field.GetEditor(); ed != nil {
+		src = ed.String()
+	}
+	s, e := editorSelectionRange(st, src)
+	next, ns, ne := wrapTextAtRunes(src, s, e, prefix, suffix)
+	commitEditorText(st, dst, next, ns, ne)
+}
+
+func applyEditorLinePrefix(st *editorSyncState, dst *string, prefix string) {
+	src := *dst
+	if ed := st.field.GetEditor(); ed != nil {
+		src = ed.String()
+	}
+	s, e := editorSelectionRange(st, src)
+	next, caret := prefixLinesAtRunes(src, s, e, prefix)
+	commitEditorText(st, dst, next, caret, caret)
+}
+
+func applyEditorCodeBlock(st *editorSyncState, dst *string) {
+	src := *dst
+	if ed := st.field.GetEditor(); ed != nil {
+		src = ed.String()
+	}
+	s, e := editorSelectionRange(st, src)
+	next, ns, ne := wrapTextAtRunes(src, s, e, "<pre><code class=\"text\">\n", "\n</code></pre>")
+	commitEditorText(st, dst, next, ns, ne)
+}
+
 func appendTextileSnippet(dst *string, snippet string) {
 	if strings.TrimSpace(*dst) == "" {
 		*dst = snippet
@@ -291,32 +403,38 @@ func (m *model) richEditor(cfg richEditorConfig) {
 
 			v.Row().Width(6).Shrink(0)
 			for _, tool := range []struct {
-				key, tip, snippet string
+				key, tip, kind, prefix, suffix string
 			}{
-				{"B", "粗体", "*粗体*"},
-				{"I", "斜体", "_斜体_"},
-				{"U", "下划线", "+下划线+"},
-				{"S", "删除线", "-删除线-"},
-				{"C", "行内代码", "@code@"},
-				{"H1", "一级标题", "h1. 标题"},
-				{"H2", "二级标题", "h2. 标题"},
-				{"H3", "三级标题", "h3. 标题"},
-				{"•", "无序列表", "* 列表项"},
-				{"1.", "有序列表", "# 列表项"},
-				{"”", "引用", "bq. 引用内容"},
-				{"表", "表格", "|_. 列1 |_. 列2 |\n| 值1 | 值2 |"},
-				{"pre", "代码块", "<pre><code class=\"text\">\n代码\n</code></pre>"},
-				{"图", "图片", "!image.png!"},
+				{"B", "粗体", "wrap", "*", "*"},
+				{"I", "斜体", "wrap", "_", "_"},
+				{"U", "下划线", "wrap", "+", "+"},
+				{"S", "删除线", "wrap", "-", "-"},
+				{"C", "行内代码", "wrap", "@", "@"},
+				{"H1", "一级标题", "line", "h1. ", ""},
+				{"H2", "二级标题", "line", "h2. ", ""},
+				{"H3", "三级标题", "line", "h3. ", ""},
+				{"•", "无序列表", "line", "* ", ""},
+				{"1.", "有序列表", "line", "# ", ""},
+				{"”", "引用", "line", "bq. ", ""},
+				{"表", "表格", "table", "", ""},
+				{"pre", "代码块", "code", "", ""},
+				{"图", "图片", "wrap", "!", "!"},
 			} {
 				btn := components.LabelButton(tool.key, "工具 "+tool.key+" "+cfg.ID).Outline().Height(26).PadX(8).Tooltip(tool.tip)
 				if components.Hand(btn).Clicked() {
 					if *cfg.Mode == "preview" {
 						*cfg.Mode = "edit"
 					}
-					appendTextileSnippet(cfg.Text, tool.snippet)
-					st.field.SetText(*cfg.Text)
-					st.field.Select(len(*cfg.Text), len(*cfg.Text))
-					st.lastSrc = *cfg.Text
+					switch tool.kind {
+					case "wrap":
+						applyEditorInlineWrap(st, cfg.Text, tool.prefix, tool.suffix)
+					case "line":
+						applyEditorLinePrefix(st, cfg.Text, tool.prefix)
+					case "code":
+						applyEditorCodeBlock(st, cfg.Text)
+					case "table":
+						m.openTableModal(cfg.ID, cfg.Text, st)
+					}
 				}
 			}
 		})

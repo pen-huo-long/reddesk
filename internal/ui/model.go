@@ -23,19 +23,26 @@ type filterOpens struct {
 }
 
 type tabViewState struct {
-	read            reading
-	tab             string
-	notes           string
-	showActivity    bool
-	raw             bool
-	selection       v.TextSelectionState
-	headerSelection v.TextSelectionState
-	scrollOffset    map[string]float32
-	pendingScroll   float32
-	pendingSubTab   string
-	hasPending      bool
-	openAttachments map[int]bool
-	showDetailAttrs bool
+	read                reading
+	tab                 string
+	notes               string
+	showActivity        bool
+	raw                 bool
+	selection           v.TextSelectionState
+	headerSelection     v.TextSelectionState
+	scrollOffset        map[string]float32
+	pendingScroll       float32
+	pendingSubTab       string
+	hasPending          bool
+	openAttachments     map[int]bool
+	showDetailAttrs     bool
+	showAttachments     bool
+	commentComposerOpen bool
+	jumpToComments      int
+	scrollToBottom      int
+	scrollTopY          float32
+	commentsTopY        float32
+	commentsOffset      float32
 }
 
 type model struct {
@@ -79,6 +86,9 @@ type model struct {
 	editorResizeStartH float32
 	localBitmapSeq     uint64
 	pasteSeq           uint64
+	avatarVer          int
+	avatarBitmap       gfx.Bitmap
+	tableModal         tableModalState
 }
 
 func Run(base, key string, fixture *r.Client) error {

@@ -82,11 +82,23 @@ func TestTitlebarAndDashboard(t *testing.T) {
 		t.Fatalf("expected custom titlebar empty space to be draggable (PressMove), got %v", kind)
 	}
 
-	// 验证本周工时点击周几展开、再点击收起
+	// 验证本周工时点击周几展开（记录较多时可滚动查看）、再点击收起
 	weekdays := []string{"周一", "周二", "周三", "周四", "周五", "周六", "周日"}
 	todayLabel := weekdays[(int(time.Now().Weekday())+6)%7]
 	click(todayLabel)
+	if !strings.Contains(strings.Join(w.Texts(), " "), "版本同步评审") {
+		if dayHit, lerr := w.Locate(todayLabel); lerr == nil {
+			check(w.Scroll(gfx.ScrollEvent{X: dayHit.Bounds.X + 20, Y: dayHit.Bounds.Y + 80, DeltaY: 300}))
+			check(w.Frame())
+		}
+	}
 	expect("版本同步评审")
+	if _, err := w.Locate(todayLabel); err != nil {
+		if wtHit, lerr := w.Locate("刷新 本周工时"); lerr == nil {
+			check(w.Scroll(gfx.ScrollEvent{X: wtHit.Bounds.X, Y: wtHit.Bounds.Y + 120, DeltaY: -300}))
+			check(w.Frame())
+		}
+	}
 	click(todayLabel)
 	for _, tx := range w.Snapshot().Texts {
 		if tx.Value == "版本同步评审" {
@@ -305,13 +317,13 @@ func TestTabsLifecycleAndCleanup(t *testing.T) {
 	expect("子任务 (1)")
 
 	// 滚动详情页并点击下方的子任务 #8031 -> 新开标签页 -> Ctrl+W 关闭自动按 MRU 回到 #8042
-	if _, err := w.Locate("子任务  #8031"); err != nil {
+	if _, err := w.Locate("子任务 #8031"); err != nil {
 		if richHit, lerr := w.Locate("富文本 描述"); lerr == nil {
-			check(w.Scroll(gfx.ScrollEvent{X: richHit.Bounds.X + 40, Y: richHit.Bounds.Y + 40, DeltaY: 900}))
+			check(w.Scroll(gfx.ScrollEvent{X: richHit.Bounds.X + 40, Y: richHit.Bounds.Y + 40, DeltaY: 450}))
 			check(w.Frame())
 		}
 	}
-	click("子任务  #8031")
+	click("子任务 #8031")
 	expect("验证快照清理逻辑")
 	if _, err := w.Locate("#8042 网络重连后进度未更新"); err != nil {
 		t.Fatalf("#8042 tab should remain open: %v", err)
@@ -562,12 +574,12 @@ func TestRichReadingAndDetails(t *testing.T) {
 		t.Fatalf("rich selection copy got %q, want substring 断线重连", got)
 	}
 
-	// 5. 验证评论栏默认仅看评论、支持展开动态且存在右侧滚动条
-	check(w.ClickLabel("评论  7"))
+	// 5. 验证统一单页中的评论区默认仅看评论、支持展开动态且存在右侧滚动条
+	check(w.ClickLabel("跳转评论"))
 	expect("请在演示环境验证。")
 	check(w.Resize(1000, 640))
 	if _, err := w.Locate("Vertical scrollbar"); err != nil {
-		t.Fatalf("expected Vertical scrollbar in 评论 tab: %v", err)
+		t.Fatalf("expected Vertical scrollbar in unified detail view: %v", err)
 	}
 	check(w.Resize(1280, 850))
 	for _, tx := range w.Snapshot().Texts {
@@ -578,14 +590,33 @@ func TestRichReadingAndDetails(t *testing.T) {
 	check(w.ClickLabel("展开动态 (8)"))
 	expect("status_id")
 
-	// 6. 验证单页详情下方的子任务 / 相关的问题与附件单行条目
-	check(w.ClickLabel("详情"))
+	// 6. 跳回详情并验证附件默认收起、可展开/收起，以及子任务/相关的问题紧凑列表
+	check(w.ClickLabel("跳转详情"))
+	check(w.Frame())
 	expect("子任务 (1)")
 	expect("相关的问题 (1)")
 	expect("资源池筛选异常")
-	expect("附件 (3)")
+	for _, tx := range w.Snapshot().Texts {
+		if tx.Value == "example.log" {
+			t.Fatalf("attachments should be collapsed by default")
+		}
+	}
+	if _, err := w.Locate("展开附件"); err != nil {
+		if richHit, lerr := w.Locate("富文本 描述"); lerr == nil {
+			check(w.Scroll(gfx.ScrollEvent{X: richHit.Bounds.X + 40, Y: richHit.Bounds.Y + 40, DeltaY: 420}))
+			check(w.Frame())
+		}
+	}
+	check(w.ClickLabel("展开附件"))
 	expect("progress.png")
 	expect("clipboard-202612021115-udogd.png")
+	expect("example.log")
+	check(w.ClickLabel("收起附件"))
+	for _, tx := range w.Snapshot().Texts {
+		if tx.Value == "example.log" {
+			t.Fatalf("attachments should collapse again")
+		}
+	}
 
 	// 7. 验证原文切换
 	check(w.ClickLabel("原文"))
@@ -803,6 +834,28 @@ func TestRichTableLinksAndBackNav(t *testing.T) {
 			check(w.Frame())
 		}
 	}
+	// 悬停在 #8029: 快链上应展示关键信息 Tooltip（含标题与完成度）
+	var linkRect gfx.Rect
+	for _, tx := range w.Snapshot().Texts {
+		if strings.Contains(tx.Value, "#8029:") {
+			linkRect = tx.Bounds
+			break
+		}
+	}
+	if linkRect.Width == 0 {
+		t.Fatalf("text #8029: not found in snapshot:\n%v", w.Texts())
+	}
+	check(w.Move(linkRect.X+linkRect.Width/2, linkRect.Y+linkRect.Height/2))
+	check(w.Frame())
+	var linkTip string
+	for _, l := range w.Snapshot().Labels {
+		if l.Layer == v.TooltipLayer {
+			linkTip += l.Value
+		}
+	}
+	if !strings.Contains(linkTip, "增加备份一致性检查") || !strings.Contains(linkTip, "80%") {
+		t.Fatalf("expected hover tooltip on #8029 link with subject and progress, got %q", linkTip)
+	}
 	clickText("#8029:")
 	expect("增加备份一致性检查")
 }
@@ -886,6 +939,9 @@ func TestCommentPreviewUploadAndSubmit(t *testing.T) {
 
 	// 打开写评论，确认已去掉“私有备注”且按钮显示干净文案（无 hitLabel 泄漏）
 	click("写评论")
+	check(w.Frame())
+	check(w.Frame())
+	check(w.Frame())
 	expect("发表评论")
 	if _, err := w.Locate("私有备注"); err == nil {
 		t.Fatal("私有备注 checkbox should be removed from comment composer")
@@ -900,10 +956,23 @@ func TestCommentPreviewUploadAndSubmit(t *testing.T) {
 	expect("编辑+预览")
 	expect("添加附件")
 
-	// 使用 Textile 工具栏按钮 + 编辑+预览分栏模式，并验证右下角拖动调整高度
+	// 使用 Textile 工具栏按钮（空选区仅插入符号不加占位文字）+ 表格弹窗插入 + 分栏模式 + 拖动调高
 	click("工具 B 评论")
 	click("分栏模式 评论")
-	expect("粗体")
+	for _, tx := range w.Snapshot().Texts {
+		if tx.Value == "粗体" {
+			t.Fatalf("empty selection toolbar button must not insert placeholder text")
+		}
+	}
+	click("清空草稿")
+	click("工具 表 评论")
+	expect("插入表格")
+	click("插入表格")
+	check(w.Frame())
+	if _, err := w.Locate("插入表格"); err == nil {
+		t.Fatal("table modal should close after clicking 插入表格")
+	}
+	expect("标题1")
 	areaBefore, err := w.Locate("评论内容")
 	check(err)
 	grip, err := w.Locate("调整高度 评论")
@@ -974,9 +1043,13 @@ func TestCommentPreviewUploadAndSubmit(t *testing.T) {
 	expect("verify.txt")
 	expect("已就绪")
 
-	// 预览评论渲染：确认两张粘贴图片均真实输出位图（BitmapWidth/Height）
+	// 预览评论渲染：表格在上方，向下滚动预览区让两张粘贴图片进入视口并确认输出位图（BitmapWidth/Height）
 	click("预览模式 评论")
 	expect("补充确认：已复测通过。")
+	if prevHit, lerr := w.Locate("富文本 编辑器预览-评论"); lerr == nil {
+		check(w.Scroll(gfx.ScrollEvent{X: prevHit.Bounds.X + 40, Y: prevHit.Bounds.Y + 40, DeltaY: 500}))
+		check(w.Frame())
+	}
 	check(w.WaitFor(func(snap app.Snapshot) bool {
 		var sawClip, sawLocal bool
 		for _, l := range snap.Labels {
@@ -1009,13 +1082,19 @@ func TestCommentPreviewUploadAndSubmit(t *testing.T) {
 	check(w.Frame())
 	expect("第20行同步滚动验证内容")
 
-	// 发送评论并确认刷新后的计数与内容
+	// 发送评论并确认刷新后的计数与内容（编辑器调高+4个附件后按钮可能滚出视口，先滚回底部）
+	if _, err := w.Locate("发送评论"); err != nil {
+		if attHit, lerr := w.Locate("添加评论附件"); lerr == nil {
+			check(w.Scroll(gfx.ScrollEvent{X: attHit.Bounds.X, Y: attHit.Bounds.Y, DeltaY: 450}))
+			check(w.Frame())
+		}
+	}
 	click("发送评论")
 	expect("评论已发送")
 	expect("评论  8")
 	expect("补充确认：已复测通过。")
-	click("详情")
-	expect("附件 (7)")
+	click("跳转详情")
+	expect("7)")
 }
 
 func TestEditIssueConflictAndTimeEntry(t *testing.T) {
@@ -1099,7 +1178,6 @@ func TestEditIssueConflictAndTimeEntry(t *testing.T) {
 	click("保存修改")
 	expect("工单已更新")
 	expect("网络重连后进度同步修复")
-	click("详情")
 	expect("80%")
 
 	// 2. 模拟他人并发修改 -> 冲突保留输入 -> 覆盖保存

@@ -70,6 +70,9 @@ func (m *model) commentComposer(state *tabViewState, x *r.Issue, rctx richContex
 			if components.Hand(components.LabelButton("添加附件", "添加评论附件").Outline().Disabled(draft.Submitting)).Clicked() {
 				m.pickCommentFiles(x.ID)
 			}
+			if components.Hand(components.LabelButton("收起", "收起评论输入").Ghost().Disabled(draft.Submitting)).Clicked() {
+				state.commentComposerOpen = false
+			}
 		})
 
 		m.richEditor(richEditorConfig{

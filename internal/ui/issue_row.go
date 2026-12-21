@@ -160,6 +160,49 @@ func priorityTextColor(priority string) (fg gfx.Color, bold bool) {
 	}
 }
 
+func renderStatusBadge(state string, fill bool) {
+	if strings.TrimSpace(state) == "" {
+		return
+	}
+	sbg, sfg := statusBadgeStyle(state)
+	box := v.Row().Background(sbg).Radius(4).PadX(6).PadY(1).Items(v.Center).Justify(v.Center)
+	if fill {
+		box = box.FillWidth().PadX(4)
+	}
+	box.Children(func() {
+		v.Text(state).FontSize(11).Bold().Color(sfg).Ellipsis()
+	})
+}
+
+func renderPriorityText(priority string) {
+	if strings.TrimSpace(priority) == "" {
+		return
+	}
+	pfg, pbold := priorityTextColor(priority)
+	txt := v.Text(priority).FontSize(12).Color(pfg).Ellipsis()
+	if pbold {
+		txt.Bold()
+	}
+}
+
+func renderProgressBar(pct int) {
+	pct = min(max(pct, 0), 100)
+	v.Row().Width(rowProgressWidth).Shrink(0).Items(v.Center).Gap(6).Children(func() {
+		v.Row().Size(34, 5).Shrink(0).Draw(func(d *v.DrawContext) {
+			d.Canvas.Rounded(d.Rect, 2.5, gfx.RGB(226, 232, 240))
+			if pct > 0 {
+				barColor := theme.Accent
+				if pct >= 100 {
+					barColor = theme.Success
+				}
+				w := d.Rect.Width * float32(pct) / 100
+				d.Canvas.Rounded(gfx.Rect{X: d.Rect.X, Y: d.Rect.Y, Width: max(w, 3), Height: d.Rect.Height}, 2.5, barColor)
+			}
+		})
+		v.Text(fmt.Sprintf("%d%%", pct)).FontSize(11).Color(theme.InkMuted).Width(34).Shrink(0)
+	})
+}
+
 func (m *model) issueRowCard(row r.Row, bg gfx.Color, layout issueRowLayout) {
 	label := row.Title
 	if row.ID > 0 {
@@ -190,40 +233,15 @@ func (m *model) issueRowCard(row r.Row, bg gfx.Color, layout issueRowLayout) {
 			v.Row().FillWidth().Items(v.Center).Gap(8).Children(func() {
 				if layout.stateW > 0 {
 					v.Row().Width(layout.stateW).Shrink(0).Items(v.Center).Justify(v.Center).Children(func() {
-						if row.State != "" {
-							sbg, sfg := statusBadgeStyle(row.State)
-							v.Row().FillWidth().Background(sbg).Radius(4).PadX(4).PadY(1).Items(v.Center).Justify(v.Center).Children(func() {
-								v.Text(row.State).FontSize(11).Bold().Color(sfg).Ellipsis()
-							})
-						}
+						renderStatusBadge(row.State, true)
 					})
 				}
 				if row.Wiki == "" {
-					pct := min(max(row.Progress, 0), 100)
-					v.Row().Width(rowProgressWidth).Shrink(0).Items(v.Center).Gap(6).Children(func() {
-						v.Row().Size(34, 5).Shrink(0).Draw(func(d *v.DrawContext) {
-							d.Canvas.Rounded(d.Rect, 2.5, gfx.RGB(226, 232, 240))
-							if pct > 0 {
-								barColor := theme.Accent
-								if pct >= 100 {
-									barColor = theme.Success
-								}
-								w := d.Rect.Width * float32(pct) / 100
-								d.Canvas.Rounded(gfx.Rect{X: d.Rect.X, Y: d.Rect.Y, Width: max(w, 3), Height: d.Rect.Height}, 2.5, barColor)
-							}
-						})
-						v.Text(fmt.Sprintf("%d%%", pct)).FontSize(11).Color(theme.InkMuted).Width(34).Shrink(0)
-					})
+					renderProgressBar(row.Progress)
 				}
 				if layout.prioW > 0 {
 					v.Row().Width(layout.prioW).Shrink(0).Items(v.Center).Children(func() {
-						if row.Priority != "" {
-							pfg, pbold := priorityTextColor(row.Priority)
-							txt := v.Text(row.Priority).FontSize(12).Color(pfg).Ellipsis()
-							if pbold {
-								txt.Bold()
-							}
-						}
+						renderPriorityText(row.Priority)
 					})
 				}
 				meta := strings.Join(nonempty(row.Project, row.Owner, date(row.Updated)), " · ")

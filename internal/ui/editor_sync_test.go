@@ -2,8 +2,10 @@ package ui
 
 import (
 	"math"
+	"strings"
 	"testing"
 
+	"github.com/vivaui/viva/gfx"
 	r "reddesk/internal/redmine"
 )
 
@@ -76,5 +78,131 @@ func TestMeasureIssueRowLayoutCompact(t *testing.T) {
 	longLayout := measureIssueRowLayoutWithCanvas(longRows, nil)
 	if longLayout.kindW <= shortLayout.kindW || longLayout.prioW <= shortLayout.prioW {
 		t.Fatalf("expected longer labels to widen columns: short=%+v long=%+v", shortLayout, longLayout)
+	}
+}
+
+func TestUserInitialsChineseSurname(t *testing.T) {
+	cases := []struct {
+		in, want string
+	}{
+		{"TEAM-A 张明", "张"},
+		{"林舟", "林"},
+		{"张三丰", "张"},
+		{"alice", "A"},
+		{"  ", "?"},
+	}
+	for _, tc := range cases {
+		if got := userInitials(tc.in); got != tc.want {
+			t.Errorf("userInitials(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestEditorWrapAndPrefixHelpers(t *testing.T) {
+	// 未选中：插入符号且光标居中，无占位文字
+	got, ss, se := wrapTextAtRunes("你好", 2, 2, "*", "*")
+	if got != "你好**" || ss != 3 || se != 3 {
+		t.Fatalf("empty wrap: got=%q sel=%d..%d, want %q 3..3", got, ss, se, "你好**")
+	}
+	// 选中内容：直接包裹选区
+	got, ss, se = wrapTextAtRunes("hello world", 6, 11, "*", "*")
+	if got != "hello *world*" || ss != 7 || se != 12 {
+		t.Fatalf("selection wrap: got=%q sel=%d..%d, want %q 7..12", got, ss, se, "hello *world*")
+	}
+	// 行首前缀
+	got, caret := prefixLinesAtRunes("第一行\n第二行", 4, 4, "h2. ")
+	if got != "第一行\nh2. 第二行" || caret != 8 {
+		t.Fatalf("line prefix: got=%q caret=%d", got, caret)
+	}
+}
+
+func TestTableModalOpsAndTextileFormat(t *testing.T) {
+	tm := tableModalState{
+		hasHeader: true,
+		cells:     defaultTableCells(),
+		selRow:    1,
+		selCol:    0,
+	}
+	tm.cells[1][0] = "A"
+	tm.cells[1][1] = "B|C"
+	tm.insertRowBelow()
+	if len(tm.cells) != 5 {
+		t.Fatalf("expected 5 rows after insertRowBelow, got %d", len(tm.cells))
+	}
+	tm.insertColRight()
+	if tm.colCount() != 5 {
+		t.Fatalf("expected 5 cols after insertColRight, got %d", tm.colCount())
+	}
+	tm.removeCol()
+	if tm.colCount() != 4 {
+		t.Fatalf("expected 4 cols after removeCol, got %d", tm.colCount())
+	}
+	tm.undo()
+	if tm.colCount() != 5 {
+		t.Fatalf("expected 5 cols after undo, got %d", tm.colCount())
+	}
+	tm.redo()
+	if tm.colCount() != 4 {
+		t.Fatalf("expected 4 cols after redo, got %d", tm.colCount())
+	}
+	out := tm.formatTextileTable()
+	if !strings.HasPrefix(out, "|_. 标题1|_. 标题2|_. 标题3|_. 标题4|\n") {
+		t.Fatalf("unexpected textile table header: %q", out)
+	}
+	if !strings.Contains(out, "B\\|C") {
+		t.Fatalf("expected escaped pipe in table cell, got: %q", out)
+	}
+}
+
+func TestParseTextileColorAndDimmedStatus(t *testing.T) {
+	cases := []struct {
+		raw  string
+		want gfx.Color
+		ok   bool
+	}{
+		{"color:red", gfx.RGB(220, 38, 38), true},
+		{"font-size:14px; color: #0f8", gfx.RGB(0, 255, 136), true},
+		{"color:#112233", gfx.RGB(0x11, 0x22, 0x33), true},
+		{"color: rgb(10, 20, 30)", gfx.RGB(10, 20, 30), true},
+		{"background:yellow", gfx.Color{}, false},
+	}
+	for _, tc := range cases {
+		got, ok := parseTextileColor(tc.raw)
+		if ok != tc.ok || (ok && got != tc.want) {
+			t.Errorf("parseTextileColor(%q) = (%+v, %v), want (%+v, %v)", tc.raw, got, ok, tc.want, tc.ok)
+		}
+	}
+	for _, st := range []string{"Verified", "Closed", "Rejected", "已关闭", "已验证", "已拒绝"} {
+		if !r.IsDimmedIssueStatus(st, false, "") {
+			t.Errorf("expected %q to be dimmed", st)
+		}
+	}
+	if r.IsDimmedIssueStatus("处理中", false, "") {
+		t.Errorf("expected 处理中 not to be dimmed")
+	}
+}
+
+func TestCropCircleBitmap(t *testing.T) {
+	w, h := 10, 6
+	pix := make([]byte, w*h*4)
+	for i := 0; i < len(pix); i += 4 {
+		// BGRA: 蓝色=200, 绿色=100, 红色=50, 透明度=255
+		pix[i], pix[i+1], pix[i+2], pix[i+3] = 200, 100, 50, 255
+	}
+	out, ok := cropCircleBitmap(gfx.Bitmap{Width: w, Height: h, Stride: w * 4, Pix: pix})
+	if !ok || out.Width != 6 || out.Height != 6 || out.Stride != 24 {
+		t.Fatalf("unexpected cropped bitmap: ok=%v w=%d h=%d stride=%d", ok, out.Width, out.Height, out.Stride)
+	}
+	// 中心像素应保留原始 BGRA 与不透明
+	ci := (3*out.Width + 3) * 4
+	if out.Pix[ci] != 200 || out.Pix[ci+1] != 100 || out.Pix[ci+2] != 50 || out.Pix[ci+3] != 255 {
+		t.Fatalf("center pixel corrupted: got BGRA=%v", out.Pix[ci:ci+4])
+	}
+	// 四个角像素应透明
+	for _, corner := range [][2]int{{0, 0}, {5, 0}, {0, 5}, {5, 5}} {
+		idx := (corner[1]*out.Width + corner[0]) * 4
+		if out.Pix[idx+3] != 0 {
+			t.Fatalf("corner %v expected alpha=0, got %d", corner, out.Pix[idx+3])
+		}
 	}
 }

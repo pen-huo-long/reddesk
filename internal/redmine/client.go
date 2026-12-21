@@ -106,11 +106,40 @@ type Ref struct {
 }
 
 type IssueBrief struct {
-	ID      int
-	Tracker string
-	Subject string
-	Status  string
-	Closed  bool
+	ID       int
+	Tracker  string
+	Subject  string
+	Status   string
+	Priority string
+	Assignee string
+	Progress int
+	Closed   bool
+}
+
+// IsDimmedIssueStatus 判断工单状态是否应置灰并加删除线（如已关闭、已验证、已拒绝等）。
+func IsDimmedIssueStatus(status string, isClosed bool, closedOn string) bool {
+	if isClosed || strings.TrimSpace(closedOn) != "" {
+		return true
+	}
+	s := strings.ToLower(strings.TrimSpace(status))
+	if s == "" {
+		return false
+	}
+	for _, kw := range []string{"closed", "verified", "rejected", "已关闭", "已验证", "已拒绝"} {
+		if strings.Contains(s, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+type ChildIssue struct {
+	ID       int
+	Tracker  Ref
+	Subject  string
+	Status   string `json:"-"`
+	Assignee string `json:"-"`
+	Progress int    `json:"-"`
 }
 
 type CustomFieldDef struct {
@@ -124,12 +153,14 @@ type CustomFieldDef struct {
 }
 
 type Relation struct {
-	From    int    `json:"issue_id"`
-	To      int    `json:"issue_to_id"`
-	Kind    string `json:"relation_type"`
-	Subject string `json:"-"`
-	Status  string `json:"-"`
-	Tracker string `json:"-"`
+	From     int    `json:"issue_id"`
+	To       int    `json:"issue_to_id"`
+	Kind     string `json:"relation_type"`
+	Subject  string `json:"-"`
+	Status   string `json:"-"`
+	Tracker  string `json:"-"`
+	Assignee string `json:"-"`
+	Progress int    `json:"-"`
 }
 
 type Issue struct {
@@ -152,7 +183,8 @@ type Issue struct {
 	TotalSpent                                                   *float64 `json:"total_spent_hours"`
 	TotalEstimate                                                *float64 `json:"total_estimated_hours"`
 	Fields                                                       []Ref    `json:"custom_fields"`
-	Watchers, Children                                           []Ref
+	Watchers                                                     []Ref
+	Children                                                     []ChildIssue
 	Allowed                                                      []Ref `json:"allowed_statuses"`
 	Relations                                                    []Relation
 	Journals                                                     []struct {
@@ -174,6 +206,73 @@ type Issue struct {
 type User struct {
 	ID                         int
 	Login, Firstname, Lastname string
+	AvatarURL                  string `json:"avatar_url,omitempty"`
+}
+
+// UserAvatar 按同源 HTTPS 拉取当前用户头像（优先 avatar_url，其次常见 Redmine 头像插件端点）。
+// 未配置头像或返回非图片时返回 (nil, nil)，不影响登录与正常使用。
+func (c *Client) UserAvatar(ctx context.Context, userID int, avatarURL string) ([]byte, error) {
+	if c == nil || c.base == nil || userID <= 0 {
+		return nil, nil
+	}
+	var candidates []string
+	addCand := func(raw string) {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			return
+		}
+		u, err := url.Parse(raw)
+		if err != nil {
+			return
+		}
+		if u.IsAbs() {
+			if !strings.EqualFold(u.Scheme, "https") || !strings.EqualFold(u.Host, c.base.Host) {
+				return
+			}
+		} else {
+			u = c.base.ResolveReference(u)
+		}
+		if !strings.EqualFold(u.Scheme, "https") || !strings.EqualFold(u.Host, c.base.Host) {
+			return
+		}
+		s := u.String()
+		for _, prev := range candidates {
+			if prev == s {
+				return
+			}
+		}
+		candidates = append(candidates, s)
+	}
+	addCand(avatarURL)
+	addCand(c.base.JoinPath("account", "get_avatar", strconv.Itoa(userID)).String())
+	addCand(c.base.JoinPath("users", strconv.Itoa(userID), "avatar").String())
+
+	const maxAvatarBytes = 2 << 20
+	for _, target := range candidates {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+		if err != nil {
+			continue
+		}
+		req.Header.Set("X-Redmine-API-Key", c.key)
+		req.Header.Set("Accept", "image/*")
+		res, err := c.http.Do(req)
+		if err != nil {
+			continue
+		}
+		ct := strings.ToLower(res.Header.Get("Content-Type"))
+		if res.StatusCode != http.StatusOK || !strings.HasPrefix(ct, "image/") {
+			_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 4096))
+			res.Body.Close()
+			continue
+		}
+		data, err := io.ReadAll(io.LimitReader(res.Body, maxAvatarBytes+1))
+		res.Body.Close()
+		if err != nil || len(data) == 0 || len(data) > maxAvatarBytes {
+			continue
+		}
+		return data, nil
+	}
+	return nil, nil
 }
 
 func (c *Client) Me(ctx context.Context) (User, error) {
@@ -208,6 +307,9 @@ func (c *Client) fillRelated(ctx context.Context, issue *Issue) {
 	}
 	if issue.Parent.ID > 0 && issue.Parent.Subject == "" {
 		add(issue.Parent.ID)
+	}
+	for _, ch := range issue.Children {
+		add(ch.ID)
 	}
 	for _, rel := range issue.Relations {
 		other := rel.To
@@ -251,6 +353,19 @@ func (c *Client) fillRelated(ctx context.Context, issue *Issue) {
 		issue.ParentStatus = item.Status.Name
 		issue.ParentTracker = item.Tracker.Name
 	}
+	for i := range issue.Children {
+		if item, ok := byID[issue.Children[i].ID]; ok {
+			if issue.Children[i].Subject == "" {
+				issue.Children[i].Subject = item.Subject
+			}
+			if issue.Children[i].Tracker.Name == "" {
+				issue.Children[i].Tracker = item.Tracker
+			}
+			issue.Children[i].Status = item.Status.Name
+			issue.Children[i].Assignee = item.Assignee.Name
+			issue.Children[i].Progress = item.Progress
+		}
+	}
 	for i := range issue.Relations {
 		other := issue.Relations[i].To
 		if other == issue.ID {
@@ -260,6 +375,8 @@ func (c *Client) fillRelated(ctx context.Context, issue *Issue) {
 			issue.Relations[i].Subject = item.Subject
 			issue.Relations[i].Status = item.Status.Name
 			issue.Relations[i].Tracker = item.Tracker.Name
+			issue.Relations[i].Assignee = item.Assignee.Name
+			issue.Relations[i].Progress = item.Progress
 		}
 	}
 }
@@ -298,11 +415,14 @@ func (c *Client) IssueBriefs(ctx context.Context, ids []int) map[int]IssueBrief 
 				continue
 			}
 			out[item.ID] = IssueBrief{
-				ID:      item.ID,
-				Tracker: item.Tracker.Name,
-				Subject: item.Subject,
-				Status:  item.Status.Name,
-				Closed:  item.Status.IsClosed || item.Closed != "",
+				ID:       item.ID,
+				Tracker:  item.Tracker.Name,
+				Subject:  item.Subject,
+				Status:   item.Status.Name,
+				Priority: item.Priority.Name,
+				Assignee: item.Assignee.Name,
+				Progress: item.Progress,
+				Closed:   IsDimmedIssueStatus(item.Status.Name, item.Status.IsClosed, item.Closed),
 			}
 		}
 	}

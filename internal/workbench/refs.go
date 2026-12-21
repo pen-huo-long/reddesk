@@ -38,6 +38,18 @@ func (m *Model) putIssueBrief(b r.IssueBrief) bool {
 		if b.Status == "" {
 			b.Status = prev.Status
 		}
+		if b.Priority == "" {
+			b.Priority = prev.Priority
+		}
+		if b.Assignee == "" {
+			b.Assignee = prev.Assignee
+		}
+		if b.Progress == 0 && prev.Progress != 0 {
+			b.Progress = prev.Progress
+		}
+		if !b.Closed && prev.Closed && b.Status == prev.Status {
+			b.Closed = true
+		}
 		if prev == b {
 			return false
 		}
@@ -53,11 +65,14 @@ func (m *Model) CacheIssue(x r.Issue) {
 		return
 	}
 	m.putIssueBrief(r.IssueBrief{
-		ID:      x.ID,
-		Tracker: x.Tracker.Name,
-		Subject: x.Subject,
-		Status:  x.Status.Name,
-		Closed:  x.Status.IsClosed || x.Closed != "",
+		ID:       x.ID,
+		Tracker:  x.Tracker.Name,
+		Subject:  x.Subject,
+		Status:   x.Status.Name,
+		Priority: x.Priority.Name,
+		Assignee: x.Assignee.Name,
+		Progress: x.Progress,
+		Closed:   r.IsDimmedIssueStatus(x.Status.Name, x.Status.IsClosed, x.Closed),
 	})
 	if x.Parent.ID > 0 && strings.TrimSpace(x.Parent.Subject) != "" {
 		m.putIssueBrief(r.IssueBrief{
@@ -65,13 +80,19 @@ func (m *Model) CacheIssue(x r.Issue) {
 			Tracker: x.ParentTracker,
 			Subject: x.Parent.Subject,
 			Status:  x.ParentStatus,
+			Closed:  r.IsDimmedIssueStatus(x.ParentStatus, false, ""),
 		})
 	}
 	for _, ch := range x.Children {
 		if ch.ID > 0 && strings.TrimSpace(ch.Subject) != "" {
 			m.putIssueBrief(r.IssueBrief{
-				ID:      ch.ID,
-				Subject: ch.Subject,
+				ID:       ch.ID,
+				Tracker:  ch.Tracker.Name,
+				Subject:  ch.Subject,
+				Status:   ch.Status,
+				Assignee: ch.Assignee,
+				Progress: ch.Progress,
+				Closed:   r.IsDimmedIssueStatus(ch.Status, false, ""),
 			})
 		}
 	}
@@ -82,10 +103,13 @@ func (m *Model) CacheIssue(x r.Issue) {
 		}
 		if other > 0 && strings.TrimSpace(rel.Subject) != "" {
 			m.putIssueBrief(r.IssueBrief{
-				ID:      other,
-				Tracker: rel.Tracker,
-				Subject: rel.Subject,
-				Status:  rel.Status,
+				ID:       other,
+				Tracker:  rel.Tracker,
+				Subject:  rel.Subject,
+				Status:   rel.Status,
+				Assignee: rel.Assignee,
+				Progress: rel.Progress,
+				Closed:   r.IsDimmedIssueStatus(rel.Status, false, ""),
 			})
 		}
 	}
@@ -97,10 +121,14 @@ func (m *Model) CacheRows(rows []r.Row) {
 			continue
 		}
 		m.putIssueBrief(r.IssueBrief{
-			ID:      row.ID,
-			Tracker: row.Kind,
-			Subject: row.Title,
-			Status:  row.State,
+			ID:       row.ID,
+			Tracker:  row.Kind,
+			Subject:  row.Title,
+			Status:   row.State,
+			Priority: row.Priority,
+			Assignee: row.Owner,
+			Progress: row.Progress,
+			Closed:   r.IsDimmedIssueStatus(row.State, false, ""),
 		})
 	}
 }

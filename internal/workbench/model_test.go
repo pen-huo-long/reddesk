@@ -58,6 +58,8 @@ func (*stub) IssueBriefs(_ context.Context, ids []int) map[int]r.IssueBrief {
 	return out
 }
 
+func (*stub) UserAvatar(context.Context, int, string) ([]byte, error) { return nil, nil }
+
 func (*stub) TimeEntries(context.Context, string, string) ([]r.TimeEntry, error) {
 	return []r.TimeEntry{
 		{ID: 1, IssueID: 8042, Subject: "重连", Hours: 3.5, SpentOn: "2026-12-18"},

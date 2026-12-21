@@ -46,6 +46,20 @@ func hours(x *float64) string {
 	return fmt.Sprintf("%g h", *x)
 }
 
+func attrRow(k string, render func()) {
+	v.Row().FillWidth().Items(v.Center).Gap(10).Children(func() {
+		v.Wrap(k).Width(118).Shrink(0).FontSize(13).Muted()
+		v.Row().Basis(0).Grow(1).Items(v.Center).Children(render)
+	})
+}
+
+func pairRow(k string, left func(), l string, right func()) {
+	v.Row().FillWidth().Items(v.Center).Gap(12).Children(func() {
+		v.Column().Basis(0).Grow(1).Children(func() { attrRow(k, left) })
+		v.Column().Basis(0).Grow(1).Children(func() { attrRow(l, right) })
+	})
+}
+
 func attr(k string, x any) {
 	v.Row().FillWidth().Gap(10).Children(func() {
 		v.Wrap(k).Width(118).Shrink(0).FontSize(13).Muted()
@@ -295,10 +309,11 @@ func (m *model) contentView(tab *workbench.Tab) {
 					}
 				}
 				if components.Hand(components.LabelButton("写评论", "写评论").Outline()).Clicked() {
-					// 在编辑界面点击写评论：保留编辑草稿并立即切到评论页签
+					// 在编辑界面点击写评论：保留编辑草稿并跳到页面底部展开评论输入区
 					m.HideIssueEdit(tab.Issue.ID)
 					m.CloseTimeEntry(tab.Issue.ID)
-					state.tab = "评论"
+					state.commentComposerOpen = true
+					state.scrollToBottom = 3
 				}
 				if components.Hand(components.LabelButton("建子任务", "建子任务").Outline()).Clicked() {
 					m.HideIssueEdit(tab.Issue.ID)
@@ -384,38 +399,55 @@ func (m *model) contentView(tab *workbench.Tab) {
 		if state.showActivity {
 			activityCount = len(x.Journals)
 		}
-		if state.tab != "评论" {
-			state.tab = "详情"
-		}
-		tabs := []string{"详情", "评论"}
-		counts := map[string]int{"评论": activityCount}
-		old := state.tab
-		v.Tabs(&state.tab, tabs, func(t string) string {
-			if n := counts[t]; n > 0 {
-				return fmt.Sprintf("%s  %d", t, n)
+		// 统一单页布局：顶部提供「详情」「评论」快捷跳转按钮
+		components.Row(func() {
+			detailBtn := components.LabelButton("详情", "跳转详情").Ghost().Height(28).PadX(10)
+			if components.Hand(detailBtn).Clicked() {
+				state.jumpToComments = 0
+				state.scrollToBottom = 0
+				state.hasPending = true
+				state.pendingSubTab = "统一"
+				state.pendingScroll = 0
 			}
-			return t
-		}).FillWidth()
-		if old != state.tab {
-			state.selection = v.TextSelectionState{}
-		}
-		if state.tab == "评论" {
-			components.Row(func() {
-				v.TextField(&state.notes, "查找评论", "在评论、作者或动态中查找").Grow(1)
-				v.Checkbox(&state.showActivity, fmt.Sprintf("展开动态 (%d)", len(x.Journals)))
-			})
-		}
-		v.Key(tab.Key + "/" + state.tab)
+			cLabel := "评论"
+			if activityCount > 0 {
+				cLabel = fmt.Sprintf("评论  %d", activityCount)
+			}
+			if components.Hand(components.LabelButton(cLabel, "跳转评论").Ghost().Height(28).PadX(10)).Clicked() {
+				state.jumpToComments = 3
+			}
+			v.Spacer()
+		})
+		v.Divider()
+		v.Key(tab.Key + "/unified")
 		scroll := v.Scroll().Basis(0).Grow(1).FillWidth().AlwaysScrollbars().PadRight(12)
-		m.bindTabScroll(scroll, state, state.tab, !tab.Loading)
+		m.bindTabScroll(scroll, state, "统一", !tab.Loading)
+		if pst := scroll.ScrollState(); pst != nil {
+			if state.scrollToBottom > 0 {
+				if pst.Max() > 0 {
+					target := pst.Max()
+					pst.ScrollTo(target)
+					state.scrollOffset["统一"] = target
+				}
+				state.scrollToBottom--
+			} else if state.jumpToComments > 0 {
+				if state.commentsOffset >= 0 && state.commentsTopY > 0 {
+					target := min(max(state.commentsOffset-8, 0), pst.Max())
+					pst.ScrollTo(target)
+					state.scrollOffset["统一"] = target
+				}
+				state.jumpToComments--
+			}
+		}
+		scroll.Draw(func(d *v.DrawContext) {
+			state.scrollTopY = d.Rect.Y
+			if state.scrollToBottom > 0 || state.jumpToComments > 0 {
+				d.Frame.RequestRelayout()
+			}
+		})
 		scroll.Children(func() {
 			v.TextSelectionArea(&state.selection).FillWidth().Gap(12).Children(func() {
-				if state.tab == "评论" {
-					m.history(state, x, rctx)
-					return
-				}
-
-				// 1. 统一属性卡片：默认展示关键字段（含分支名称及有值的指派给多人），其余收纳至「详细属性」
+				// 1. 统一属性卡片：默认展示关键字段（复用工作台状态/优先级/完成度视觉），其余收纳至「详细属性」
 				type attrItem struct {
 					k string
 					v any
@@ -469,9 +501,25 @@ func (m *model) contentView(tab *workbench.Tab) {
 				extraCount := len(extraAttrs) + len(detailFields)
 
 				v.Column().FillWidth().Background(theme.Faint).Radius(9).Pad(14).Gap(9).Children(func() {
-					pair("状态", x.Status.Name, "优先级", x.Priority.Name)
+					pairRow("状态", func() {
+						if strings.TrimSpace(x.Status.Name) != "" {
+							renderStatusBadge(x.Status.Name, false)
+						} else {
+							v.Text("—")
+						}
+					}, "优先级", func() {
+						if strings.TrimSpace(x.Priority.Name) != "" {
+							renderPriorityText(x.Priority.Name)
+						} else {
+							v.Text("—")
+						}
+					})
 					pair("指派给", x.Assignee.Name, "目标版本", x.Version.Name)
-					pair("% 完成", fmt.Sprintf("%d%%", x.Progress), "计划完成日期", x.Due)
+					pairRow("% 完成", func() {
+						renderProgressBar(x.Progress)
+					}, "计划完成日期", func() {
+						v.Wrap(value(x.Due))
+					})
 					pair("耗时", formatSpentText(x.Spent, x.TotalSpent), "预期时间", hours(x.Estimate))
 					for i := 0; i < len(primaryExtra); i += 2 {
 						if i+1 < len(primaryExtra) {
@@ -525,27 +573,75 @@ func (m *model) contentView(tab *workbench.Tab) {
 					if strings.TrimSpace(x.Description) != "" {
 						if components.Hand(components.LabelButton("引用", "引用描述").Ghost()).Clicked() {
 							m.QuoteJournal(x.ID, x.Author.Name, x.Description)
-							state.tab = "评论"
+							state.commentComposerOpen = true
+							state.scrollToBottom = 3
 						}
 					}
 				})
 				m.rich(state, "描述", x.Description, rctx, x.Attachments)
 
-				// 3. 附件区（单行紧凑条目列举，按需展开媒体预览）
+				// 3. 附件区（默认收起，点击展开/收起单行条目列表）
 				if len(x.Attachments) > 0 {
 					v.Divider()
-					components.Title(fmt.Sprintf("附件 (%d)", len(x.Attachments)))
-					v.Column().FillWidth().Gap(6).Children(func() {
-						for idx, a := range x.Attachments {
-							v.Key(fmt.Sprintf("att-row-%d-%d", a.ID, idx))
-							m.attachmentRow(state, a)
+					components.Row(func() {
+						toggleText := fmt.Sprintf("▸ 附件 (%d)", len(x.Attachments))
+						toggleLabel := "展开附件"
+						if state.showAttachments {
+							toggleText = fmt.Sprintf("▾ 附件 (%d)", len(x.Attachments))
+							toggleLabel = "收起附件"
+						}
+						if components.Hand(components.LabelButton(toggleText, toggleLabel).Ghost().Height(28).PadX(6)).Clicked() {
+							state.showAttachments = !state.showAttachments
+						}
+					})
+					if state.showAttachments {
+						v.Column().FillWidth().Gap(6).Children(func() {
+							for idx, a := range x.Attachments {
+								v.Key(fmt.Sprintf("att-row-%d-%d", a.ID, idx))
+								m.attachmentRow(state, a)
+							}
+						})
+					}
+				}
+
+				// 4. 子任务与相关的问题（单行紧凑 6 列可选中列表）
+				v.Divider()
+				m.relationsSection(x)
+
+				// 5. 评论与动态区（直接接在详情下方）
+				v.Divider()
+				v.Row().FillWidth().Items(v.Center).Gap(10).Draw(func(d *v.DrawContext) {
+					state.commentsTopY = d.Rect.Y
+					if cur := scroll.ScrollState(); cur != nil && state.scrollTopY > 0 {
+						state.commentsOffset = cur.Offset + (d.Rect.Y - state.scrollTopY)
+					}
+				}).Children(func() {
+					titleText := "评论"
+					if activityCount > 0 {
+						titleText = fmt.Sprintf("评论 (%d)", activityCount)
+					}
+					components.Title(titleText)
+					v.Spacer()
+					v.TextField(&state.notes, "查找评论", "查找评论/作者/动态").Width(220)
+					v.Checkbox(&state.showActivity, fmt.Sprintf("展开动态 (%d)", len(x.Journals)))
+				})
+				m.historyList(state, x, rctx)
+
+				// 6. 页面最底部评论输入区（默认折叠为入口条，点击展开编辑框）
+				draft := m.CommentDraft(x.ID)
+				hasDraft := strings.TrimSpace(draft.Notes) != "" || len(draft.Attachments) > 0 || draft.Err != "" || draft.Submitting
+				if state.commentComposerOpen || hasDraft {
+					m.commentComposer(state, x, rctx)
+				} else {
+					v.Row().FillWidth().Background(theme.Faint).Radius(8).PadX(12).PadY(10).Items(v.Center).Gap(10).Children(func() {
+						components.Small("按 Ctrl/Shift 或点击右侧按钮即可回复评论")
+						v.Spacer()
+						if components.Hand(components.LabelButton("+ 写评论", "展开写评论").Outline().Height(28).PadX(12)).Clicked() {
+							state.commentComposerOpen = true
+							state.scrollToBottom = 3
 						}
 					})
 				}
-
-				// 4. 子任务与相关的问题（对照图 4 放在详情页下方）
-				v.Divider()
-				m.relationsSection(x)
 			})
 		})
 	})
@@ -586,35 +682,136 @@ func (m *model) attachmentRow(state *tabViewState, a r.Attachment) {
 	})
 }
 
+type compactRelItem struct {
+	relKind  string
+	tracker  string
+	id       int
+	subject  string
+	status   string
+	assignee string
+	progress int
+}
+
+func (m *model) buildCompactRelItem(relKind, tracker string, id int, subject, status, assignee string, progress int) compactRelItem {
+	item := compactRelItem{
+		relKind:  relKind,
+		tracker:  strings.TrimSpace(tracker),
+		id:       id,
+		subject:  strings.TrimSpace(subject),
+		status:   strings.TrimSpace(status),
+		assignee: strings.TrimSpace(assignee),
+		progress: progress,
+	}
+	if b, ok := m.IssueRefs[id]; ok {
+		if item.tracker == "" {
+			item.tracker = b.Tracker
+		}
+		if item.subject == "" {
+			item.subject = b.Subject
+		}
+		if item.status == "" {
+			item.status = b.Status
+		}
+		if item.assignee == "" {
+			item.assignee = b.Assignee
+		}
+		if item.progress == 0 && b.Progress != 0 {
+			item.progress = b.Progress
+		}
+	}
+	if item.subject == "" {
+		item.subject = fmt.Sprintf("工单 #%d", id)
+	}
+	return item
+}
+
+type compactRelLayout struct {
+	kindW, idW, stateW, ownerW float32
+}
+
+func measureCompactRelLayout(items []compactRelItem) compactRelLayout {
+	canvas := v.Canvas()
+	var maxKind, maxID, maxState, maxOwner float32
+	for _, it := range items {
+		if it.tracker != "" {
+			if w := measureStyledWidth(canvas, it.tracker, 12, true); w > maxKind {
+				maxKind = w
+			}
+		}
+		if it.id > 0 {
+			if w := measureStyledWidth(canvas, fmt.Sprintf("#%d", it.id), 13, true); w > maxID {
+				maxID = w
+			}
+		}
+		if it.status != "" {
+			if w := measureStyledWidth(canvas, it.status, 11, true); w > maxState {
+				maxState = w
+			}
+		}
+		if it.assignee != "" {
+			if w := measureStyledWidth(canvas, it.assignee, 12, false); w > maxOwner {
+				maxOwner = w
+			}
+		}
+	}
+	var l compactRelLayout
+	if maxKind > 0 {
+		l.kindW = min(max(maxKind+6, 28), 84)
+	}
+	if maxID > 0 {
+		l.idW = min(max(maxID+6, 40), 76)
+	}
+	if maxState > 0 {
+		l.stateW = min(max(maxState+14, 48), 92)
+	}
+	if maxOwner > 0 {
+		l.ownerW = min(max(maxOwner+6, 40), 96)
+	}
+	return l
+}
+
 func (m *model) relationsSection(x *r.Issue) {
-	v.Column().FillWidth().Background(theme.Faint).Radius(9).Pad(12).Gap(8).Children(func() {
+	children := make([]compactRelItem, 0, len(x.Children))
+	for _, ch := range x.Children {
+		children = append(children, m.buildCompactRelItem("子任务", ch.Tracker.Name, ch.ID, ch.Subject, ch.Status, ch.Assignee, ch.Progress))
+	}
+	rels := make([]compactRelItem, 0, len(x.Relations))
+	for _, rel := range x.Relations {
+		other := rel.To
+		if other == x.ID {
+			other = rel.From
+		}
+		rels = append(rels, m.buildCompactRelItem(rel.Kind, rel.Tracker, other, rel.Subject, rel.Status, rel.Assignee, rel.Progress))
+	}
+	all := make([]compactRelItem, 0, len(children)+len(rels))
+	all = append(all, children...)
+	all = append(all, rels...)
+	layout := measureCompactRelLayout(all)
+
+	v.Column().FillWidth().Background(theme.Faint).Radius(9).Pad(12).Gap(6).Children(func() {
 		components.Row(func() {
-			components.Title(fmt.Sprintf("子任务 (%d)", len(x.Children)))
+			components.Title(fmt.Sprintf("子任务 (%d)", len(children)))
 			v.Spacer()
 			if components.Hand(components.LabelButton("+ 新增", "添加子任务").Outline()).Clicked() {
 				m.OpenNewIssue(x)
 			}
 		})
-		if len(x.Children) == 0 {
+		if len(children) == 0 {
 			components.Small("无子任务")
 		} else {
-			for _, child := range x.Children {
-				m.relatedRow("子任务", child.ID, child.Subject, "")
+			for _, it := range children {
+				m.compactRelatedRow(it, layout, fmt.Sprintf("子任务 #%d", it.id))
 			}
 		}
 	})
 
-	v.Column().FillWidth().Background(theme.Faint).Radius(9).Pad(12).Gap(8).Children(func() {
-		components.Title(fmt.Sprintf("相关的问题 (%d)", len(x.Relations)))
-		if len(x.Relations) == 0 {
+	v.Column().FillWidth().Background(theme.Faint).Radius(9).Pad(12).Gap(6).Children(func() {
+		components.Title(fmt.Sprintf("相关的问题 (%d)", len(rels)))
+		if len(rels) == 0 {
 			components.Small("无相关任务")
 		} else {
-			for _, rel := range x.Relations {
-				other := rel.To
-				if other == x.ID {
-					other = rel.From
-				}
-				m.relatedRow(relationLabel(rel.Kind), other, rel.Subject, rel.Status)
+			for _, it := range rels {
+				m.compactRelatedRow(it, layout, fmt.Sprintf("%s #%d", relationLabel(it.relKind), it.id))
 			}
 		}
 	})
@@ -629,26 +826,56 @@ func (m *model) relationsSection(x *r.Issue) {
 	}
 }
 
-func (m *model) relatedRow(label string, id int, subject, status string) {
-	title := strings.TrimSpace(subject)
-	if title == "" {
-		title = fmt.Sprintf("工单 #%d", id)
+func (m *model) compactRelatedRow(it compactRelItem, layout compactRelLayout, hitLabel string) {
+	tip := ""
+	if it.relKind != "" && it.relKind != "relates" && it.relKind != "子任务" {
+		tip = relationLabel(it.relKind)
 	}
-	v.Row().FillWidth().Items(v.Center).Gap(10).Children(func() {
-		if components.Secondary(fmt.Sprintf("%s  #%d", label, id)) {
-			m.navigateToRow(r.Row{ID: id, Title: subject}, true)
-		}
-		v.Wrap(title).Basis(0).Grow(1).Bold()
-		if status != "" {
-			components.Small(status)
-		}
+	base := v.ButtonBase(hitLabel).FillWidth().Background(theme.White).Radius(6).PadX(10).PadY(6)
+	if tip != "" {
+		base = base.Tooltip(tip)
+	}
+	btn := components.HoverCard(base).Children(func() {
+		v.Row().FillWidth().Items(v.Center).Gap(8).Children(func() {
+			if layout.kindW > 0 {
+				v.Row().Width(layout.kindW).Shrink(0).Items(v.Center).Children(func() {
+					if it.tracker != "" {
+						_, kfg := trackerBadgeStyle(it.tracker)
+						v.Text(it.tracker).FontSize(12).Bold().Color(kfg).Ellipsis()
+					}
+				})
+			}
+			if layout.idW > 0 {
+				v.Row().Width(layout.idW).Shrink(0).Items(v.Center).Children(func() {
+					if it.id > 0 {
+						v.Text(fmt.Sprintf("#%d", it.id)).FontSize(13).Bold().Color(theme.Accent)
+					}
+				})
+			}
+			v.Text(it.subject).FontSize(13).Bold().Ellipsis().Basis(0).Grow(1)
+			if layout.stateW > 0 {
+				v.Row().Width(layout.stateW).Shrink(0).Items(v.Center).Justify(v.Center).Children(func() {
+					renderStatusBadge(it.status, true)
+				})
+			}
+			if layout.ownerW > 0 {
+				v.Row().Width(layout.ownerW).Shrink(0).Items(v.Center).Children(func() {
+					if it.assignee != "" {
+						v.Text(it.assignee).FontSize(12).Muted().Ellipsis()
+					}
+				})
+			}
+			renderProgressBar(it.progress)
+		})
 	})
+	if btn.Clicked() {
+		m.navigateToRow(r.Row{ID: it.id, Title: it.subject}, true)
+	}
 }
 
-func (m *model) history(state *tabViewState, x *r.Issue, rctx richContext) {
-	m.commentComposer(state, x, rctx)
+func (m *model) historyList(state *tabViewState, x *r.Issue, rctx richContext) {
 	shown := 0
-	for i := len(x.Journals) - 1; i >= 0; i-- {
+	for i := 0; i < len(x.Journals); i++ {
 		j := x.Journals[i]
 		hasNote := strings.TrimSpace(j.Notes) != ""
 		if !state.showActivity && !hasNote {
@@ -685,6 +912,8 @@ func (m *model) history(state *tabViewState, x *r.Issue, rctx richContext) {
 			if hasNote {
 				if components.Hand(components.LabelButton("引用", fmt.Sprintf("引用评论 %d", j.ID)).Ghost()).Clicked() {
 					m.QuoteJournal(x.ID, j.User.Name, j.Notes)
+					state.commentComposerOpen = true
+					state.scrollToBottom = 3
 				}
 			}
 		})

@@ -558,7 +558,7 @@ func (m *model) widgetCardBox(w store.Widget, x, y, width, height float32) {
 			return
 		}
 		if w.Kind == store.WidgetWeekTime {
-			v.Scroll().Basis(0).Grow(1).FillWidth().Gap(8).Children(func() {
+			v.Scroll().Basis(0).Grow(1).FillWidth().AlwaysScrollbars().PadRight(12).Gap(8).Children(func() {
 				m.weekTimeBody(ws)
 			})
 			return
@@ -568,7 +568,7 @@ func (m *model) widgetCardBox(w store.Widget, x, y, width, height float32) {
 			return
 		}
 		layout := measureIssueRowLayout(ws.Rows)
-		v.Scroll().Basis(0).Grow(1).FillWidth().PadRight(6).Gap(8).Children(func() {
+		v.Scroll().Basis(0).Grow(1).FillWidth().AlwaysScrollbars().PadRight(12).Gap(8).Children(func() {
 			for _, row := range ws.Rows {
 				v.Key(row.Key())
 				m.issueCompactRow(row, layout)

@@ -132,31 +132,57 @@ func (m *Model) RefreshWidget(id string) {
 		q = r.TodoQuery()
 	}
 
-	limit := widget.Limit
-	if limit <= 0 {
-		limit = 10
-	}
+	const maxWidgetRows = 200
 	go func() {
-		p, err := c.Search(ctx, q, 0)
+		var rows []r.Row
+		seen := make(map[string]bool)
+		total := 0
+		offset := 0
+		for {
+			p, err := c.Search(ctx, q, offset)
+			if err != nil {
+				post(func() {
+					if seq != ws.task.seq || m.client != c {
+						return
+					}
+					ws.Busy = false
+					if errors.Is(err, r.Status(401)) {
+						m.Logout(err.Error())
+						return
+					}
+					ws.Err = err.Error()
+				})
+				return
+			}
+			if p.Total > total {
+				total = p.Total
+			}
+			for _, row := range p.Rows {
+				k := row.Key()
+				if seen[k] {
+					continue
+				}
+				seen[k] = true
+				rows = append(rows, row)
+				if len(rows) >= maxWidgetRows {
+					break
+				}
+			}
+			if !p.More || p.Next <= offset || len(p.Rows) == 0 || len(rows) >= maxWidgetRows {
+				break
+			}
+			offset = p.Next
+		}
+		if total < len(rows) {
+			total = len(rows)
+		}
 		post(func() {
 			if seq != ws.task.seq || m.client != c {
 				return
 			}
 			ws.Busy = false
-			if err != nil {
-				if errors.Is(err, r.Status(401)) {
-					m.Logout(err.Error())
-					return
-				}
-				ws.Err = err.Error()
-				return
-			}
-			rows := p.Rows
-			if len(rows) > limit {
-				rows = rows[:limit]
-			}
 			ws.Rows = rows
-			ws.Total = p.Total
+			ws.Total = total
 			m.CacheRows(rows)
 		})
 	}()
