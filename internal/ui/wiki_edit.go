@@ -54,9 +54,6 @@ func (m *model) wikiEditPanel(tab *workbench.Tab) {
 		components.Row(func() {
 			components.Title(fmt.Sprintf("编辑 Wiki · %s", tab.Wiki.Title))
 			v.Spacer()
-			if components.Hand(components.LabelButton("收起", "收起 Wiki 编辑").Ghost().Disabled(d.Submitting)).Clicked() {
-				m.HideWikiEdit(tab.Key)
-			}
 		})
 
 		v.Scroll().Basis(0).Grow(1).FillWidth().AlwaysScrollbars().PadRight(10).Gap(10).Children(func() {

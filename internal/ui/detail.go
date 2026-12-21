@@ -43,6 +43,10 @@ var (
 		gfx.LineTo(20, 15), gfx.QuadTo(20, 16.5, 18.5, 16.5), gfx.LineTo(9, 16.5),
 		gfx.LineTo(4.5, 20), gfx.LineTo(4.5, 16.5), gfx.LineTo(4, 15), gfx.ClosePath(),
 	}}
+	detailTopIcon = gfx.Icon{ViewBox: 24, Stroke: 2.2, Cap: gfx.CapRound, Join: gfx.JoinRound, Commands: []gfx.PathCommand{
+		gfx.MoveTo(12, 19), gfx.LineTo(12, 5),
+		gfx.MoveTo(5, 12), gfx.LineTo(12, 5), gfx.LineTo(19, 12),
+	}}
 )
 
 func detailIconAction(icon gfx.Icon, label string, disabled bool) v.Box {
@@ -80,6 +84,15 @@ func detailIconTextAction(icon gfx.Icon, text, label string, primary bool) v.Box
 	})
 }
 
+func clearHeadingHighlight(state *tabViewState) {
+	if state == nil {
+		return
+	}
+	state.highlightHeadingIdx = -1
+	state.pinHeading = false
+	state.pinHeadingHasApplied = false
+}
+
 func clearNoteHighlight(state *tabViewState) {
 	if state == nil {
 		return
@@ -87,6 +100,144 @@ func clearNoteHighlight(state *tabViewState) {
 	state.highlightNote = 0
 	state.pinNote = false
 	state.pinNoteHasApplied = false
+	clearHeadingHighlight(state)
+}
+
+func (m *model) renderBackToTopButton(scroll v.Box, state *tabViewState, scrollKey string) {
+	pst := scroll.ScrollState()
+	if pst == nil || pst.Offset <= 120 {
+		return
+	}
+	v.Row().Fill().Items(v.End).Justify(v.End).PadRight(24).PadBottom(16).Children(func() {
+		btn := components.Hoverable(
+			v.ButtonBase("回到顶部").Size(36, 36).Radius(18).Background(theme.White).Border(1, theme.Border).Tooltip("回到顶部"),
+			theme.Blue, theme.BlueHover,
+		).Children(func() {
+			v.Row().Fill().Items(v.Center).Justify(v.Center).Children(func() {
+				v.Icon(detailTopIcon).Size(16, 16).Color(theme.Accent)
+			})
+		})
+		if btn.Clicked() {
+			clearNoteHighlight(state)
+			state.jumpToNote = 0
+			state.jumpToComments = 0
+			state.scrollToBottom = 0
+			state.jumpToHeadingFrames = 0
+			state.jumpToHeadingIdx = -1
+			state.hasPending = false
+			pst.ScrollTo(0)
+			state.scrollOffset[scrollKey] = 0
+			if scrollKey == "Wiki" {
+				state.lastWikiScroll = 0
+			} else {
+				state.lastUnifiedScroll = 0
+			}
+		}
+	})
+}
+
+func (m *model) attachmentsSection(state *tabViewState, attachments []r.Attachment) {
+	if len(attachments) == 0 {
+		return
+	}
+	v.Divider()
+	components.Row(func() {
+		toggleText := fmt.Sprintf("▸ 附件 (%d)", len(attachments))
+		toggleLabel := "展开附件"
+		if state.showAttachments {
+			toggleText = fmt.Sprintf("▾ 附件 (%d)", len(attachments))
+			toggleLabel = "收起附件"
+		}
+		if components.Hand(components.LabelButton(toggleText, toggleLabel).Ghost().Height(28).PadX(6)).Clicked() {
+			state.showAttachments = !state.showAttachments
+			if !state.showAttachments {
+				state.hoverAttachmentID = 0
+			}
+		}
+	})
+	if state.showAttachments {
+		v.Column().FillWidth().Gap(6).Children(func() {
+			for idx, a := range attachments {
+				v.Key(fmt.Sprintf("att-row-%d-%d", a.ID, idx))
+				m.attachmentRow(state, a)
+			}
+		})
+	}
+}
+
+func paintAttachmentImageHoverCard(d *v.DrawContext, anchor gfx.Rect, a r.Attachment, p *preview) {
+	if d == nil || d.Canvas == nil || d.Frame == nil {
+		return
+	}
+	vp := d.Frame.GetBounds()
+	const (
+		padX     float32 = 10
+		padY     float32 = 8
+		headerH  float32 = 20
+		maxImgW  float32 = 420
+		maxImgH  float32 = 300
+		minCardW float32 = 180
+	)
+	var drawW, drawH float32
+	hasBmp := p != nil && p.bitmap.Width > 0 && p.bitmap.Height > 0
+	if hasBmp {
+		scale := max(float32(1), float32(p.bitmap.Width)/maxImgW, float32(p.bitmap.Height)/maxImgH)
+		drawW = max(1, float32(p.bitmap.Width)/scale)
+		drawH = max(1, float32(p.bitmap.Height)/scale)
+	}
+	titleStyle := gfx.TextStyle{Size: 12, Weight: gfx.WeightBold, Color: theme.Text}
+	msgStyle := gfx.TextStyle{Size: 12, Color: theme.InkMuted}
+	statusMsg := ""
+	if !hasBmp {
+		switch {
+		case p == nil || p.busy:
+			statusMsg = "正在加载图片预览…"
+		case p.message != "":
+			statusMsg = p.message
+		default:
+			statusMsg = "暂无可显示预览"
+		}
+	}
+	contentW := drawW
+	if !hasBmp {
+		contentW = max(minCardW-padX*2, d.Canvas.TextWidthStyle(statusMsg, msgStyle)+4)
+	}
+	titleW := d.Canvas.TextWidthStyle(a.Filename, titleStyle) + 4
+	cardW := min(max(max(contentW, titleW)+padX*2, minCardW), maxImgW+padX*2)
+	contentH := drawH
+	if !hasBmp {
+		contentH = 26
+	}
+	cardH := padY*2 + headerH + 4 + contentH
+
+	x := anchor.X
+	if x+cardW > vp.X+vp.Width-10 {
+		x = vp.X + vp.Width - cardW - 10
+	}
+	if x < vp.X+10 {
+		x = vp.X + 10
+	}
+	y := anchor.Y + anchor.Height + 6
+	if y+cardH > vp.Y+vp.Height-10 {
+		y = anchor.Y - cardH - 6
+	}
+	if y < vp.Y+10 {
+		y = vp.Y + 10
+	}
+	card := gfx.Rect{X: x, Y: y, Width: cardW, Height: cardH}
+
+	d.Canvas.PushLayer(v.TooltipLayer)
+	defer d.Canvas.PopLayer()
+	d.Canvas.Rounded(gfx.Rect{X: card.X, Y: card.Y + 3, Width: card.Width, Height: card.Height}, 8, theme.Shadow)
+	d.Canvas.RoundedBorder(card, 8, 1, theme.Border, theme.White)
+	d.Canvas.Label(a.Filename, gfx.Rect{X: card.X + padX, Y: card.Y + padY, Width: cardW - padX*2, Height: headerH}, titleStyle)
+	if hasBmp {
+		imgX := card.X + (cardW-drawW)/2
+		imgY := card.Y + padY + headerH + 4
+		d.Canvas.DrawBitmap(p.bitmap, gfx.Rect{X: imgX, Y: imgY, Width: drawW, Height: drawH})
+	} else {
+		d.Canvas.Label(statusMsg, gfx.Rect{X: card.X + padX, Y: card.Y + padY + headerH + 4, Width: cardW - padX*2, Height: contentH}, msgStyle)
+	}
 }
 
 func date(s string) string {
@@ -599,6 +750,14 @@ func (m *model) contentView(tab *workbench.Tab) {
 	state := m.viewState(tab.Key)
 	if state.read.ctx != tab.DetailContext {
 		state.read = reading{ctx: tab.DetailContext, docs: make(map[string]*richDocument), previews: make(map[int]*preview), slots: make(chan struct{}, 2)}
+		state.headingOffsets = make(map[int]float32)
+		state.headingAnchorIndex = make(map[string]int)
+		state.jumpToHeadingIdx = -1
+		state.highlightHeadingIdx = -1
+		state.jumpToHeadingFrames = 0
+		state.pinHeading = false
+		state.pinHeadingHasApplied = false
+		state.hoverAttachmentID = 0
 	}
 	if m.lastContentKey != tab.Key {
 		if prev := m.views[m.lastContentKey]; prev != nil {
@@ -647,6 +806,7 @@ func (m *model) contentView(tab *workbench.Tab) {
 			if tab.Wiki.Title != "" {
 				wikiEditOpen := m.WikiDraft(tab.Key).Open
 				if detailIconTextAction(detailEditIcon, "编辑", "编辑 Wiki", wikiEditOpen).Clicked() {
+					clearNoteHighlight(state)
 					if wikiEditOpen {
 						m.HideWikiEdit(tab.Key)
 					} else {
@@ -723,37 +883,70 @@ func (m *model) contentView(tab *workbench.Tab) {
 			})
 			v.Divider()
 			v.Key(tab.Key)
-			scroll := v.Scroll().Basis(0).Grow(1).FillWidth().AlwaysScrollbars().PadRight(12)
-			m.bindTabScroll(scroll, state, "Wiki", !tab.Loading)
-			if pst := scroll.ScrollState(); pst != nil {
-				state.activeScrollOffset = pst.Offset
-				if state.jumpToHeadingFrames > 0 && state.jumpToHeading != "" {
-					if off, ok := lookupHeadingOffset(state.headingOffsets, state.jumpToHeading); ok {
-						target := min(max(off-12, 0), pst.Max())
-						pst.ScrollTo(target)
-						state.scrollOffset["Wiki"] = target
+			var wikiScroll v.Box
+			v.Stack().Basis(0).Grow(1).FillWidth().Children(func() {
+				wikiScroll = v.Scroll().Fill().AlwaysScrollbars().PadRight(12)
+				m.bindTabScroll(wikiScroll, state, "Wiki", !tab.Loading)
+				if pst := wikiScroll.ScrollState(); pst != nil {
+					state.activeScrollOffset = pst.Offset
+					if pst.Offset != state.lastWikiScroll {
+						diff := pst.Offset - state.lastWikiScroll
+						if diff < 0 {
+							diff = -diff
+						}
+						if diff > 0.5 {
+							state.hoverAttachmentID = 0
+							for _, doc := range state.read.docs {
+								doc.hoveringLink = false
+								doc.hoverLinkID = 0
+								doc.hoverTarget = gfx.ID{}
+							}
+						}
+						if state.jumpToHeadingFrames == 0 && (state.highlightHeadingIdx >= 0 || state.pinHeading) {
+							refOff := state.lastWikiScroll
+							if state.pinHeadingHasApplied {
+								refOff = state.pinHeadingApplied
+							}
+							pd := pst.Offset - refOff
+							if pd < 0 {
+								pd = -pd
+							}
+							if pd > 12 {
+								clearHeadingHighlight(state)
+							}
+						}
+						state.lastWikiScroll = pst.Offset
 					}
-					state.jumpToHeadingFrames--
-					if state.jumpToHeadingFrames == 0 {
-						state.jumpToHeading = ""
+					if state.jumpToHeadingFrames > 0 && state.jumpToHeadingIdx >= 0 {
+						if off, ok := state.headingOffsets[state.jumpToHeadingIdx]; ok {
+							target := min(max(off-12, 0), pst.Max())
+							pst.ScrollTo(target)
+							state.scrollOffset["Wiki"] = target
+							state.lastWikiScroll = target
+							state.pinHeadingApplied = target
+							state.pinHeadingHasApplied = true
+						}
+						state.jumpToHeadingFrames--
 					}
 				}
-			}
-			scroll.Draw(func(d *v.DrawContext) {
-				state.scrollTopY = d.Rect.Y
-				state.activeScrollTopY = d.Rect.Y
-				if state.jumpToHeadingFrames > 0 {
-					d.Frame.RequestRelayout()
-				}
-			})
-			scroll.Children(func() {
-				v.TextSelectionArea(&state.selection).FillWidth().Children(func() {
-					m.rich(state, "Wiki", w.Text, rctx, w.Attachments)
-					for _, a := range w.Attachments {
-						body(a.Filename)
-						m.media(state, a)
+				wikiScroll.Draw(func(d *v.DrawContext) {
+					state.scrollTopY = d.Rect.Y
+					state.activeScrollTopY = d.Rect.Y
+					if d.Rect.Width > 0 {
+						state.contentWidth = d.Rect.Width - 12
+					}
+					if state.jumpToHeadingFrames > 0 {
+						d.Frame.RequestRelayout()
 					}
 				})
+				wikiScroll.Children(func() {
+					v.TextSelectionArea(&state.selection).FillWidth().Gap(10).Children(func() {
+						m.rich(state, "Wiki", w.Text, rctx, w.Attachments)
+						m.attachmentsSection(state, w.Attachments)
+						v.Row().Height(68).Shrink(0)
+					})
+				})
+				m.renderBackToTopButton(wikiScroll, state, "Wiki")
 			})
 			return
 		}
@@ -832,290 +1025,290 @@ func (m *model) contentView(tab *workbench.Tab) {
 		})
 		v.Divider()
 		v.Key(tab.Key + "/unified")
-		scroll := v.Scroll().Basis(0).Grow(1).FillWidth().AlwaysScrollbars().PadRight(12)
-		m.bindTabScroll(scroll, state, "统一", !tab.Loading)
-		if pst := scroll.ScrollState(); pst != nil {
-			state.activeScrollOffset = pst.Offset
-			if pst.Offset != state.lastUnifiedScroll {
-				diff := pst.Offset - state.lastUnifiedScroll
-				if diff < 0 {
-					diff = -diff
-				}
-				if diff > 0.5 {
-					for _, doc := range state.read.docs {
-						doc.hoveringLink = false
-						doc.hoverLinkID = 0
-						doc.hoverTarget = gfx.ID{}
+		var scroll v.Box
+		v.Stack().Basis(0).Grow(1).FillWidth().Children(func() {
+			scroll = v.Scroll().Fill().AlwaysScrollbars().PadRight(12)
+			m.bindTabScroll(scroll, state, "统一", !tab.Loading)
+			if pst := scroll.ScrollState(); pst != nil {
+				state.activeScrollOffset = pst.Offset
+				if pst.Offset != state.lastUnifiedScroll {
+					diff := pst.Offset - state.lastUnifiedScroll
+					if diff < 0 {
+						diff = -diff
 					}
-				}
-				// 非自动定位期间，用户滚动页面超过阈值即取消 note 高亮与锚定
-				if state.jumpToNote == 0 && state.scrollToBottom == 0 && state.jumpToComments == 0 && state.jumpToHeadingFrames == 0 {
-					if state.highlightNote > 0 || state.pinNote {
-						refOff := state.lastUnifiedScroll
-						if state.pinNoteHasApplied {
-							refOff = state.pinNoteApplied
-						}
-						pd := pst.Offset - refOff
-						if pd < 0 {
-							pd = -pd
-						}
-						if pd > 12 {
-							clearNoteHighlight(state)
+					if diff > 0.5 {
+						state.hoverAttachmentID = 0
+						for _, doc := range state.read.docs {
+							doc.hoveringLink = false
+							doc.hoverLinkID = 0
+							doc.hoverTarget = gfx.ID{}
 						}
 					}
-				}
-				state.lastUnifiedScroll = pst.Offset
-			}
-			if state.scrollToBottom > 0 {
-				if pst.Max() > 0 {
-					target := pst.Max()
-					pst.ScrollTo(target)
-					state.scrollOffset["统一"] = target
-					state.lastUnifiedScroll = target
-				}
-				state.scrollToBottom--
-			} else if state.jumpToNote > 0 {
-				if state.noteOffset >= 0 && state.noteTopY > 0 {
-					target := min(max(state.noteOffset-12, 0), pst.Max())
-					pst.ScrollTo(target)
-					state.scrollOffset["统一"] = target
-					state.lastUnifiedScroll = target
-					state.pinNoteApplied = target
-					state.pinNoteHasApplied = true
-				}
-				state.jumpToNote--
-			} else if state.jumpToHeadingFrames > 0 && state.jumpToHeading != "" {
-				if off, ok := lookupHeadingOffset(state.headingOffsets, state.jumpToHeading); ok {
-					target := min(max(off-12, 0), pst.Max())
-					pst.ScrollTo(target)
-					state.scrollOffset["统一"] = target
-					state.lastUnifiedScroll = target
-				}
-				state.jumpToHeadingFrames--
-				if state.jumpToHeadingFrames == 0 {
-					state.jumpToHeading = ""
-				}
-			} else if state.jumpToComments > 0 {
-				if state.commentsOffset >= 0 && state.commentsTopY > 0 {
-					target := min(max(state.commentsOffset-8, 0), pst.Max())
-					pst.ScrollTo(target)
-					state.scrollOffset["统一"] = target
-					state.lastUnifiedScroll = target
-				}
-				state.jumpToComments--
-			}
-		}
-		scroll.Draw(func(d *v.DrawContext) {
-			state.scrollTopY = d.Rect.Y
-			state.activeScrollTopY = d.Rect.Y
-			if state.scrollToBottom > 0 || state.jumpToComments > 0 || state.jumpToNote > 0 || state.jumpToHeadingFrames > 0 {
-				d.Frame.RequestRelayout()
-			}
-		})
-		scroll.Children(func() {
-			v.TextSelectionArea(&state.selection).FillWidth().Gap(12).Children(func() {
-				// 1. 统一属性卡片：默认展示关键字段（复用工作台状态/优先级/完成度视觉），其余收纳至「详细属性」
-				type attrItem struct {
-					k string
-					v any
-				}
-				var branchField *r.Ref
-				var multiField *r.Ref
-				var detailFields []r.Ref
-				for i := range x.Fields {
-					f := x.Fields[i]
-					switch {
-					case branchField == nil && isBranchFieldName(f.Name):
-						cp := f
-						branchField = &cp
-					case multiField == nil && isMultiAssigneeFieldName(f.Name):
-						cp := f
-						multiField = &cp
-					default:
-						detailFields = append(detailFields, f)
-					}
-				}
-				var primaryExtra []attrItem
-				if branchField != nil {
-					primaryExtra = append(primaryExtra, attrItem{branchField.Name, branchField.Value})
-				}
-				if multiField != nil {
-					if mv := m.formatMultiAssigneeValue(x, multiField.Value); mv != "" {
-						primaryExtra = append(primaryExtra, attrItem{multiField.Name, mv})
-					} else {
-						detailFields = append(detailFields, *multiField)
-					}
-				}
-
-				var extraAttrs []attrItem
-				extraAttrs = append(extraAttrs, attrItem{"开始日期", x.Start})
-				if x.Category.Name != "" {
-					extraAttrs = append(extraAttrs, attrItem{"类别", x.Category.Name})
-				}
-				if x.Closed != "" {
-					extraAttrs = append(extraAttrs, attrItem{"关闭于", date(x.Closed)})
-				}
-				extraAttrs = append(extraAttrs,
-					attrItem{"项目", x.Project.Name},
-					attrItem{"跟踪", x.Tracker.Name},
-					attrItem{"作者", x.Author.Name},
-					attrItem{"创建于", date(x.Created)},
-					attrItem{"更新于", date(x.Updated)},
-				)
-				if len(x.Watchers) > 0 {
-					extraAttrs = append(extraAttrs, attrItem{"关注者", names(x.Watchers)})
-				}
-				extraCount := len(extraAttrs) + len(detailFields)
-
-				v.Column().FillWidth().Background(theme.Faint).Radius(9).Pad(14).Gap(9).Children(func() {
-					pairRow("状态", func() {
-						if strings.TrimSpace(x.Status.Name) != "" {
-							renderStatusBadge(x.Status.Name, false)
-						} else {
-							v.Text("—")
-						}
-					}, "优先级", func() {
-						if strings.TrimSpace(x.Priority.Name) != "" {
-							renderPriorityText(x.Priority.Name)
-						} else {
-							v.Text("—")
-						}
-					})
-					pair("指派给", x.Assignee.Name, "目标版本", x.Version.Name)
-					pairRow("% 完成", func() {
-						renderProgressBar(x.Progress)
-					}, "计划完成日期", func() {
-						v.Wrap(value(x.Due))
-					})
-					pair("耗时", formatSpentText(x.Spent, x.TotalSpent), "预期时间", hours(x.Estimate))
-					for i := 0; i < len(primaryExtra); i += 2 {
-						if i+1 < len(primaryExtra) {
-							pair(primaryExtra[i].k, primaryExtra[i].v, primaryExtra[i+1].k, primaryExtra[i+1].v)
-						} else {
-							attr(primaryExtra[i].k, primaryExtra[i].v)
-						}
-					}
-
-					if extraCount > 0 {
-						components.Row(func() {
-							toggleText := fmt.Sprintf("▸ 详细属性 (%d)", extraCount)
-							toggleLabel := "展开详细属性"
-							if state.showDetailAttrs {
-								toggleText = "▾ 详细属性"
-								toggleLabel = "收起详细属性"
+					// 非自动定位期间，用户滚动页面超过阈值即取消 note/heading 高亮与锚定
+					if state.jumpToNote == 0 && state.scrollToBottom == 0 && state.jumpToComments == 0 && state.jumpToHeadingFrames == 0 {
+						if state.highlightNote > 0 || state.pinNote {
+							refOff := state.lastUnifiedScroll
+							if state.pinNoteHasApplied {
+								refOff = state.pinNoteApplied
 							}
-							if components.Hand(components.LabelButton(toggleText, toggleLabel).Ghost().Height(26).PadX(6)).Clicked() {
-								state.showDetailAttrs = !state.showDetailAttrs
+							pd := pst.Offset - refOff
+							if pd < 0 {
+								pd = -pd
+							}
+							if pd > 12 {
+								clearNoteHighlight(state)
+							}
+						}
+						if state.highlightHeadingIdx >= 0 || state.pinHeading {
+							refOff := state.lastUnifiedScroll
+							if state.pinHeadingHasApplied {
+								refOff = state.pinHeadingApplied
+							}
+							pd := pst.Offset - refOff
+							if pd < 0 {
+								pd = -pd
+							}
+							if pd > 12 {
+								clearHeadingHighlight(state)
+							}
+						}
+					}
+					state.lastUnifiedScroll = pst.Offset
+				}
+				if state.scrollToBottom > 0 {
+					if pst.Max() > 0 {
+						target := pst.Max()
+						pst.ScrollTo(target)
+						state.scrollOffset["统一"] = target
+						state.lastUnifiedScroll = target
+					}
+					state.scrollToBottom--
+				} else if state.jumpToNote > 0 {
+					if state.noteOffset >= 0 && state.noteTopY > 0 {
+						target := min(max(state.noteOffset-12, 0), pst.Max())
+						pst.ScrollTo(target)
+						state.scrollOffset["统一"] = target
+						state.lastUnifiedScroll = target
+						state.pinNoteApplied = target
+						state.pinNoteHasApplied = true
+					}
+					state.jumpToNote--
+				} else if state.jumpToHeadingFrames > 0 && state.jumpToHeadingIdx >= 0 {
+					if off, ok := state.headingOffsets[state.jumpToHeadingIdx]; ok {
+						target := min(max(off-12, 0), pst.Max())
+						pst.ScrollTo(target)
+						state.scrollOffset["统一"] = target
+						state.lastUnifiedScroll = target
+						state.pinHeadingApplied = target
+						state.pinHeadingHasApplied = true
+					}
+					state.jumpToHeadingFrames--
+				} else if state.jumpToComments > 0 {
+					if state.commentsOffset >= 0 && state.commentsTopY > 0 {
+						target := min(max(state.commentsOffset-8, 0), pst.Max())
+						pst.ScrollTo(target)
+						state.scrollOffset["统一"] = target
+						state.lastUnifiedScroll = target
+					}
+					state.jumpToComments--
+				}
+			}
+			scroll.Draw(func(d *v.DrawContext) {
+				state.scrollTopY = d.Rect.Y
+				state.activeScrollTopY = d.Rect.Y
+				if d.Rect.Width > 0 {
+					state.contentWidth = d.Rect.Width - 12
+				}
+				if state.scrollToBottom > 0 || state.jumpToComments > 0 || state.jumpToNote > 0 || state.jumpToHeadingFrames > 0 {
+					d.Frame.RequestRelayout()
+				}
+			})
+			scroll.Children(func() {
+				v.TextSelectionArea(&state.selection).FillWidth().Gap(12).Children(func() {
+					// 1. 统一属性卡片：默认展示关键字段（复用工作台状态/优先级/完成度视觉），其余收纳至「详细属性」
+					type attrItem struct {
+						k string
+						v any
+					}
+					var branchField *r.Ref
+					var multiField *r.Ref
+					var detailFields []r.Ref
+					for i := range x.Fields {
+						f := x.Fields[i]
+						switch {
+						case branchField == nil && isBranchFieldName(f.Name):
+							cp := f
+							branchField = &cp
+						case multiField == nil && isMultiAssigneeFieldName(f.Name):
+							cp := f
+							multiField = &cp
+						default:
+							detailFields = append(detailFields, f)
+						}
+					}
+					var primaryExtra []attrItem
+					if branchField != nil {
+						primaryExtra = append(primaryExtra, attrItem{branchField.Name, branchField.Value})
+					}
+					if multiField != nil {
+						if mv := m.formatMultiAssigneeValue(x, multiField.Value); mv != "" {
+							primaryExtra = append(primaryExtra, attrItem{multiField.Name, mv})
+						} else {
+							detailFields = append(detailFields, *multiField)
+						}
+					}
+
+					var extraAttrs []attrItem
+					extraAttrs = append(extraAttrs, attrItem{"开始日期", x.Start})
+					if x.Category.Name != "" {
+						extraAttrs = append(extraAttrs, attrItem{"类别", x.Category.Name})
+					}
+					if x.Closed != "" {
+						extraAttrs = append(extraAttrs, attrItem{"关闭于", date(x.Closed)})
+					}
+					extraAttrs = append(extraAttrs,
+						attrItem{"项目", x.Project.Name},
+						attrItem{"跟踪", x.Tracker.Name},
+						attrItem{"作者", x.Author.Name},
+						attrItem{"创建于", date(x.Created)},
+						attrItem{"更新于", date(x.Updated)},
+					)
+					if len(x.Watchers) > 0 {
+						extraAttrs = append(extraAttrs, attrItem{"关注者", names(x.Watchers)})
+					}
+					extraCount := len(extraAttrs) + len(detailFields)
+
+					v.Column().FillWidth().Background(theme.Faint).Radius(9).Pad(14).Gap(9).Children(func() {
+						pairRow("状态", func() {
+							if strings.TrimSpace(x.Status.Name) != "" {
+								renderStatusBadge(x.Status.Name, false)
+							} else {
+								v.Text("—")
+							}
+						}, "优先级", func() {
+							if strings.TrimSpace(x.Priority.Name) != "" {
+								renderPriorityText(x.Priority.Name)
+							} else {
+								v.Text("—")
 							}
 						})
-					}
-
-					if state.showDetailAttrs {
-						v.Divider()
-						for i := 0; i < len(extraAttrs); i += 2 {
-							if i+1 < len(extraAttrs) {
-								pair(extraAttrs[i].k, extraAttrs[i].v, extraAttrs[i+1].k, extraAttrs[i+1].v)
+						pair("指派给", x.Assignee.Name, "目标版本", x.Version.Name)
+						pairRow("% 完成", func() {
+							renderProgressBar(x.Progress)
+						}, "计划完成日期", func() {
+							v.Wrap(value(x.Due))
+						})
+						pair("耗时", formatSpentText(x.Spent, x.TotalSpent), "预期时间", hours(x.Estimate))
+						for i := 0; i < len(primaryExtra); i += 2 {
+							if i+1 < len(primaryExtra) {
+								pair(primaryExtra[i].k, primaryExtra[i].v, primaryExtra[i+1].k, primaryExtra[i+1].v)
 							} else {
-								attr(extraAttrs[i].k, extraAttrs[i].v)
+								attr(primaryExtra[i].k, primaryExtra[i].v)
 							}
 						}
-						if len(detailFields) > 0 {
+
+						if extraCount > 0 {
+							components.Row(func() {
+								toggleText := fmt.Sprintf("▸ 详细属性 (%d)", extraCount)
+								toggleLabel := "展开详细属性"
+								if state.showDetailAttrs {
+									toggleText = "▾ 详细属性"
+									toggleLabel = "收起详细属性"
+								}
+								if components.Hand(components.LabelButton(toggleText, toggleLabel).Ghost().Height(26).PadX(6)).Clicked() {
+									state.showDetailAttrs = !state.showDetailAttrs
+								}
+							})
+						}
+
+						if state.showDetailAttrs {
 							v.Divider()
-							for i := 0; i < len(detailFields); i += 2 {
-								if i+1 < len(detailFields) {
-									pair(detailFields[i].Name, m.formatCustomFieldDisplay(x, detailFields[i]), detailFields[i+1].Name, m.formatCustomFieldDisplay(x, detailFields[i+1]))
+							for i := 0; i < len(extraAttrs); i += 2 {
+								if i+1 < len(extraAttrs) {
+									pair(extraAttrs[i].k, extraAttrs[i].v, extraAttrs[i+1].k, extraAttrs[i+1].v)
 								} else {
-									attr(detailFields[i].Name, m.formatCustomFieldDisplay(x, detailFields[i]))
+									attr(extraAttrs[i].k, extraAttrs[i].v)
+								}
+							}
+							if len(detailFields) > 0 {
+								v.Divider()
+								for i := 0; i < len(detailFields); i += 2 {
+									if i+1 < len(detailFields) {
+										pair(detailFields[i].Name, m.formatCustomFieldDisplay(x, detailFields[i]), detailFields[i+1].Name, m.formatCustomFieldDisplay(x, detailFields[i+1]))
+									} else {
+										attr(detailFields[i].Name, m.formatCustomFieldDisplay(x, detailFields[i]))
+									}
 								}
 							}
 						}
-					}
-				})
+					})
 
-				// 2. 描述区（含引用按钮）
-				v.Divider()
-				components.Row(func() {
-					components.Title("描述")
-					v.Spacer()
-					if strings.TrimSpace(x.Description) != "" {
-						if components.Hand(components.LabelButton("引用", "引用描述").Ghost()).Clicked() {
-							m.QuoteJournal(x.ID, x.Author.Name, x.Description)
-							state.commentComposerOpen = true
-							state.scrollToBottom = 3
-						}
-					}
-				})
-				m.rich(state, "描述", x.Description, rctx, x.Attachments)
-
-				// 2.5 检查列表（Redmine Checklists 插件数据，支持勾选与默认折叠）
-				if len(x.Checklists) > 0 {
-					v.Divider()
-					m.checklistsSection(state, x)
-				}
-
-				// 3. 附件区（默认收起，点击展开/收起单行条目列表）
-				if len(x.Attachments) > 0 {
+					// 2. 描述区（含引用按钮）
 					v.Divider()
 					components.Row(func() {
-						toggleText := fmt.Sprintf("▸ 附件 (%d)", len(x.Attachments))
-						toggleLabel := "展开附件"
-						if state.showAttachments {
-							toggleText = fmt.Sprintf("▾ 附件 (%d)", len(x.Attachments))
-							toggleLabel = "收起附件"
-						}
-						if components.Hand(components.LabelButton(toggleText, toggleLabel).Ghost().Height(28).PadX(6)).Clicked() {
-							state.showAttachments = !state.showAttachments
+						components.Title("描述")
+						v.Spacer()
+						if strings.TrimSpace(x.Description) != "" {
+							if components.Hand(components.LabelButton("引用", "引用描述").Ghost()).Clicked() {
+								m.QuoteJournal(x.ID, x.Author.Name, x.Description)
+								state.commentComposerOpen = true
+								state.scrollToBottom = 3
+							}
 						}
 					})
-					if state.showAttachments {
-						v.Column().FillWidth().Gap(6).Children(func() {
-							for idx, a := range x.Attachments {
-								v.Key(fmt.Sprintf("att-row-%d-%d", a.ID, idx))
-								m.attachmentRow(state, a)
+					m.rich(state, "描述", x.Description, rctx, x.Attachments)
+
+					// 2.5 检查列表（Redmine Checklists 插件数据，支持勾选与默认折叠）
+					if len(x.Checklists) > 0 {
+						v.Divider()
+						m.checklistsSection(state, x)
+					}
+
+					// 3. 附件区（默认收起，点击展开/收起单行条目列表；图片悬停预览）
+					m.attachmentsSection(state, x.Attachments)
+
+					// 4. 子任务与相关的问题（单行紧凑列表，支持折叠且 0 条或 >5 条默认收起）
+					v.Divider()
+					m.relationsSection(state, x)
+
+					// 5. 评论与动态区（直接接在详情下方）
+					v.Divider()
+					v.Row().FillWidth().Items(v.Center).Gap(10).Draw(func(d *v.DrawContext) {
+						state.commentsTopY = d.Rect.Y
+						if cur := scroll.ScrollState(); cur != nil && state.scrollTopY > 0 {
+							state.commentsOffset = cur.Offset + (d.Rect.Y - state.scrollTopY)
+						}
+					}).Children(func() {
+						titleText := "评论"
+						if activityCount > 0 {
+							titleText = fmt.Sprintf("评论 (%d)", activityCount)
+						}
+						components.Title(titleText)
+						v.Spacer()
+						v.TextField(&state.notes, "查找评论", "查找评论/作者/动态").Width(220)
+						v.Checkbox(&state.showActivity, fmt.Sprintf("展开动态 (%d)", len(x.Journals)))
+					})
+					m.historyList(scroll, state, x, rctx)
+
+					// 6. 页面最底部评论输入区（默认折叠为入口条，点击展开编辑框）
+					draft := m.CommentDraft(x.ID)
+					hasDraft := strings.TrimSpace(draft.Notes) != "" || len(draft.Attachments) > 0 || draft.Err != "" || draft.Submitting
+					if state.commentComposerOpen || hasDraft {
+						m.commentComposer(state, x, rctx)
+					} else {
+						v.Row().FillWidth().Background(theme.Faint).Radius(8).PadX(12).PadY(10).Items(v.Center).Gap(10).Children(func() {
+							components.Small("按 Ctrl/Shift 或点击右侧按钮即可回复评论")
+							v.Spacer()
+							if components.Hand(components.LabelButton("+ 写评论", "展开写评论").Outline().Height(28).PadX(12)).Clicked() {
+								state.commentComposerOpen = true
+								state.scrollToBottom = 3
 							}
 						})
 					}
-				}
-
-				// 4. 子任务与相关的问题（单行紧凑列表，支持折叠且 0 条或 >5 条默认收起）
-				v.Divider()
-				m.relationsSection(state, x)
-
-				// 5. 评论与动态区（直接接在详情下方）
-				v.Divider()
-				v.Row().FillWidth().Items(v.Center).Gap(10).Draw(func(d *v.DrawContext) {
-					state.commentsTopY = d.Rect.Y
-					if cur := scroll.ScrollState(); cur != nil && state.scrollTopY > 0 {
-						state.commentsOffset = cur.Offset + (d.Rect.Y - state.scrollTopY)
-					}
-				}).Children(func() {
-					titleText := "评论"
-					if activityCount > 0 {
-						titleText = fmt.Sprintf("评论 (%d)", activityCount)
-					}
-					components.Title(titleText)
-					v.Spacer()
-					v.TextField(&state.notes, "查找评论", "查找评论/作者/动态").Width(220)
-					v.Checkbox(&state.showActivity, fmt.Sprintf("展开动态 (%d)", len(x.Journals)))
+					v.Row().Height(68).Shrink(0)
 				})
-				m.historyList(scroll, state, x, rctx)
-
-				// 6. 页面最底部评论输入区（默认折叠为入口条，点击展开编辑框）
-				draft := m.CommentDraft(x.ID)
-				hasDraft := strings.TrimSpace(draft.Notes) != "" || len(draft.Attachments) > 0 || draft.Err != "" || draft.Submitting
-				if state.commentComposerOpen || hasDraft {
-					m.commentComposer(state, x, rctx)
-				} else {
-					v.Row().FillWidth().Background(theme.Faint).Radius(8).PadX(12).PadY(10).Items(v.Center).Gap(10).Children(func() {
-						components.Small("按 Ctrl/Shift 或点击右侧按钮即可回复评论")
-						v.Spacer()
-						if components.Hand(components.LabelButton("+ 写评论", "展开写评论").Outline().Height(28).PadX(12)).Clicked() {
-							state.commentComposerOpen = true
-							state.scrollToBottom = 3
-						}
-					})
-				}
 			})
+			m.renderBackToTopButton(scroll, state, "统一")
 		})
 	})
 }
@@ -1124,7 +1317,32 @@ func (m *model) attachmentRow(state *tabViewState, a r.Attachment) {
 	if state.openAttachments == nil {
 		state.openAttachments = make(map[int]bool)
 	}
-	v.Column().FillWidth().Background(theme.Faint).Radius(7).PadX(10).PadY(7).Gap(6).Children(func() {
+	isImage := a.ID > 0 && a.Kind() == "image"
+	rowBg := theme.Faint
+	if isImage && state.hoverAttachmentID == a.ID {
+		rowBg = theme.Blue
+	}
+	card := v.Column().FillWidth().Background(rowBg).Radius(7).PadX(10).PadY(7).Gap(6)
+	if isImage {
+		card = card.HitWith(card.N().ID, "附件 "+a.Filename, gfx.HitOptions{
+			Role:   gfx.RoleGroup,
+			Cursor: gfx.PointerCursorHand,
+		})
+		hovered := card.State().Hovered || card.StateWithin().Hovered
+		if hovered {
+			state.hoverAttachmentID = a.ID
+		} else if state.hoverAttachmentID == a.ID {
+			state.hoverAttachmentID = 0
+		}
+		card = card.DrawOver(func(d *v.DrawContext) {
+			if state.hoverAttachmentID == a.ID {
+				state.hoverAttachmentRect = d.Rect
+				p := m.previewFor(state, a)
+				paintAttachmentImageHoverCard(d, d.Rect, a, p)
+			}
+		})
+	}
+	card.Children(func() {
 		v.Row().FillWidth().Items(v.Center).Gap(10).Children(func() {
 			v.Text(a.Filename).Bold().Ellipsis().Basis(0).Grow(1)
 			meta := strings.Join(nonempty(
@@ -1135,7 +1353,11 @@ func (m *model) attachmentRow(state *tabViewState, a r.Attachment) {
 			if meta != "" {
 				components.Small(meta)
 			}
-			if a.ID > 0 && (a.Kind() == "image" || a.Kind() == "video") {
+			if isImage {
+				v.Row().Background(theme.Blue).Border(1, theme.Border).Radius(4).PadX(6).PadY(2).Shrink(0).Children(func() {
+					v.Text("悬停预览").FontSize(11).Color(theme.Accent)
+				})
+			} else if a.ID > 0 && a.Kind() == "video" {
 				expanded := state.openAttachments[a.ID]
 				btnTxt := "预览"
 				if expanded {
@@ -1149,7 +1371,7 @@ func (m *model) attachmentRow(state *tabViewState, a r.Attachment) {
 		if a.Description != "" {
 			components.Small(a.Description)
 		}
-		if a.ID > 0 && state.openAttachments[a.ID] {
+		if a.ID > 0 && a.Kind() == "video" && state.openAttachments[a.ID] {
 			m.media(state, a)
 		}
 	})

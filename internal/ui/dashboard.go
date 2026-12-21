@@ -439,7 +439,7 @@ func (m *model) dashboardView() {
 					m.addWidgetMenu = false
 				}
 			} else {
-				if components.Secondary("刷新全部") {
+				if detailIconAction(detailRefreshIcon, "刷新全部", false).Clicked() {
 					m.RefreshAllWidgets()
 				}
 				if components.Secondary("自定义布局") {
@@ -544,7 +544,19 @@ func (m *model) widgetCardBox(w store.Widget, x, y, width, height float32) {
 			}
 			v.Spacer()
 			if !m.customizeOpen {
-				if components.Hand(components.LabelButton("刷新", "刷新 "+w.Title).Ghost().Disabled(ws.Busy)).Clicked() {
+				refreshBtn := components.Hoverable(
+					v.ButtonBase("刷新 "+w.Title).Size(26, 26).Radius(6).Disabled(ws.Busy).Tooltip("刷新"),
+					theme.Hover, theme.Press,
+				).Children(func() {
+					v.Row().Fill().Items(v.Center).Justify(v.Center).Children(func() {
+						color := theme.InkMuted
+						if ws.Busy {
+							color = theme.Border
+						}
+						v.Icon(detailRefreshIcon).Size(14, 14).Color(color)
+					})
+				})
+				if refreshBtn.Clicked() {
 					m.RefreshWidget(w.ID)
 				}
 			}

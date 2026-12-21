@@ -482,7 +482,11 @@ func (m *model) richEditor(cfg richEditorConfig) {
 		}
 
 		renderPreview := func(fill bool) v.Box {
-			box := v.Scroll().Height(h).AlwaysScrollbars().Background(theme.White).Pad(10)
+			box := v.Scroll().Height(h).AlwaysScrollbars().Background(theme.White).Pad(10).Draw(func(d *v.DrawContext) {
+				if cfg.State != nil && d.Rect.Width > 0 {
+					cfg.State.contentWidth = d.Rect.Width - 20
+				}
+			})
 			if fill {
 				box = box.FillWidth()
 			} else {

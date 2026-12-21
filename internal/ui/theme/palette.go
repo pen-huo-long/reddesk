@@ -82,8 +82,14 @@ func Apply(dark bool) {
 
 // GfxTheme 返回与当前深浅色一致的 Viva 基础主题。
 func GfxTheme() gfx.Theme {
+	var t gfx.Theme
 	if Dark {
-		return gfx.DarkTheme()
+		t = gfx.DarkTheme()
+	} else {
+		t = gfx.LightTheme()
 	}
-	return gfx.LightTheme()
+	// 关闭默认 150ms 状态过渡动画与 Tooltip 驻留延迟，悬停即时反馈且不占用过渡槽内存
+	t.Transition = gfx.Motion{}
+	t.TooltipDelay = 0
+	return t
 }

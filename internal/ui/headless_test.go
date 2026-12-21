@@ -1654,9 +1654,52 @@ func TestProjectTreeWikiTocAndEdit(t *testing.T) {
 	expect("步骤一：检查心跳")
 	click("编辑 Wiki")
 	expect("编辑 Wiki · 恢复排障手册")
+	if _, err := w.Locate("收起 Wiki 编辑"); err == nil {
+		t.Fatal("wiki edit panel should not render top-right 收起 button")
+	}
 	click("Wiki 正文")
 	check(w.Type("\n\n新增补充段落"))
 	click("保存 Wiki")
 	expect("Wiki 已更新")
 	expect("恢复排障手册")
+
+	// 3. 验证工作台刷新全部图标按钮、工单编辑无右上角收起按钮、详情附件悬停预览与回到顶部按钮
+	click("我的工作台")
+	expect("自定义布局")
+	if _, err := w.Locate("刷新全部"); err != nil {
+		t.Fatalf("expected dashboard refresh-all icon button: %v", err)
+	}
+	if _, err := w.Locate("刷新 本周工时"); err != nil {
+		t.Fatalf("expected widget refresh icon button: %v", err)
+	}
+	click("刷新全部")
+	expect("网络重连后进度未更新")
+	click("#8042 网络重连后进度未更新")
+	expect("描述")
+	click("编辑工单")
+	expect("编辑工单 · #8042")
+	if _, err := w.Locate("收起编辑"); err == nil {
+		t.Fatal("issue edit panel should not render top-right 收起 button")
+	}
+	click("取消编辑")
+	expect("描述")
+	// 向下滚动直至「展开附件」与「回到顶部」按钮可见
+	for range 8 {
+		if _, err := w.Locate("展开附件"); err == nil {
+			break
+		}
+		if richHit, rerr := w.Locate("富文本 描述"); rerr == nil {
+			check(w.Scroll(gfx.ScrollEvent{X: richHit.Bounds.X + 40, Y: richHit.Bounds.Y + 40, DeltaY: 420}))
+		} else {
+			check(w.Scroll(gfx.ScrollEvent{X: 600, Y: 500, DeltaY: 420}))
+		}
+	}
+	click("展开附件")
+	expect("悬停预览")
+	click("跳转评论")
+	if _, err := w.Locate("回到顶部"); err != nil {
+		t.Fatalf("expected floating back-to-top button after scrolling: %v", err)
+	}
+	click("回到顶部")
+	expect("复现步骤")
 }

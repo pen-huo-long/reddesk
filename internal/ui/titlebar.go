@@ -726,17 +726,19 @@ func pointInRectPad(p gfx.Point, r gfx.Rect, pad float32) bool {
 }
 
 func pointInQuickJumpCorridor(p gfx.Point, anchor, panel gfx.Rect) bool {
-	if pointInRectPad(p, anchor, 4) || pointInRectPad(p, panel, 4) {
+	if pointInRectPad(p, anchor, 2) || pointInRectPad(p, panel, 2) {
 		return true
 	}
 	if anchor.Width <= 0 || panel.Width <= 0 {
 		return false
 	}
-	left := min(anchor.X, panel.X) - 6
-	right := max(anchor.X+anchor.Width, panel.X+panel.Width) + 6
-	top := anchor.Y
-	bottom := panel.Y + panel.Height
-	return p.X >= left && p.X <= right && p.Y >= top && p.Y <= bottom
+	bridgeLeft := anchor.X - 4
+	bridgeRight := anchor.X + anchor.Width + 4
+	bridgeTop := anchor.Y + anchor.Height - 2
+	bridgeBottom := panel.Y + 4
+	return bridgeBottom > bridgeTop &&
+		p.X >= bridgeLeft && p.X <= bridgeRight &&
+		p.Y >= bridgeTop && p.Y <= bridgeBottom
 }
 
 func (m *model) titlebar() {
@@ -1197,7 +1199,7 @@ func (m *model) titlebar() {
 						m.quickJumpLeaveAt = time.Nanosecond
 					}
 				}
-				const closeDelay = 280 * time.Millisecond
+				const closeDelay = 120 * time.Millisecond
 				if elapsed := now - m.quickJumpLeaveAt; elapsed >= closeDelay {
 					m.quickJumpOpen = false
 					m.quickJumpFocusFrames = 0

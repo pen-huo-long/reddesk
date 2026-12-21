@@ -25,45 +25,54 @@ type filterOpens struct {
 }
 
 type tabViewState struct {
-	read                reading
-	tab                 string
-	notes               string
-	showActivity        bool
-	raw                 bool
-	selection           v.TextSelectionState
-	headerSelection     v.TextSelectionState
-	scrollOffset        map[string]float32
-	pendingScroll       float32
-	pendingSubTab       string
-	hasPending          bool
-	openAttachments     map[int]bool
-	showDetailAttrs     bool
-	showAttachments     bool
-	checklistsOpen      bool
-	commentComposerOpen bool
-	jumpToComments      int
-	scrollToBottom      int
-	scrollTopY          float32
-	commentsTopY        float32
-	commentsOffset      float32
-	relInitIssueID      int
-	childrenOpen        bool
-	relationsOpen       bool
-	targetNote          int
-	jumpToNote          int
-	highlightNote       int
-	pinNote             bool
-	pinNoteApplied      float32
-	pinNoteHasApplied   bool
-	noteTopY            float32
-	noteOffset          float32
-	lastUnifiedScroll   float32
-	headingOffsets      map[string]float32
-	jumpToHeading       string
-	jumpToHeadingFrames int
-	openCollapses       map[string]bool
-	activeScrollTopY    float32
-	activeScrollOffset  float32
+	read                 reading
+	tab                  string
+	notes                string
+	showActivity         bool
+	raw                  bool
+	selection            v.TextSelectionState
+	headerSelection      v.TextSelectionState
+	scrollOffset         map[string]float32
+	pendingScroll        float32
+	pendingSubTab        string
+	hasPending           bool
+	openAttachments      map[int]bool
+	showDetailAttrs      bool
+	showAttachments      bool
+	checklistsOpen       bool
+	commentComposerOpen  bool
+	jumpToComments       int
+	scrollToBottom       int
+	scrollTopY           float32
+	commentsTopY         float32
+	commentsOffset       float32
+	relInitIssueID       int
+	childrenOpen         bool
+	relationsOpen        bool
+	targetNote           int
+	jumpToNote           int
+	highlightNote        int
+	pinNote              bool
+	pinNoteApplied       float32
+	pinNoteHasApplied    bool
+	noteTopY             float32
+	noteOffset           float32
+	lastUnifiedScroll    float32
+	lastWikiScroll       float32
+	contentWidth         float32
+	headingOffsets       map[int]float32
+	headingAnchorIndex   map[string]int
+	jumpToHeadingIdx     int
+	jumpToHeadingFrames  int
+	highlightHeadingIdx  int
+	pinHeading           bool
+	pinHeadingApplied    float32
+	pinHeadingHasApplied bool
+	openCollapses        map[string]bool
+	activeScrollTopY     float32
+	activeScrollOffset   float32
+	hoverAttachmentID    int
+	hoverAttachmentRect  gfx.Rect
 }
 
 type model struct {
@@ -151,7 +160,7 @@ func config(ctx context.Context, base, key string, fixture *r.Client) app.Config
 		editorStates:       make(map[string]*editorSyncState),
 		editorHeights:      make(map[string]float32),
 		newProjectExpanded: make(map[int]bool),
-		newPreviewState:    &tabViewState{tab: "详情", scrollOffset: make(map[string]float32), openAttachments: make(map[int]bool)},
+		newPreviewState:    &tabViewState{tab: "详情", scrollOffset: make(map[string]float32), openAttachments: make(map[int]bool), jumpToHeadingIdx: -1, highlightHeadingIdx: -1},
 	}
 	if base == "" && key == "" && fixture == nil {
 		m.restore = true
@@ -206,7 +215,16 @@ func (m *model) setDarkMode(dark, save bool) {
 func (m *model) viewState(key string) *tabViewState {
 	st := m.views[key]
 	if st == nil {
-		st = &tabViewState{tab: "详情", scrollOffset: make(map[string]float32), openAttachments: make(map[int]bool)}
+		st = &tabViewState{
+			tab:                 "详情",
+			scrollOffset:        make(map[string]float32),
+			openAttachments:     make(map[int]bool),
+			headingOffsets:      make(map[int]float32),
+			headingAnchorIndex:  make(map[string]int),
+			openCollapses:       make(map[string]bool),
+			jumpToHeadingIdx:    -1,
+			highlightHeadingIdx: -1,
+		}
 		m.views[key] = st
 	} else {
 		if st.scrollOffset == nil {
@@ -216,7 +234,10 @@ func (m *model) viewState(key string) *tabViewState {
 			st.openAttachments = make(map[int]bool)
 		}
 		if st.headingOffsets == nil {
-			st.headingOffsets = make(map[string]float32)
+			st.headingOffsets = make(map[int]float32)
+		}
+		if st.headingAnchorIndex == nil {
+			st.headingAnchorIndex = make(map[string]int)
 		}
 		if st.openCollapses == nil {
 			st.openCollapses = make(map[string]bool)

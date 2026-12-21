@@ -616,9 +616,6 @@ func (m *model) issueEditPanel(x *r.Issue) {
 		components.Row(func() {
 			components.Title(fmt.Sprintf("编辑工单 · #%d", x.ID))
 			v.Spacer()
-			if components.Hand(components.LabelButton("收起", "收起编辑").Ghost().Disabled(d.Submitting)).Clicked() {
-				m.HideIssueEdit(x.ID)
-			}
 		})
 
 		if d.Conflict != nil {

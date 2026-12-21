@@ -76,8 +76,35 @@ func TestMeasureIssueRowLayoutCompact(t *testing.T) {
 		{ID: 167209, Kind: "Feature", State: "已解决", Priority: "Immediate"},
 	}
 	longLayout := measureIssueRowLayoutWithCanvas(longRows, nil)
-	if longLayout.kindW <= shortLayout.kindW || longLayout.prioW <= shortLayout.prioW {
-		t.Fatalf("expected longer labels to widen columns: short=%+v long=%+v", shortLayout, longLayout)
+	if longLayout.kindW > baseShortTrackerWidth(nil) {
+		t.Fatalf("expected long tracker NOT to widen shared kindW: base=%v long=%+v", baseShortTrackerWidth(nil), longLayout)
+	}
+	if longLayout.prioW <= shortLayout.prioW {
+		t.Fatalf("expected longer priority to widen prioW: short=%+v long=%+v", shortLayout, longLayout)
+	}
+}
+
+func TestQuickJumpCorridorTight(t *testing.T) {
+	anchor := gfx.Rect{X: 900, Y: 7, Width: 28, Height: 28}
+	panel := gfx.Rect{X: 660, Y: 43, Width: 268, Height: 90}
+	if !pointInQuickJumpCorridor(gfx.Point{X: 914, Y: 20}, anchor, panel) {
+		t.Fatal("anchor center should be in corridor")
+	}
+	if !pointInQuickJumpCorridor(gfx.Point{X: 914, Y: 39}, anchor, panel) {
+		t.Fatal("vertical bridge under anchor should be in corridor")
+	}
+	if !pointInQuickJumpCorridor(gfx.Point{X: 780, Y: 80}, anchor, panel) {
+		t.Fatal("panel interior should be in corridor")
+	}
+	// 左侧邻近按钮区域不应误判为走廊
+	if pointInQuickJumpCorridor(gfx.Point{X: 720, Y: 20}, anchor, panel) {
+		t.Fatal("neighbor area left of anchor should NOT be in corridor")
+	}
+	if pointInQuickJumpCorridor(gfx.Point{X: 640, Y: 80}, anchor, panel) {
+		t.Fatal("outside left of panel should NOT be in corridor")
+	}
+	if pointInQuickJumpCorridor(gfx.Point{X: 940, Y: 80}, anchor, panel) {
+		t.Fatal("outside right of panel should NOT be in corridor")
 	}
 }
 

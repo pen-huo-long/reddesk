@@ -100,7 +100,7 @@ func (m *model) resetUIOnDisconnect() {
 		datePickers:     make(map[string]*datePickerState),
 		editorStates:    make(map[string]*editorSyncState),
 		editorHeights:   make(map[string]float32),
-		newPreviewState: &tabViewState{tab: "详情", scrollOffset: make(map[string]float32), openAttachments: make(map[int]bool)},
+		newPreviewState: &tabViewState{tab: "详情", scrollOffset: make(map[string]float32), openAttachments: make(map[int]bool), jumpToHeadingIdx: -1, highlightHeadingIdx: -1},
 	}
 }
 

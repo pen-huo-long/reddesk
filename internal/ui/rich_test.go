@@ -272,3 +272,60 @@ func TestTextileWikiGuideFeatures(t *testing.T) {
 		t.Errorf("underline spans got %+v", us)
 	}
 }
+
+func TestOrderedListNumbering(t *testing.T) {
+	ctx := richContext{}
+	src := "# 列表项 1\n## 子列表项 1\n## 子列表项 2\n# 列表项 2\n## 子列表项 3\n## 子列表项 4"
+	want := "1. 列表项 1\n  1. 子列表项 1\n  2. 子列表项 2\n2. 列表项 2\n  1. 子列表项 3\n  2. 子列表项 4"
+	if got := markupWithContext(src, ctx); got != want {
+		t.Fatalf("nested ordered list:\ngot:\n%s\nwant:\n%s", got, want)
+	}
+	// 空行中断后重新从 1. 开始
+	src2 := "# A\n# B\n\n# C\n# D"
+	want2 := "1. A\n2. B\n\n1. C\n2. D"
+	if got := markupWithContext(src2, ctx); got != want2 {
+		t.Fatalf("broken ordered list:\ngot:\n%s\nwant:\n%s", got, want2)
+	}
+	// 有序与无序混合：无序重置同级计数，不影响父级计数
+	src3 := "# 第一\n#* 无序\n## 子一\n## 子二\n# 第二"
+	want3 := "1. 第一\n  - 无序\n  1. 子一\n  2. 子二\n2. 第二"
+	if got := markupWithContext(src3, ctx); got != want3 {
+		t.Fatalf("mixed ordered/unordered:\ngot:\n%s\nwant:\n%s", got, want3)
+	}
+}
+
+func TestComputeTableColWidths(t *testing.T) {
+	narrow := [][]tableCell{
+		{{text: "列1", isHeader: true, colspan: 1}, {text: "列2", isHeader: true, colspan: 1}},
+		{{text: "A", colspan: 1}, {text: "B", colspan: 1}},
+	}
+	widths, total := computeTableColWidths(narrow, 760)
+	if len(widths) != 2 || total >= 400 {
+		t.Fatalf("expected compact narrow table < 400, got widths=%v total=%v", widths, total)
+	}
+	wide := [][]tableCell{
+		{{text: strings.Repeat("很长的表头内容", 8), isHeader: true, colspan: 1}, {text: strings.Repeat("另一列非常长的内容", 8), isHeader: true, colspan: 1}, {text: strings.Repeat("第三列超长描述", 8), isHeader: true, colspan: 1}},
+	}
+	wWidths, wTotal := computeTableColWidths(wide, 600)
+	if len(wWidths) != 3 || wTotal > 601 {
+		t.Fatalf("expected wide table clamped to maxTableW=600, got widths=%v total=%v", wWidths, wTotal)
+	}
+}
+
+func TestSplitHeadingsMatchesExtractHeadings(t *testing.T) {
+	src := "h1. 总览\n\n{{toc}}\n\nh2. 细节\n\n正文一\n\nh2. 细节\n\n正文二"
+	headings := extractHeadings(src)
+	if len(headings) != 3 || headings[0].index != 0 || headings[1].index != 1 || headings[2].index != 2 {
+		t.Fatalf("unexpected headings: %+v", headings)
+	}
+	segs := splitRichSegmentsFull(src, false, true, nil)
+	var gotIdx []int
+	for _, s := range segs {
+		if s.kind == segHeading {
+			gotIdx = append(gotIdx, s.headingIdx)
+		}
+	}
+	if len(gotIdx) != 3 || gotIdx[0] != 0 || gotIdx[1] != 1 || gotIdx[2] != 2 {
+		t.Fatalf("expected heading indices [0 1 2], got %v (segs=%+v)", gotIdx, segs)
+	}
+}

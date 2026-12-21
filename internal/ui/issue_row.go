@@ -67,15 +67,26 @@ func measureIssueRowLayout(rows []r.Row) issueRowLayout {
 	return measureIssueRowLayoutWithCanvas(rows, v.Canvas())
 }
 
+func baseShortTrackerWidth(canvas *gfx.Canvas) float32 {
+	var maxW float32
+	for _, s := range []string{"Bug", "Task", "Test"} {
+		if w := measureStyledWidth(canvas, s, 12, true); w > maxW {
+			maxW = w
+		}
+	}
+	return min(max(maxW+6, 28), 44)
+}
+
 func measureIssueRowLayoutWithCanvas(rows []r.Row, canvas *gfx.Canvas) issueRowLayout {
 	if len(rows) == 0 {
 		return defaultIssueRowLayout()
 	}
-	var maxKind, maxID, maxState, maxPrio float32
+	baseKindW := baseShortTrackerWidth(canvas)
+	var maxShortKind, maxID, maxState, maxPrio float32
 	for _, row := range rows {
 		if row.Kind != "" {
-			if w := measureStyledWidth(canvas, row.Kind, 12, true); w > maxKind {
-				maxKind = w
+			if w := measureStyledWidth(canvas, row.Kind, 12, true); w+6 <= baseKindW && w > maxShortKind {
+				maxShortKind = w
 			}
 		}
 		if row.Wiki == "" && row.ID > 0 {
@@ -95,8 +106,10 @@ func measureIssueRowLayoutWithCanvas(rows []r.Row, canvas *gfx.Canvas) issueRowL
 		}
 	}
 	var l issueRowLayout
-	if maxKind > 0 {
-		l.kindW = min(max(maxKind+6, 28), 84)
+	if maxShortKind > 0 {
+		l.kindW = min(max(maxShortKind+6, 28), baseKindW)
+	} else {
+		l.kindW = baseKindW
 	}
 	if maxID > 0 {
 		l.idW = min(max(maxID+6, 38), 76)
@@ -254,10 +267,17 @@ func (m *model) issueRowCard(row r.Row, bg gfx.Color, layout issueRowLayout) {
 	}
 	btn := components.HoverCard(v.ButtonBase(label).FillWidth().Background(bg).Radius(7).PadX(10).PadY(8)).Children(func() {
 		v.Column().FillWidth().Gap(5).Children(func() {
-			// 第 1 行：动态定宽无背景类型文字 + 动态定宽任务号 + 任务名
+			// 第 1 行：紧凑对齐短类型（Test/Bug/Task）+ 长类型单独后移任务号 + 定宽任务号 + 任务名
 			v.Row().FillWidth().Items(v.Center).Gap(8).Children(func() {
 				if layout.kindW > 0 {
-					v.Row().Width(layout.kindW).Shrink(0).Items(v.Center).Children(func() {
+					kindW := layout.kindW
+					if row.Kind != "" {
+						ownW := measureStyledWidth(v.Canvas(), row.Kind, 12, true) + 4
+						if ownW > kindW {
+							kindW = min(ownW, 96)
+						}
+					}
+					v.Row().Width(kindW).Shrink(0).Items(v.Center).Children(func() {
 						if row.Kind != "" {
 							_, kfg := trackerBadgeStyle(row.Kind)
 							v.Text(row.Kind).FontSize(12).Bold().Color(kfg).Ellipsis()

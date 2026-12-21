@@ -24,16 +24,14 @@ func Hand(b v.Box) v.Box {
 func Hoverable(b v.Box, hoverBg, pressBg gfx.Color) v.Box {
 	return Hand(b).
 		Hover(v.Look{}.Background(hoverBg)).
-		Pressed(v.Look{}.Background(pressBg)).
-		Transition()
+		Pressed(v.Look{}.Background(pressBg))
 }
 
 func HoverCard(b v.Box) v.Box {
 	return Hand(b).
 		Border(1, gfx.Color{}).
 		Hover(v.Look{}.Background(theme.Blue).Border(theme.Accent)).
-		Pressed(v.Look{}.Background(theme.BlueHover).Border(theme.Accent)).
-		Transition()
+		Pressed(v.Look{}.Background(theme.BlueHover).Border(theme.Accent))
 }
 
 func LabelButton(text, hitLabel string) v.Box {

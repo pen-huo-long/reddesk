@@ -161,6 +161,9 @@ func (m *model) loadMedia(state *tabViewState, a r.Attachment, p *preview, play 
 				if state.pinNote && state.targetNote > 0 {
 					state.jumpToNote = 5
 				}
+				if state.pinHeading && state.jumpToHeadingIdx >= 0 {
+					state.jumpToHeadingFrames = 5
+				}
 			}
 		})
 	}()
