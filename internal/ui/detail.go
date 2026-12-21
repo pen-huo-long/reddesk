@@ -150,9 +150,6 @@ func (m *model) attachmentsSection(state *tabViewState, attachments []r.Attachme
 		}
 		if components.Hand(components.LabelButton(toggleText, toggleLabel).Ghost().Height(28).PadX(6)).Clicked() {
 			state.showAttachments = !state.showAttachments
-			if !state.showAttachments {
-				state.hoverAttachmentID = 0
-			}
 		}
 	})
 	if state.showAttachments {
@@ -162,81 +159,6 @@ func (m *model) attachmentsSection(state *tabViewState, attachments []r.Attachme
 				m.attachmentRow(state, a)
 			}
 		})
-	}
-}
-
-func paintAttachmentImageHoverCard(d *v.DrawContext, anchor gfx.Rect, a r.Attachment, p *preview) {
-	if d == nil || d.Canvas == nil || d.Frame == nil {
-		return
-	}
-	vp := d.Frame.GetBounds()
-	const (
-		padX     float32 = 10
-		padY     float32 = 8
-		headerH  float32 = 20
-		maxImgW  float32 = 420
-		maxImgH  float32 = 300
-		minCardW float32 = 180
-	)
-	var drawW, drawH float32
-	hasBmp := p != nil && p.bitmap.Width > 0 && p.bitmap.Height > 0
-	if hasBmp {
-		scale := max(float32(1), float32(p.bitmap.Width)/maxImgW, float32(p.bitmap.Height)/maxImgH)
-		drawW = max(1, float32(p.bitmap.Width)/scale)
-		drawH = max(1, float32(p.bitmap.Height)/scale)
-	}
-	titleStyle := gfx.TextStyle{Size: 12, Weight: gfx.WeightBold, Color: theme.Text}
-	msgStyle := gfx.TextStyle{Size: 12, Color: theme.InkMuted}
-	statusMsg := ""
-	if !hasBmp {
-		switch {
-		case p == nil || p.busy:
-			statusMsg = "正在加载图片预览…"
-		case p.message != "":
-			statusMsg = p.message
-		default:
-			statusMsg = "暂无可显示预览"
-		}
-	}
-	contentW := drawW
-	if !hasBmp {
-		contentW = max(minCardW-padX*2, d.Canvas.TextWidthStyle(statusMsg, msgStyle)+4)
-	}
-	titleW := d.Canvas.TextWidthStyle(a.Filename, titleStyle) + 4
-	cardW := min(max(max(contentW, titleW)+padX*2, minCardW), maxImgW+padX*2)
-	contentH := drawH
-	if !hasBmp {
-		contentH = 26
-	}
-	cardH := padY*2 + headerH + 4 + contentH
-
-	x := anchor.X
-	if x+cardW > vp.X+vp.Width-10 {
-		x = vp.X + vp.Width - cardW - 10
-	}
-	if x < vp.X+10 {
-		x = vp.X + 10
-	}
-	y := anchor.Y + anchor.Height + 6
-	if y+cardH > vp.Y+vp.Height-10 {
-		y = anchor.Y - cardH - 6
-	}
-	if y < vp.Y+10 {
-		y = vp.Y + 10
-	}
-	card := gfx.Rect{X: x, Y: y, Width: cardW, Height: cardH}
-
-	d.Canvas.PushLayer(v.TooltipLayer)
-	defer d.Canvas.PopLayer()
-	d.Canvas.Rounded(gfx.Rect{X: card.X, Y: card.Y + 3, Width: card.Width, Height: card.Height}, 8, theme.Shadow)
-	d.Canvas.RoundedBorder(card, 8, 1, theme.Border, theme.White)
-	d.Canvas.Label(a.Filename, gfx.Rect{X: card.X + padX, Y: card.Y + padY, Width: cardW - padX*2, Height: headerH}, titleStyle)
-	if hasBmp {
-		imgX := card.X + (cardW-drawW)/2
-		imgY := card.Y + padY + headerH + 4
-		d.Canvas.DrawBitmap(p.bitmap, gfx.Rect{X: imgX, Y: imgY, Width: drawW, Height: drawH})
-	} else {
-		d.Canvas.Label(statusMsg, gfx.Rect{X: card.X + padX, Y: card.Y + padY + headerH + 4, Width: cardW - padX*2, Height: contentH}, msgStyle)
 	}
 }
 
@@ -757,7 +679,6 @@ func (m *model) contentView(tab *workbench.Tab) {
 		state.jumpToHeadingFrames = 0
 		state.pinHeading = false
 		state.pinHeadingHasApplied = false
-		state.hoverAttachmentID = 0
 	}
 	if m.lastContentKey != tab.Key {
 		if prev := m.views[m.lastContentKey]; prev != nil {
@@ -884,6 +805,7 @@ func (m *model) contentView(tab *workbench.Tab) {
 			v.Divider()
 			v.Key(tab.Key)
 			var wikiScroll v.Box
+			var wikiHeadingBoxes []headingBoxRef
 			v.Stack().Basis(0).Grow(1).FillWidth().Children(func() {
 				wikiScroll = v.Scroll().Fill().AlwaysScrollbars().PadRight(12)
 				m.bindTabScroll(wikiScroll, state, "Wiki", !tab.Loading)
@@ -895,7 +817,6 @@ func (m *model) contentView(tab *workbench.Tab) {
 							diff = -diff
 						}
 						if diff > 0.5 {
-							state.hoverAttachmentID = 0
 							for _, doc := range state.read.docs {
 								doc.hoveringLink = false
 								doc.hoverLinkID = 0
@@ -918,15 +839,20 @@ func (m *model) contentView(tab *workbench.Tab) {
 						state.lastWikiScroll = pst.Offset
 					}
 					if state.jumpToHeadingFrames > 0 && state.jumpToHeadingIdx >= 0 {
-						if off, ok := state.headingOffsets[state.jumpToHeadingIdx]; ok {
+						if off, ok := state.headingOffsets[state.jumpToHeadingIdx]; ok && pst.Max() > 0 {
 							target := min(max(off-12, 0), pst.Max())
 							pst.ScrollTo(target)
+							state.activeScrollOffset = target
 							state.scrollOffset["Wiki"] = target
 							state.lastWikiScroll = target
 							state.pinHeadingApplied = target
 							state.pinHeadingHasApplied = true
+							state.jumpToHeadingFrames--
+						} else if state.jumpToHeadingFrames > 1 {
+							state.jumpToHeadingFrames--
+						} else {
+							state.jumpToHeadingFrames = 0
 						}
-						state.jumpToHeadingFrames--
 					}
 				}
 				wikiScroll.Draw(func(d *v.DrawContext) {
@@ -935,13 +861,36 @@ func (m *model) contentView(tab *workbench.Tab) {
 					if d.Rect.Width > 0 {
 						state.contentWidth = d.Rect.Width - 12
 					}
+					curOff := state.activeScrollOffset
+					if cur := wikiScroll.ScrollState(); cur != nil {
+						curOff = cur.Offset
+						state.activeScrollOffset = curOff
+					}
+					if len(wikiHeadingBoxes) > 0 {
+						if state.headingOffsets == nil {
+							state.headingOffsets = make(map[int]float32)
+						}
+						if state.headingAnchorIndex == nil {
+							state.headingAnchorIndex = make(map[string]int)
+						}
+						for _, hb := range wikiHeadingBoxes {
+							state.headingOffsets[hb.idx] = curOff + (hb.box.Rect().Y - d.Rect.Y)
+							if hb.anchor != "" {
+								if _, exists := state.headingAnchorIndex[hb.anchor]; !exists {
+									state.headingAnchorIndex[hb.anchor] = hb.idx
+								}
+							}
+						}
+					}
 					if state.jumpToHeadingFrames > 0 {
 						d.Frame.RequestRelayout()
 					}
 				})
 				wikiScroll.Children(func() {
 					v.TextSelectionArea(&state.selection).FillWidth().Gap(10).Children(func() {
-						m.rich(state, "Wiki", w.Text, rctx, w.Attachments)
+						m.richWithHeadings(state, "Wiki", w.Text, rctx, w.Attachments, func(hb headingBoxRef) {
+							wikiHeadingBoxes = append(wikiHeadingBoxes, hb)
+						})
 						m.attachmentsSection(state, w.Attachments)
 						v.Row().Height(68).Shrink(0)
 					})
@@ -1026,6 +975,7 @@ func (m *model) contentView(tab *workbench.Tab) {
 		v.Divider()
 		v.Key(tab.Key + "/unified")
 		var scroll v.Box
+		var issueHeadingBoxes []headingBoxRef
 		v.Stack().Basis(0).Grow(1).FillWidth().Children(func() {
 			scroll = v.Scroll().Fill().AlwaysScrollbars().PadRight(12)
 			m.bindTabScroll(scroll, state, "统一", !tab.Loading)
@@ -1037,7 +987,6 @@ func (m *model) contentView(tab *workbench.Tab) {
 						diff = -diff
 					}
 					if diff > 0.5 {
-						state.hoverAttachmentID = 0
 						for _, doc := range state.read.docs {
 							doc.hoveringLink = false
 							doc.hoverLinkID = 0
@@ -1094,15 +1043,20 @@ func (m *model) contentView(tab *workbench.Tab) {
 					}
 					state.jumpToNote--
 				} else if state.jumpToHeadingFrames > 0 && state.jumpToHeadingIdx >= 0 {
-					if off, ok := state.headingOffsets[state.jumpToHeadingIdx]; ok {
+					if off, ok := state.headingOffsets[state.jumpToHeadingIdx]; ok && pst.Max() > 0 {
 						target := min(max(off-12, 0), pst.Max())
 						pst.ScrollTo(target)
+						state.activeScrollOffset = target
 						state.scrollOffset["统一"] = target
 						state.lastUnifiedScroll = target
 						state.pinHeadingApplied = target
 						state.pinHeadingHasApplied = true
+						state.jumpToHeadingFrames--
+					} else if state.jumpToHeadingFrames > 1 {
+						state.jumpToHeadingFrames--
+					} else {
+						state.jumpToHeadingFrames = 0
 					}
-					state.jumpToHeadingFrames--
 				} else if state.jumpToComments > 0 {
 					if state.commentsOffset >= 0 && state.commentsTopY > 0 {
 						target := min(max(state.commentsOffset-8, 0), pst.Max())
@@ -1118,6 +1072,27 @@ func (m *model) contentView(tab *workbench.Tab) {
 				state.activeScrollTopY = d.Rect.Y
 				if d.Rect.Width > 0 {
 					state.contentWidth = d.Rect.Width - 12
+				}
+				curOff := state.activeScrollOffset
+				if cur := scroll.ScrollState(); cur != nil {
+					curOff = cur.Offset
+					state.activeScrollOffset = curOff
+				}
+				if len(issueHeadingBoxes) > 0 {
+					if state.headingOffsets == nil {
+						state.headingOffsets = make(map[int]float32)
+					}
+					if state.headingAnchorIndex == nil {
+						state.headingAnchorIndex = make(map[string]int)
+					}
+					for _, hb := range issueHeadingBoxes {
+						state.headingOffsets[hb.idx] = curOff + (hb.box.Rect().Y - d.Rect.Y)
+						if hb.anchor != "" {
+							if _, exists := state.headingAnchorIndex[hb.anchor]; !exists {
+								state.headingAnchorIndex[hb.anchor] = hb.idx
+							}
+						}
+					}
 				}
 				if state.scrollToBottom > 0 || state.jumpToComments > 0 || state.jumpToNote > 0 || state.jumpToHeadingFrames > 0 {
 					d.Frame.RequestRelayout()
@@ -1256,7 +1231,9 @@ func (m *model) contentView(tab *workbench.Tab) {
 							}
 						}
 					})
-					m.rich(state, "描述", x.Description, rctx, x.Attachments)
+					m.richWithHeadings(state, "描述", x.Description, rctx, x.Attachments, func(hb headingBoxRef) {
+						issueHeadingBoxes = append(issueHeadingBoxes, hb)
+					})
 
 					// 2.5 检查列表（Redmine Checklists 插件数据，支持勾选与默认折叠）
 					if len(x.Checklists) > 0 {
@@ -1317,62 +1294,56 @@ func (m *model) attachmentRow(state *tabViewState, a r.Attachment) {
 	if state.openAttachments == nil {
 		state.openAttachments = make(map[int]bool)
 	}
-	isImage := a.ID > 0 && a.Kind() == "image"
-	rowBg := theme.Faint
-	if isImage && state.hoverAttachmentID == a.ID {
-		rowBg = theme.Blue
-	}
-	card := v.Column().FillWidth().Background(rowBg).Radius(7).PadX(10).PadY(7).Gap(6)
-	if isImage {
-		card = card.HitWith(card.N().ID, "附件 "+a.Filename, gfx.HitOptions{
-			Role:   gfx.RoleGroup,
-			Cursor: gfx.PointerCursorHand,
+	isPreviewable := a.ID > 0 && (a.Kind() == "image" || a.Kind() == "video")
+	meta := strings.Join(nonempty(
+		formatDraftBytes(int64(a.Filesize)),
+		a.Author.Name,
+		date(a.Created),
+	), " · ")
+	if !isPreviewable {
+		v.Column().FillWidth().Background(theme.Faint).Radius(7).PadX(10).PadY(7).Gap(6).Children(func() {
+			v.Row().FillWidth().Items(v.Center).Gap(10).Children(func() {
+				v.Text(a.Filename).Bold().Ellipsis().Basis(0).Grow(1)
+				if meta != "" {
+					components.Small(meta)
+				}
+			})
+			if a.Description != "" {
+				components.Small(a.Description)
+			}
 		})
-		hovered := card.State().Hovered || card.StateWithin().Hovered
-		if hovered {
-			state.hoverAttachmentID = a.ID
-		} else if state.hoverAttachmentID == a.ID {
-			state.hoverAttachmentID = 0
+		return
+	}
+	expanded := state.openAttachments[a.ID]
+	arrow := "▸"
+	if expanded {
+		arrow = "▾"
+	}
+	v.Column().FillWidth().Background(theme.Faint).Radius(7).Gap(6).Children(func() {
+		btn := components.Hoverable(
+			v.ButtonBase("附件 "+a.Filename).FillWidth().Background(theme.Faint).Radius(7).PadX(10).PadY(7),
+			theme.Blue, theme.BlueHover,
+		).Children(func() {
+			v.Row().FillWidth().Items(v.Center).Gap(8).Children(func() {
+				v.Text(arrow).FontSize(12).Color(theme.InkMuted).Shrink(0)
+				v.Text(a.Filename).Bold().Ellipsis().Basis(0).Grow(1)
+				if meta != "" {
+					components.Small(meta)
+				}
+			})
+		})
+		if btn.Clicked() {
+			state.openAttachments[a.ID] = !expanded
 		}
-		card = card.DrawOver(func(d *v.DrawContext) {
-			if state.hoverAttachmentID == a.ID {
-				state.hoverAttachmentRect = d.Rect
-				p := m.previewFor(state, a)
-				paintAttachmentImageHoverCard(d, d.Rect, a, p)
-			}
-		})
-	}
-	card.Children(func() {
-		v.Row().FillWidth().Items(v.Center).Gap(10).Children(func() {
-			v.Text(a.Filename).Bold().Ellipsis().Basis(0).Grow(1)
-			meta := strings.Join(nonempty(
-				formatDraftBytes(int64(a.Filesize)),
-				a.Author.Name,
-				date(a.Created),
-			), " · ")
-			if meta != "" {
-				components.Small(meta)
-			}
-			if isImage {
-				v.Row().Background(theme.Blue).Border(1, theme.Border).Radius(4).PadX(6).PadY(2).Shrink(0).Children(func() {
-					v.Text("悬停预览").FontSize(11).Color(theme.Accent)
-				})
-			} else if a.ID > 0 && a.Kind() == "video" {
-				expanded := state.openAttachments[a.ID]
-				btnTxt := "预览"
-				if expanded {
-					btnTxt = "收起"
-				}
-				if components.Hand(components.LabelButton(btnTxt, btnTxt+" "+a.Filename).Outline()).Clicked() {
-					state.openAttachments[a.ID] = !expanded
-				}
-			}
-		})
 		if a.Description != "" {
-			components.Small(a.Description)
+			v.Row().PadX(10).Children(func() {
+				components.Small(a.Description)
+			})
 		}
-		if a.ID > 0 && a.Kind() == "video" && state.openAttachments[a.ID] {
-			m.media(state, a)
+		if expanded {
+			v.Column().FillWidth().PadX(10).PadBottom(8).Gap(6).Children(func() {
+				m.media(state, a)
+			})
 		}
 	})
 }

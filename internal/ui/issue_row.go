@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"strings"
+	"sync"
 
 	"github.com/vivaui/viva/gfx"
 	v "github.com/vivaui/viva/ui"
@@ -63,8 +64,96 @@ func measureStyledWidth(canvas *gfx.Canvas, s string, size float32, bold bool) f
 	return estimateTextWidth(s, size)
 }
 
+type rowLayoutCacheEntry struct {
+	key    rowLayoutCacheKey
+	layout issueRowLayout
+}
+
+type rowLayoutCacheKey struct {
+	length  int
+	firstID int
+	lastID  int
+	firstK  string
+	lastK   string
+	firstS  string
+	lastS   string
+	firstP  string
+	lastP   string
+	hasCnv  bool
+}
+
+var (
+	rowMeasureMu   sync.Mutex
+	kindWidthCache = make(map[string]float32, 16)
+	rowLayoutCache = make([]rowLayoutCacheEntry, 0, 16)
+)
+
+func cachedKindWidth(canvas *gfx.Canvas, kind string) float32 {
+	if kind == "" {
+		return 0
+	}
+	if canvas == nil {
+		return measureStyledWidth(nil, kind, 12, true)
+	}
+	rowMeasureMu.Lock()
+	if w, ok := kindWidthCache[kind]; ok {
+		rowMeasureMu.Unlock()
+		return w
+	}
+	rowMeasureMu.Unlock()
+	w := measureStyledWidth(canvas, kind, 12, true)
+	rowMeasureMu.Lock()
+	if len(kindWidthCache) >= 32 {
+		clear(kindWidthCache)
+	}
+	kindWidthCache[kind] = w
+	rowMeasureMu.Unlock()
+	return w
+}
+
+func makeRowLayoutCacheKey(rows []r.Row, hasCanvas bool) rowLayoutCacheKey {
+	first, last := rows[0], rows[len(rows)-1]
+	return rowLayoutCacheKey{
+		length:  len(rows),
+		firstID: first.ID,
+		lastID:  last.ID,
+		firstK:  first.Kind,
+		lastK:   last.Kind,
+		firstS:  first.State,
+		lastS:   last.State,
+		firstP:  first.Priority,
+		lastP:   last.Priority,
+		hasCnv:  hasCanvas,
+	}
+}
+
 func measureIssueRowLayout(rows []r.Row) issueRowLayout {
-	return measureIssueRowLayoutWithCanvas(rows, v.Canvas())
+	canvas := v.Canvas()
+	if len(rows) == 0 {
+		return defaultIssueRowLayout()
+	}
+	if canvas != nil {
+		key := makeRowLayoutCacheKey(rows, true)
+		rowMeasureMu.Lock()
+		for i := range rowLayoutCache {
+			if rowLayoutCache[i].key == key {
+				res := rowLayoutCache[i].layout
+				rowMeasureMu.Unlock()
+				return res
+			}
+		}
+		rowMeasureMu.Unlock()
+		res := measureIssueRowLayoutWithCanvas(rows, canvas)
+		rowMeasureMu.Lock()
+		if len(rowLayoutCache) >= 16 {
+			copy(rowLayoutCache, rowLayoutCache[1:])
+			rowLayoutCache = rowLayoutCache[:len(rowLayoutCache)-1]
+		}
+		rowLayoutCache = append(rowLayoutCache, rowLayoutCacheEntry{key: key, layout: res})
+		rowMeasureMu.Unlock()
+		return res
+	}
+	return measureIssueRowLayoutWithCanvas(rows, nil)
 }
 
 func baseShortTrackerWidth(canvas *gfx.Canvas) float32 {
@@ -272,7 +361,7 @@ func (m *model) issueRowCard(row r.Row, bg gfx.Color, layout issueRowLayout) {
 				if layout.kindW > 0 {
 					kindW := layout.kindW
 					if row.Kind != "" {
-						ownW := measureStyledWidth(v.Canvas(), row.Kind, 12, true) + 4
+						ownW := cachedKindWidth(v.Canvas(), row.Kind) + 4
 						if ownW > kindW {
 							kindW = min(ownW, 96)
 						}

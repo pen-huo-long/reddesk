@@ -152,6 +152,32 @@ func (m *Model) OpenSearch() {
 	m.mru = append(m.mru, SearchKey)
 }
 
+func (m *Model) CloseSearch() bool {
+	if !m.IsSearchActive() {
+		return false
+	}
+	target := ""
+	for i := len(m.mru) - 1; i >= 0; i-- {
+		k := m.mru[i]
+		if k != SearchKey && m.findTab(k) != nil {
+			target = k
+			break
+		}
+	}
+	if target == "" {
+		if m.findTab(DashboardKey) != nil {
+			target = DashboardKey
+		} else if len(m.Tabs) > 0 {
+			target = m.Tabs[0].Key
+		}
+	}
+	if target == "" {
+		return false
+	}
+	m.ActivateTab(target)
+	return true
+}
+
 func (m *Model) MoveTab(key string, targetIndex int) bool {
 	from := -1
 	for i, t := range m.Tabs {

@@ -71,8 +71,6 @@ type tabViewState struct {
 	openCollapses        map[string]bool
 	activeScrollTopY     float32
 	activeScrollOffset   float32
-	hoverAttachmentID    int
-	hoverAttachmentRect  gfx.Rect
 }
 
 type model struct {
@@ -85,6 +83,7 @@ type model struct {
 	allTabsMenu          bool
 	focusSearch          bool
 	quickJumpOpen        bool
+	quickJumpDismissed   bool
 	quickJumpText        string
 	quickJumpFocusFrames int
 	quickJumpErr         string
@@ -136,6 +135,9 @@ type model struct {
 	avatarBitmap         gfx.Bitmap
 	tableModal           tableModalState
 	multiAssigneeModal   multiAssigneeModalState
+	msgLastText          string
+	msgShownAt           time.Duration
+	msgShownPage         string
 }
 
 func Run(base, key string, fixture *r.Client) error {

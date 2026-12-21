@@ -1905,6 +1905,9 @@ func paintRichOverlays(d *v.DrawContext, doc *richDocument) {
 	if doc == nil {
 		return
 	}
+	if len(doc.underlineSpans) == 0 && len(doc.dimmedSpans) == 0 && len(doc.colorSpans) == 0 && len(doc.mentionSpans) == 0 {
+		return
+	}
 	plain := doc.PlainText()
 	if plain == "" {
 		return
@@ -2329,9 +2332,27 @@ func (d *richDocument) selectAll() {
 	d.Selection = d.sel.In(0)
 }
 
+type headingBoxRef struct {
+	idx    int
+	anchor string
+	box    v.Box
+}
+
+type parsedRichCache struct {
+	src           string
+	allowMarkdown bool
+	splitHeadings bool
+	refsCount     int
+	refsSig       string
+	refIDs        []int
+	segs          []richSegment
+	headings      []tocHeading
+}
+
 type reading struct {
 	ctx      context.Context
 	docs     map[string]*richDocument
+	parsed   map[string]*parsedRichCache
 	previews map[int]*preview
 	slots    chan struct{}
 	videoID  int
@@ -2499,7 +2520,8 @@ func extractHeadings(src string) []tocHeading {
 	lines := strings.Split(strings.ReplaceAll(src, "\r\n", "\n"), "\n")
 	var out []tocHeading
 	preDepth := 0
-	for _, line := range lines {
+	for i := 0; i < len(lines); i++ {
+		line := lines[i]
 		opens := len(htmlPreOpen.FindAllStringIndex(line, -1))
 		closes := len(htmlPreClose.FindAllStringIndex(line, -1))
 		if preDepth > 0 || opens > 0 {
@@ -2508,6 +2530,21 @@ func extractHeadings(src string) []tocHeading {
 				preDepth = 0
 			}
 			continue
+		}
+		if collapseOpen.MatchString(strings.TrimSpace(line)) {
+			j := i + 1
+			foundEnd := false
+			for j < len(lines) {
+				if strings.TrimSpace(lines[j]) == "}}" {
+					foundEnd = true
+					break
+				}
+				j++
+			}
+			if foundEnd {
+				i = j
+				continue
+			}
 		}
 		if lvl, title, anchor, ok := parseHeadingLine(line); ok {
 			out = append(out, tocHeading{index: len(out), level: lvl, title: title, anchor: anchor})
@@ -3007,26 +3044,68 @@ func (m *model) renderBorderedTable(state *tabViewState, idPrefix string, rows [
 	})
 }
 
+func richRefsSig(refs map[int]r.IssueBrief) string {
+	if len(refs) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	for id, br := range refs {
+		if b.Len() > 160 {
+			break
+		}
+		fmt.Fprintf(&b, "%d:%s;", id, br.Status)
+	}
+	return b.String()
+}
+
 func (m *model) rich(state *tabViewState, id, src string, ctx richContext, attachments []r.Attachment) {
+	m.richWithHeadings(state, id, src, ctx, attachments, nil)
+}
+
+func (m *model) richWithHeadings(state *tabViewState, id, src string, ctx richContext, attachments []r.Attachment, onHeading func(headingBoxRef)) {
 	if state.raw || src == "" {
 		body(src)
 		return
 	}
 	ctx.attachments = attachments
-	if ids := extractIssueRefIDs(src, ctx.allowMarkdown); len(ids) > 0 {
-		delay := time.Duration(0)
-		if strings.HasPrefix(id, "编辑器预览-") {
-			delay = 350 * time.Millisecond
-		}
-		m.EnsureIssueRefs(ids, delay)
+	splitHeadings := id == "Wiki" || strings.Contains(strings.ToLower(src), "toc}}")
+	if state.read.parsed == nil {
+		state.read.parsed = make(map[string]*parsedRichCache)
 	}
-	splitHeadings := id == "Wiki" || strings.Contains(strings.ToLower(src), "{{toc")
-	segs := splitRichSegmentsFull(src, ctx.allowMarkdown, splitHeadings, ctx.issueRefs)
+	refsSig := richRefsSig(ctx.issueRefs)
+	cached := state.read.parsed[id]
+	if cached == nil || cached.src != src || cached.allowMarkdown != ctx.allowMarkdown || cached.splitHeadings != splitHeadings || cached.refsCount != len(ctx.issueRefs) || cached.refsSig != refsSig {
+		refIDs := extractIssueRefIDs(src, ctx.allowMarkdown)
+		if len(refIDs) > 0 {
+			delay := time.Duration(0)
+			if strings.HasPrefix(id, "编辑器预览-") {
+				delay = 350 * time.Millisecond
+			}
+			m.EnsureIssueRefs(refIDs, delay)
+		}
+		segs := splitRichSegmentsFull(src, ctx.allowMarkdown, splitHeadings, ctx.issueRefs)
+		var headings []tocHeading
+		if !(len(segs) == 1 && segs[0].kind == segText) {
+			headings = extractHeadings(src)
+		}
+		cached = &parsedRichCache{
+			src:           src,
+			allowMarkdown: ctx.allowMarkdown,
+			splitHeadings: splitHeadings,
+			refsCount:     len(ctx.issueRefs),
+			refsSig:       refsSig,
+			refIDs:        refIDs,
+			segs:          segs,
+			headings:      headings,
+		}
+		state.read.parsed[id] = cached
+	}
+	segs := cached.segs
 	if len(segs) == 1 && segs[0].kind == segText {
 		m.richBlock(state, id, src, ctx, attachments, 15, 23)
 		return
 	}
-	headings := extractHeadings(src)
+	headings := cached.headings
 	v.Column().FillWidth().Gap(8).Children(func() {
 		usedPrimary := false
 		for idx, seg := range segs {
@@ -3043,24 +3122,12 @@ func (m *model) rich(state *tabViewState, id, src string, ctx richContext, attac
 				if state.highlightHeadingIdx == hdIdx && hdIdx >= 0 {
 					hBox = hBox.Background(theme.Blue).Border(1, theme.Accent).Radius(6).PadX(8).PadY(4)
 				}
-				hBox.Draw(func(d *v.DrawContext) {
-					if state.activeScrollTopY > 0 {
-						if state.headingOffsets == nil {
-							state.headingOffsets = make(map[int]float32)
-						}
-						if state.headingAnchorIndex == nil {
-							state.headingAnchorIndex = make(map[string]int)
-						}
-						state.headingOffsets[hdIdx] = state.activeScrollOffset + (d.Rect.Y - state.activeScrollTopY)
-						if hdAnchor != "" {
-							if _, exists := state.headingAnchorIndex[hdAnchor]; !exists {
-								state.headingAnchorIndex[hdAnchor] = hdIdx
-							}
-						}
-					}
-				}).Children(func() {
+				hBox.Children(func() {
 					m.richBlock(state, segID, seg.text, ctx, attachments, 15, 23)
 				})
+				if onHeading != nil {
+					onHeading(headingBoxRef{idx: hdIdx, anchor: hdAnchor, box: hBox})
+				}
 			case segCollapse:
 				if state.openCollapses == nil {
 					state.openCollapses = make(map[string]bool)

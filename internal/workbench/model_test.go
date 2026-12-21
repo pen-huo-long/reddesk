@@ -650,8 +650,8 @@ func TestNewIssueAndSubtaskFlow(t *testing.T) {
 	take()() // LoadProjectOptions(1)
 	take()() // LoadTrackerFields(1, 1)
 	d := m.NewIssue
-	if d == nil || d.ParentID != 8042 || d.ProjectID != 1 || d.VersionID != 1 || d.PriorityID != 2 {
-		t.Fatalf("subtask not prefilled from parent: %+v", d)
+	if d == nil || d.ParentID != 8042 || d.ProjectID != 1 || d.VersionID != 1 || d.PriorityID != 1 || d.StatusID != 1 {
+		t.Fatalf("subtask should prefill parent project/version while defaulting priority=Normal(1) status=New(1): %+v", d)
 	}
 	d.AssignedToID = 1
 	m.SetNewIssueProject(2)
@@ -659,6 +659,14 @@ func TestNewIssueAndSubtaskFlow(t *testing.T) {
 	take()() // LoadTrackerFields(2, 1)
 	if d.AssignedToID != 0 || d.VersionID != 0 || d.CategoryID != 0 || d.ProjectID != 2 {
 		t.Fatalf("project switch should clear project-scoped fields: %+v", d)
+	}
+	// CloseSearch 返回上一个打开的标签页
+	m.OpenSearch()
+	if !m.IsSearchActive() {
+		t.Fatal("expected search active")
+	}
+	if !m.CloseSearch() || m.IsSearchActive() || m.ActiveKey != "issue:8042" {
+		t.Fatalf("CloseSearch should return to issue:8042, got active=%q", m.ActiveKey)
 	}
 
 	// 提交失败保留草稿且防重发

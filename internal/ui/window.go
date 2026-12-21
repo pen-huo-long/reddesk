@@ -1,6 +1,8 @@
 package ui
 
 import (
+	"time"
+
 	"github.com/vivaui/viva/gfx"
 	v "github.com/vivaui/viva/ui"
 
@@ -9,6 +11,72 @@ import (
 	"reddesk/internal/ui/theme"
 	"reddesk/internal/workbench"
 )
+
+const messageBannerTimeout = 5 * time.Second
+
+func (m *model) currentPageKey() string {
+	switch {
+	case m.updates != nil && m.updates.modalOpen:
+		return "update-modal"
+	case m.updates != nil && m.updates.settingsOpen:
+		return "settings"
+	case !m.Connected():
+		return "signin"
+	case m.NewIssue != nil && m.NewIssue.Open:
+		return "new-issue"
+	case m.IsSearchActive():
+		return workbench.SearchKey
+	}
+	if t := m.ActiveTab(); t != nil {
+		return t.Key
+	}
+	return workbench.DashboardKey
+}
+
+func (m *model) syncMessageBanner() {
+	if m.Message == "" {
+		m.msgLastText = ""
+		m.msgShownAt = 0
+		m.msgShownPage = ""
+		return
+	}
+	curPage := m.currentPageKey()
+	canvas := v.Canvas()
+	var now time.Duration
+	if canvas != nil {
+		now = canvas.Now()
+	}
+	if m.Message != m.msgLastText {
+		m.msgLastText = m.Message
+		m.msgShownPage = curPage
+		m.msgShownAt = now
+		if m.msgShownAt == 0 {
+			m.msgShownAt = time.Nanosecond
+		}
+		if canvas != nil {
+			canvas.RequestFrameIn(messageBannerTimeout)
+		}
+		return
+	}
+	if curPage != m.msgShownPage {
+		m.Message = ""
+		m.msgLastText = ""
+		m.msgShownAt = 0
+		m.msgShownPage = ""
+		return
+	}
+	if canvas != nil && now > 0 {
+		elapsed := now - m.msgShownAt
+		if elapsed >= messageBannerTimeout {
+			m.Message = ""
+			m.msgLastText = ""
+			m.msgShownAt = 0
+			m.msgShownPage = ""
+			return
+		}
+		canvas.RequestFrameIn(messageBannerTimeout - elapsed)
+	}
+}
 
 func (m *model) page() {
 	m.updates.init()
@@ -43,6 +111,9 @@ func (m *model) page() {
 		}
 	}
 
+	if m.Connected() {
+		m.syncMessageBanner()
+	}
 	v.Column().Fill().Background(theme.White).Children(func() {
 		m.titlebar()
 		v.Divider()

@@ -81,11 +81,11 @@ func (m *model) newIssueView() {
 	if d.TrackerID == 0 && len(m.Catalog.Trackers) > 0 {
 		m.SetNewIssueTracker(m.Catalog.Trackers[0].ID)
 	}
-	if d.StatusID == 0 && len(m.Catalog.Statuses) > 0 {
-		d.StatusID = m.Catalog.Statuses[0].ID
+	if d.StatusID == 0 {
+		d.StatusID = m.DefaultNewStatusID()
 	}
-	if d.PriorityID == 0 && len(m.Catalog.Priorities) > 0 {
-		d.PriorityID = m.Catalog.Priorities[0].ID
+	if d.PriorityID == 0 {
+		d.PriorityID = m.DefaultNewPriorityID()
 	}
 	m.SyncNewIssueCustomFields()
 	if m.newProjectExpanded == nil {
@@ -146,7 +146,12 @@ func (m *model) newIssueView() {
 					}},
 					{span: 1, render: func() {
 						components.Small("状态 *")
-						selectRef("新建状态", &d.StatusID, statusChoices, false, "选择状态", len(statusChoices) == 0)
+						statusID := d.StatusID
+						selectRef("新建状态", &statusID, statusChoices, false, "选择状态", len(statusChoices) == 0)
+						if statusID != d.StatusID {
+							d.StatusID = statusID
+							d.StatusUserEdited = true
+						}
 					}},
 					{span: 1, render: func() {
 						components.Small("优先级 *")

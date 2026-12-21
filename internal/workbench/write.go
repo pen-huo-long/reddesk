@@ -1267,33 +1267,34 @@ func (m *Model) SubmitTimeEntry(issueID int) {
 // ── 新建工单 / 建子任务草稿（精确动态自定义字段） ────────────────────────────────
 
 type NewIssueDraft struct {
-	Open            bool
-	ParentID        int
-	ParentText      string
-	ParentTitle     string
-	ProjectID       int
-	TrackerID       int
-	StatusID        int
-	PriorityID      int
-	Subject         string
-	Description     string
-	DescMode        string
-	AssignedToID    int
-	VersionID       int
-	CategoryID      int
-	Progress        int
-	Start           string
-	Due             string
-	Estimate        string
-	CustomFields    []CustomFieldInput
-	CustomFieldsKey string
-	AllowedStatuses []r.Ref
-	CoreFields      map[string]bool
-	RequiredCore    map[string]bool
-	Private         bool
-	Attachments     []DraftAttachment
-	Submitting      bool
-	Err             string
+	Open             bool
+	ParentID         int
+	ParentText       string
+	ParentTitle      string
+	ProjectID        int
+	TrackerID        int
+	StatusID         int
+	StatusUserEdited bool
+	PriorityID       int
+	Subject          string
+	Description      string
+	DescMode         string
+	AssignedToID     int
+	VersionID        int
+	CategoryID       int
+	Progress         int
+	Start            string
+	Due              string
+	Estimate         string
+	CustomFields     []CustomFieldInput
+	CustomFieldsKey  string
+	AllowedStatuses  []r.Ref
+	CoreFields       map[string]bool
+	RequiredCore     map[string]bool
+	Private          bool
+	Attachments      []DraftAttachment
+	Submitting       bool
+	Err              string
 }
 
 func (d *NewIssueDraft) Uploading() bool {
@@ -1363,15 +1364,36 @@ func (m *Model) DefaultNewProjectID() int {
 	return 0
 }
 
-func (m *Model) defaultNewStatusID() int {
-	for _, st := range m.Catalog.Statuses {
+func pickDefaultNewStatusID(list []r.Ref) int {
+	for _, st := range list {
 		lower := strings.ToLower(strings.TrimSpace(st.Name))
 		if lower == "new" || lower == "新建" {
 			return st.ID
 		}
 	}
-	if len(m.Catalog.Statuses) > 0 {
-		return m.Catalog.Statuses[0].ID
+	if len(list) > 0 {
+		return list[0].ID
+	}
+	return 0
+}
+
+func (m *Model) DefaultNewStatusID() int {
+	return pickDefaultNewStatusID(m.Catalog.Statuses)
+}
+
+func (m *Model) defaultNewStatusID() int {
+	return m.DefaultNewStatusID()
+}
+
+func (m *Model) DefaultNewPriorityID() int {
+	for _, pr := range m.Catalog.Priorities {
+		lower := strings.ToLower(strings.TrimSpace(pr.Name))
+		if lower == "normal" || lower == "普通" {
+			return pr.ID
+		}
+	}
+	if len(m.Catalog.Priorities) > 0 {
+		return m.Catalog.Priorities[0].ID
 	}
 	return 0
 }
@@ -1385,7 +1407,6 @@ func (m *Model) OpenNewIssue(parent *r.Issue) {
 		d.ProjectID = parent.Project.ID
 		d.VersionID = parent.Version.ID
 		d.CategoryID = parent.Category.ID
-		d.PriorityID = parent.Priority.ID
 	}
 	if d.ProjectID == 0 {
 		d.ProjectID = m.DefaultNewProjectID()
@@ -1393,12 +1414,8 @@ func (m *Model) OpenNewIssue(parent *r.Issue) {
 	if d.TrackerID == 0 && len(m.Catalog.Trackers) > 0 {
 		d.TrackerID = m.Catalog.Trackers[0].ID
 	}
-	if d.StatusID == 0 {
-		d.StatusID = m.defaultNewStatusID()
-	}
-	if d.PriorityID == 0 && len(m.Catalog.Priorities) > 0 {
-		d.PriorityID = m.Catalog.Priorities[0].ID
-	}
+	d.StatusID = m.DefaultNewStatusID()
+	d.PriorityID = m.DefaultNewPriorityID()
 	m.NewIssue = d
 	if d.ProjectID > 0 {
 		m.LoadProjectOptions(d.ProjectID)
@@ -1425,6 +1442,9 @@ func (m *Model) SetNewIssueProject(projectID int) {
 	d.AllowedStatuses = nil
 	d.CoreFields = nil
 	d.RequiredCore = nil
+	if !d.StatusUserEdited {
+		d.StatusID = m.DefaultNewStatusID()
+	}
 	if projectID > 0 {
 		m.LoadProjectOptions(projectID)
 		if d.TrackerID > 0 {
@@ -1443,6 +1463,9 @@ func (m *Model) SetNewIssueTracker(trackerID int) {
 	d.AllowedStatuses = nil
 	d.CoreFields = nil
 	d.RequiredCore = nil
+	if !d.StatusUserEdited {
+		d.StatusID = m.DefaultNewStatusID()
+	}
 	if d.ProjectID > 0 && trackerID > 0 {
 		m.LoadTrackerSchema(d.ProjectID, trackerID, m.defaultNewStatusID())
 	}
@@ -1480,10 +1503,16 @@ func (m *Model) SyncNewIssueCustomFields() {
 		}
 		if len(scPtr.AllowedStatuses) > 0 {
 			d.AllowedStatuses = slices.Clone(scPtr.AllowedStatuses)
-			if !slices.ContainsFunc(d.AllowedStatuses, func(st r.Ref) bool { return st.ID == d.StatusID }) {
-				d.StatusID = d.AllowedStatuses[0].ID
+			if !d.StatusUserEdited || !slices.ContainsFunc(d.AllowedStatuses, func(st r.Ref) bool { return st.ID == d.StatusID }) {
+				d.StatusID = pickDefaultNewStatusID(d.AllowedStatuses)
 			}
 		}
+	}
+	if d.StatusID == 0 {
+		d.StatusID = m.DefaultNewStatusID()
+	}
+	if d.PriorityID == 0 {
+		d.PriorityID = m.DefaultNewPriorityID()
 	}
 	var refs []r.Ref
 	sourceTag := ""

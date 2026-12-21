@@ -18,7 +18,8 @@ func Hand(b v.Box) v.Box {
 	if n.ID.IsZero() {
 		return b
 	}
-	return b.HitWith(n.ID, n.Label, gfx.HitOptions{Role: gfx.RoleButton, Cursor: gfx.PointerCursorHand})
+	// Linux 后端切换光标会触发同步 XCB 往返加载/释放，已有悬停视觉反馈的按钮统一保持默认光标
+	return b.HitWith(n.ID, n.Label, gfx.HitOptions{Role: gfx.RoleButton})
 }
 
 func Hoverable(b v.Box, hoverBg, pressBg gfx.Color) v.Box {

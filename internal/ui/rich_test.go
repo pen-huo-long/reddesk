@@ -329,3 +329,25 @@ func TestSplitHeadingsMatchesExtractHeadings(t *testing.T) {
 		t.Fatalf("expected heading indices [0 1 2], got %v (segs=%+v)", gotIdx, segs)
 	}
 }
+
+func TestTocMarkerDetection(t *testing.T) {
+	for _, marker := range []string{"{{toc}}", "{{>toc}}", "{{<toc}}"} {
+		src := "h1. A\n\n" + marker + "\n\nh2. B"
+		if !strings.Contains(strings.ToLower(src), "toc}}") {
+			t.Fatalf("marker %q should trigger splitHeadings", marker)
+		}
+		segs := splitRichSegmentsFull(src, false, true, nil)
+		var sawTOC, sawHeading bool
+		for _, s := range segs {
+			if s.kind == segTOC {
+				sawTOC = true
+			}
+			if s.kind == segHeading && s.headingIdx == 1 {
+				sawHeading = true
+			}
+		}
+		if !sawTOC || !sawHeading {
+			t.Fatalf("marker %q failed: sawTOC=%v sawHeading=%v segs=%+v", marker, sawTOC, sawHeading, segs)
+		}
+	}
+}

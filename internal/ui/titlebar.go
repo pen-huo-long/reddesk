@@ -524,7 +524,6 @@ func (s *tabStrip) draw(d *v.DrawContext) {
 		canvas.HitWithOptions(parts.At(2*i), r, title, gfx.HitOptions{
 			Role:     gfx.RoleTab,
 			Selected: selected,
-			Cursor:   gfx.PointerCursorHand,
 		})
 		canvas.HoverHint(0, r, title, parts.At(2*i))
 
@@ -538,7 +537,6 @@ func (s *tabStrip) draw(d *v.DrawContext) {
 			canvas.HitWithOptions(parts.At(2*i+1), btn, "关闭 "+title, gfx.HitOptions{
 				Role:        gfx.RoleButton,
 				Description: title,
-				Cursor:      gfx.PointerCursorHand,
 				SkipTab:     true,
 				SkipFocus:   true,
 			})
@@ -810,7 +808,6 @@ func (m *model) titlebar() {
 			pBtn = pBtn.HitWith(pBtn.N().ID, pLabel, gfx.HitOptions{
 				Role:     gfx.RoleTab,
 				Selected: selected,
-				Cursor:   gfx.PointerCursorHand,
 			})
 			pBtn = pBtn.Children(func() {
 				v.Row().Items(v.Center).Gap(6).Children(func() {
@@ -919,13 +916,15 @@ func (m *model) titlebar() {
 		newBg := gfx.Color{}
 		newHover := theme.Hover
 		newInk := theme.InkMuted
+		newTip := "新建工单"
 		if newActive {
 			newBg = theme.Blue
 			newHover = theme.BlueHover
 			newInk = theme.Accent
+			newTip = "关闭新建工单"
 		}
 		newBtn := components.Hoverable(
-			v.ButtonBase("新建工单").Size(28, 28).Radius(6).Background(newBg).Tooltip("新建工单"),
+			v.ButtonBase("新建工单").Size(28, 28).Radius(6).Background(newBg).Tooltip(newTip),
 			newHover, theme.Press,
 		).Children(func() {
 			v.Row().Fill().Items(v.Center).Justify(v.Center).Children(func() {
@@ -937,7 +936,11 @@ func (m *model) titlebar() {
 		if newBtn.Clicked() {
 			m.updates.modalOpen = false
 			m.updates.settingsOpen = false
-			m.OpenNewIssue(nil)
+			if newActive {
+				m.CloseNewIssue()
+			} else {
+				m.OpenNewIssue(nil)
+			}
 		}
 
 		searchActive := m.IsSearchActive() && !newActive && !m.updates.modalOpen && !m.updates.settingsOpen
@@ -964,7 +967,9 @@ func (m *model) titlebar() {
 		})
 		quickJumpAnchor = searchBtn
 		quickJumpBtnHovered = searchBtn.State().Hovered
-		if quickJumpBtnHovered && !m.quickJumpOpen && !m.IsSearchActive() {
+		if !quickJumpBtnHovered {
+			m.quickJumpDismissed = false
+		} else if !m.quickJumpOpen && !m.quickJumpDismissed && !m.IsSearchActive() {
 			m.quickJumpOpen = true
 			m.quickJumpFocusFrames = 2
 			m.quickJumpLeaveAt = 0
@@ -972,15 +977,20 @@ func (m *model) titlebar() {
 		}
 		if searchBtn.Clicked() {
 			m.quickJumpOpen = false
+			m.quickJumpDismissed = true
 			m.quickJumpFocusFrames = 0
 			m.quickJumpLeaveAt = 0
 			m.quickJumpErr = ""
 			m.updates.modalOpen = false
 			m.updates.settingsOpen = false
-			if m.NewIssue != nil && !m.NewIssue.Submitting {
-				m.CloseNewIssue()
+			if searchActive {
+				m.CloseSearch()
+			} else {
+				if m.NewIssue != nil && !m.NewIssue.Submitting {
+					m.CloseNewIssue()
+				}
+				m.navigateToSearch()
 			}
-			m.navigateToSearch()
 		}
 
 		if len(m.ClosedTabs) > 0 {
@@ -1175,6 +1185,7 @@ func (m *model) titlebar() {
 			})
 			if v.Shortcut(0, "escape") {
 				m.quickJumpOpen = false
+				m.quickJumpDismissed = true
 				m.quickJumpFocusFrames = 0
 				m.quickJumpLeaveAt = 0
 				m.quickJumpErr = ""

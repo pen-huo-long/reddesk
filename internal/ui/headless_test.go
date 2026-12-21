@@ -178,8 +178,8 @@ func TestTitlebarAndDashboard(t *testing.T) {
 			t.Fatalf("legacy customizePanel should be replaced by grid editor")
 		}
 	}
-	if h, err := w.Locate("自定义布局"); err == nil && h.Cursor != gfx.PointerCursorHand {
-		t.Fatalf("clickable button should use PointerCursorHand")
+	if h, err := w.Locate("自定义布局"); err == nil && (h.Role != gfx.RoleButton || h.Cursor != gfx.PointerCursorDefault) {
+		t.Fatalf("clickable button should keep default cursor without XCB roundtrip: role=%v cursor=%v", h.Role, h.Cursor)
 	}
 
 	// 验证缩放冲突联动：右拖“指派给我的问题”压缩右侧“本周工时”，再左拖还原
@@ -226,11 +226,11 @@ func TestTitlebarAndDashboard(t *testing.T) {
 	click("移除 我创建的问题")
 	click("完成自定义")
 
-	// 3. 点击工作台中的工单打开对应阅读标签页，并检查工单按钮具备手型光标
+	// 3. 点击工作台中的工单打开对应阅读标签页，并检查工单按钮保持默认光标避免 XCB 同步阻塞
 	if rowHit, err := w.Locate("#8042 网络重连后进度未更新"); err != nil {
 		t.Fatalf("missing #8042 row hit: %v", err)
-	} else if rowHit.Cursor != gfx.PointerCursorHand {
-		t.Fatalf("expected #8042 row cursor PointerCursorHand, got %v", rowHit.Cursor)
+	} else if rowHit.Role != gfx.RoleButton || rowHit.Cursor != gfx.PointerCursorDefault {
+		t.Fatalf("expected #8042 row role=button cursor=default, got role=%v cursor=%v", rowHit.Role, rowHit.Cursor)
 	}
 	click("#8042 网络重连后进度未更新")
 	expect("状态")
@@ -719,8 +719,8 @@ func TestUpdatesSettingsAndBadge(t *testing.T) {
 	expect("更新 v0.2.6")
 	badge, err := w.Locate("发现新版本")
 	check(err)
-	if badge.Cursor != gfx.PointerCursorHand {
-		t.Fatalf("expected update badge cursor PointerCursorHand, got %v", badge.Cursor)
+	if badge.Role != gfx.RoleButton || badge.Cursor != gfx.PointerCursorDefault {
+		t.Fatalf("expected update badge role=button cursor=default, got role=%v cursor=%v", badge.Role, badge.Cursor)
 	}
 
 	// 点击高亮更新按钮展开新版本详情、完整 changelog 与操作选项
@@ -1292,6 +1292,11 @@ func TestEditIssueConflictAndTimeEntry(t *testing.T) {
 	expect("已登记工时 1.5 h")
 	click("我的工作台")
 	expect("8.5 h")
+	for _, tx := range w.Snapshot().Texts {
+		if tx.Value == "已登记工时 1.5 h" {
+			t.Fatal("time entry message banner should auto-clear on page switch")
+		}
+	}
 }
 
 func TestCreateIssueAndSubtask(t *testing.T) {
@@ -1658,13 +1663,31 @@ func TestProjectTreeWikiTocAndEdit(t *testing.T) {
 		t.Fatal("wiki edit panel should not render top-right 收起 button")
 	}
 	click("Wiki 正文")
-	check(w.Type("\n\n新增补充段落"))
+	check(w.Keys("ctrl+end"))
+	check(w.Type("\n\nh2. 末尾章节\n\n" + strings.Repeat("这是一段较长的排障补充说明，用于验证目录跳转后滚屏定位。\n\n", 18)))
 	click("保存 Wiki")
 	expect("Wiki 已更新")
 	expect("恢复排障手册")
+	expect("末尾章节")
+	// 验证点击目录「末尾章节」后确实向下滚动（出现悬浮「回到顶部」按钮）
+	click("目录 末尾章节")
+	if err2 := w.Expect("exists", "回到顶部", "within", "2000"); err2 != nil {
+		t.Fatalf("expected wiki TOC jump to scroll down and reveal back-to-top button: %v\ntexts=%v", err2, w.Texts())
+	}
+	click("回到顶部")
 
-	// 3. 验证工作台刷新全部图标按钮、工单编辑无右上角收起按钮、详情附件悬停预览与回到顶部按钮
+	// 3. 验证新建工单/搜索再次点击关闭返回、工作台刷新图标、附件点击展开/收回
 	click("我的工作台")
+	expect("自定义布局")
+	click("新建工单")
+	expect("新建工单")
+	click("新建工单")
+	expect("自定义布局")
+	searchIcon, serr := w.Locate("搜索")
+	check(serr)
+	click("搜索")
+	expect("问题  1")
+	check(w.Click(searchIcon.Bounds.X+searchIcon.Bounds.Width/2, searchIcon.Bounds.Y+searchIcon.Bounds.Height/2))
 	expect("自定义布局")
 	if _, err := w.Locate("刷新全部"); err != nil {
 		t.Fatalf("expected dashboard refresh-all icon button: %v", err)
@@ -1683,7 +1706,7 @@ func TestProjectTreeWikiTocAndEdit(t *testing.T) {
 	}
 	click("取消编辑")
 	expect("描述")
-	// 向下滚动直至「展开附件」与「回到顶部」按钮可见
+	// 向下滚动直至「展开附件」可见
 	for range 8 {
 		if _, err := w.Locate("展开附件"); err == nil {
 			break
@@ -1695,7 +1718,13 @@ func TestProjectTreeWikiTocAndEdit(t *testing.T) {
 		}
 	}
 	click("展开附件")
-	expect("悬停预览")
+	for _, tx := range w.Snapshot().Texts {
+		if tx.Value == "悬停预览" {
+			t.Fatal("attachment row should no longer show 悬停预览 hint")
+		}
+	}
+	click("附件 progress.png")
+	click("附件 progress.png")
 	click("跳转评论")
 	if _, err := w.Locate("回到顶部"); err != nil {
 		t.Fatalf("expected floating back-to-top button after scrolling: %v", err)

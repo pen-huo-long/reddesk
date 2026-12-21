@@ -242,7 +242,7 @@ func (g *dashboardGrid) draw(d *v.DrawContext) {
 		}
 		canvas.RoundedBorder(r, 10, 1.5, borderColor, gfx.Color{})
 
-		moveCursor := gfx.PointerCursorHand
+		moveCursor := gfx.PointerCursorDefault
 		if draggingThis && g.mode == gridDragMove {
 			moveCursor = gfx.PointerCursorGrabbing
 		}
@@ -290,8 +290,7 @@ func (g *dashboardGrid) draw(d *v.DrawContext) {
 		canvas.RoundedBorder(rem, 6, 1, theme.Border, remBg)
 		canvas.DrawIcon(tabCloseIcon, gfx.Rect{X: rem.X + 4, Y: rem.Y + 4, Width: 14, Height: 14}, remInk)
 		canvas.HitWithOptions(parts.At(3*i+2), rem, "移除 "+w.Title, gfx.HitOptions{
-			Role:   gfx.RoleButton,
-			Cursor: gfx.PointerCursorHand,
+			Role: gfx.RoleButton,
 		})
 	}
 
