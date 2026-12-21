@@ -107,6 +107,7 @@ type Ref struct {
 	Value      any
 	Multiple   bool `json:"multiple,omitempty"`
 	IsClosed   bool `json:"is_closed,omitempty"`
+	Parent     *Ref `json:"parent,omitempty"`
 }
 
 type IssueBrief struct {
@@ -163,9 +164,15 @@ type CustomFieldDef struct {
 }
 
 type IssuePageMeta struct {
-	CustomFields   map[int]CustomFieldDef
-	Users          map[int]string
-	MentionUserIDs []int
+	TrackerID        int
+	StatusID         int
+	CoreFields       map[string]bool
+	RequiredCore     map[string]bool
+	CustomFieldOrder []int
+	CustomFields     map[int]CustomFieldDef
+	AllowedStatuses  []Ref
+	Users            map[int]string
+	MentionUserIDs   []int
 }
 
 type Relation struct {
@@ -642,8 +649,16 @@ func sortVersionJSON(list []versionJSON) {
 }
 
 var (
+	htmlIssueFormRe  = regexp.MustCompile(`(?is)<form\b[^>]*\bid="issue-form"[^>]*>(.*?)</form>`)
+	htmlPBlockRe     = regexp.MustCompile(`(?is)<p\b[^>]*>(.*?)</p>`)
+	htmlLabelTagRe   = regexp.MustCompile(`(?is)<label\b([^>]*)>(.*?)</label>`)
+	htmlForAttrRe    = regexp.MustCompile(`(?i)\bfor="([^"]+)"`)
+	htmlCFNameAttrRe = regexp.MustCompile(`(?i)name="issue\[custom_field_values\]\[(\d+)\](?:\[\])?"`)
+	htmlSelectByIDRe = regexp.MustCompile(`(?is)<select\b[^>]*\bid="(issue_(?:tracker|status)_id)"[^>]*>(.*?)</select>`)
+	htmlOptionFullRe = regexp.MustCompile(`(?is)<option\b([^>]*)>(.*?)</option>`)
 	htmlCFSelectRe   = regexp.MustCompile(`(?is)<select\b([^>]*\bid="issue_custom_field_values_(\d+)"[^>]*)>(.*?)</select>`)
 	htmlCFInputRe    = regexp.MustCompile(`(?is)<input\b([^>]*\bid="issue_custom_field_values_(\d+)"[^>]*)>`)
+	htmlCFTextareaRe = regexp.MustCompile(`(?is)<textarea\b([^>]*\bid="issue_custom_field_values_(\d+)"[^>]*)>`)
 	htmlCFCheckboxRe = regexp.MustCompile(`(?is)<input\b[^>]*name="issue\[custom_field_values\]\[(\d+)\]\[\]"[^>]*>`)
 	htmlOptionRe     = regexp.MustCompile(`(?is)<option\b[^>]*value="([^"]*)"[^>]*>(.*?)</option>`)
 	htmlUserLinkRe   = regexp.MustCompile(`(?is)<a\b[^>]*href="[^"]*?/users/(\d+)(?:[/?#][^"]*)?"[^>]*>(.*?)</a>`)
@@ -692,47 +707,113 @@ func inferCFFormatFromAttrs(attrs string) string {
 	}
 }
 
-// FetchIssuePageMeta 从同源工单 HTML 页面只读提取自定义字段下拉/布尔/多选定义与用户艾特映射。
-// 失败或返回非 HTML 时静默返回空结果，不影响常规浏览与编辑。
-func (c *Client) FetchIssuePageMeta(ctx context.Context, issueID int) (IssuePageMeta, error) {
+func parseIssueFormMeta(text string) IssuePageMeta {
 	var out IssuePageMeta
-	if c == nil || c.base == nil || issueID <= 0 {
-		return out, nil
-	}
-	u := c.base.JoinPath("issues", strconv.Itoa(issueID))
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
-	if err != nil {
-		return out, nil
-	}
-	req.Header.Set("X-Redmine-API-Key", c.key)
-	req.Header.Set("Accept", "text/html")
-	res, err := c.http.Do(req)
-	if err != nil {
-		return out, nil
-	}
-	defer res.Body.Close()
-	if res.StatusCode != http.StatusOK || !strings.Contains(strings.ToLower(res.Header.Get("Content-Type")), "html") {
-		_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 4096))
-		return out, nil
-	}
-	const maxHTML = 4 << 20
-	b, err := io.ReadAll(io.LimitReader(res.Body, maxHTML))
-	if err != nil || len(b) == 0 {
-		return out, nil
-	}
-	text := string(b)
-	// 登录页不解析表单元数据
-	if strings.Contains(text, `name="password"`) && !strings.Contains(text, `issue_custom_field_values_`) {
-		return out, nil
+	formHTML := text
+	if fm := htmlIssueFormRe.FindStringSubmatch(text); fm != nil {
+		formHTML = fm[1]
 	}
 
+	// 解析当前跟踪类型、状态与允许的状态列表
+	for _, sm := range htmlSelectByIDRe.FindAllStringSubmatch(formHTML, -1) {
+		selID, body := sm[1], sm[2]
+		for _, om := range htmlOptionFullRe.FindAllStringSubmatch(body, -1) {
+			attrs, inner := om[1], om[2]
+			vm := htmlValueAttrRe.FindStringSubmatch(attrs)
+			if vm == nil {
+				continue
+			}
+			id, err := strconv.Atoi(strings.TrimSpace(html.UnescapeString(vm[1])))
+			if err != nil || id <= 0 {
+				continue
+			}
+			name := stripHTMLText(inner)
+			selected := strings.Contains(strings.ToLower(attrs), "selected")
+			if selID == "issue_tracker_id" && selected {
+				out.TrackerID = id
+			} else if selID == "issue_status_id" {
+				out.AllowedStatuses = append(out.AllowedStatuses, Ref{ID: id, Name: name})
+				if selected {
+					out.StatusID = id
+				}
+			}
+		}
+	}
+
+	out.CoreFields = make(map[string]bool)
+	out.RequiredCore = make(map[string]bool)
 	out.CustomFields = make(map[int]CustomFieldDef)
-	for _, m := range htmlCFSelectRe.FindAllStringSubmatch(text, -1) {
+	seenCF := make(map[int]bool)
+	addCFOrder := func(id int) {
+		if id > 0 && !seenCF[id] {
+			seenCF[id] = true
+			out.CustomFieldOrder = append(out.CustomFieldOrder, id)
+		}
+	}
+
+	// 逐个 <p> 解析核心/自定义字段标签、顺序与必填标星
+	for _, pm := range htmlPBlockRe.FindAllStringSubmatch(formHTML, -1) {
+		pHTML := pm[1]
+		lm := htmlLabelTagRe.FindStringSubmatch(pHTML)
+		if lm == nil {
+			continue
+		}
+		labelAttrs, labelInner := lm[1], lm[2]
+		rawText := html.UnescapeString(htmlTagRe.ReplaceAllString(labelInner, ""))
+		required := strings.Contains(strings.ToLower(labelInner), `class="required"`) || strings.Contains(rawText, "*")
+		cleanName := strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(rawText, "*", ""), "\u00a0", " "))
+
+		forID := ""
+		if fm := htmlForAttrRe.FindStringSubmatch(labelAttrs); fm != nil {
+			forID = strings.TrimSpace(fm[1])
+		}
+		if strings.HasPrefix(forID, "issue_custom_field_values_") {
+			idStr := strings.TrimPrefix(forID, "issue_custom_field_values_")
+			if id, err := strconv.Atoi(idStr); err == nil && id > 0 {
+				addCFOrder(id)
+				def := out.CustomFields[id]
+				def.ID = id
+				if cleanName != "" {
+					def.Name = cleanName
+				}
+				if required {
+					def.Required = true
+				}
+				out.CustomFields[id] = def
+				continue
+			}
+		}
+		if cfm := htmlCFNameAttrRe.FindStringSubmatch(pHTML); cfm != nil {
+			if id, err := strconv.Atoi(cfm[1]); err == nil && id > 0 {
+				addCFOrder(id)
+				def := out.CustomFields[id]
+				def.ID = id
+				if cleanName != "" {
+					def.Name = cleanName
+				}
+				if required {
+					def.Required = true
+				}
+				out.CustomFields[id] = def
+				continue
+			}
+		}
+		if strings.HasPrefix(forID, "issue_") {
+			core := strings.TrimPrefix(forID, "issue_")
+			out.CoreFields[core] = true
+			if required {
+				out.RequiredCore[core] = true
+			}
+		}
+	}
+
+	for _, m := range htmlCFSelectRe.FindAllStringSubmatch(formHTML, -1) {
 		attrs, idStr, body := m[1], m[2], m[3]
 		id, err := strconv.Atoi(idStr)
 		if err != nil || id <= 0 {
 			continue
 		}
+		addCFOrder(id)
 		format := inferCFFormatFromAttrs(attrs)
 		if format == "" {
 			format = "list"
@@ -748,43 +829,69 @@ func (c *Client) FetchIssuePageMeta(ctx context.Context, issueID int) (IssuePage
 				vals = append(vals, val)
 			}
 		}
-		if len(opts) > 0 {
-			out.CustomFields[id] = CustomFieldDef{
-				ID:             id,
-				Format:         format,
-				PossibleValues: vals,
-				Options:        opts,
-				Required:       required,
-			}
+		def := out.CustomFields[id]
+		def.ID = id
+		if def.Format == "" {
+			def.Format = format
 		}
+		if len(opts) > 0 {
+			def.PossibleValues = vals
+			def.Options = opts
+		}
+		if required {
+			def.Required = true
+		}
+		if strings.Contains(strings.ToLower(attrs), "multiple") {
+			def.Multiple = true
+		}
+		out.CustomFields[id] = def
 	}
-	for _, m := range htmlCFInputRe.FindAllStringSubmatch(text, -1) {
+	for _, m := range htmlCFInputRe.FindAllStringSubmatch(formHTML, -1) {
 		attrs, idStr := m[1], m[2]
 		id, err := strconv.Atoi(idStr)
 		if err != nil || id <= 0 {
 			continue
 		}
-		if _, exists := out.CustomFields[id]; exists {
+		addCFOrder(id)
+		def := out.CustomFields[id]
+		def.ID = id
+		if def.Format == "" {
+			def.Format = inferCFFormatFromAttrs(attrs)
+		}
+		if strings.Contains(strings.ToLower(attrs), "required") {
+			def.Required = true
+		}
+		out.CustomFields[id] = def
+	}
+	for _, m := range htmlCFTextareaRe.FindAllStringSubmatch(formHTML, -1) {
+		attrs, idStr := m[1], m[2]
+		id, err := strconv.Atoi(idStr)
+		if err != nil || id <= 0 {
 			continue
 		}
-		format := inferCFFormatFromAttrs(attrs)
-		if format == "" {
-			continue
+		addCFOrder(id)
+		def := out.CustomFields[id]
+		def.ID = id
+		if def.Format == "" {
+			if f := inferCFFormatFromAttrs(attrs); f != "" {
+				def.Format = f
+			} else {
+				def.Format = "text"
+			}
 		}
-		required := strings.Contains(strings.ToLower(attrs), "required")
-		out.CustomFields[id] = CustomFieldDef{
-			ID:       id,
-			Format:   format,
-			Required: required,
+		if strings.Contains(strings.ToLower(attrs), "required") {
+			def.Required = true
 		}
+		out.CustomFields[id] = def
 	}
 	checkboxCounts := make(map[int]int)
 	checkboxAllDigits := make(map[int]bool)
-	for _, m := range htmlCFCheckboxRe.FindAllStringSubmatch(text, -1) {
+	for _, m := range htmlCFCheckboxRe.FindAllStringSubmatch(formHTML, -1) {
 		id, err := strconv.Atoi(m[1])
 		if err != nil || id <= 0 {
 			continue
 		}
+		addCFOrder(id)
 		tag := m[0]
 		vm := htmlValueAttrRe.FindStringSubmatch(tag)
 		val := ""
@@ -840,13 +947,55 @@ func (c *Client) FetchIssuePageMeta(ctx context.Context, issueID int) (IssuePage
 			out.MentionUserIDs = append(out.MentionUserIDs, uid)
 		}
 	}
+	if len(out.CoreFields) == 0 {
+		out.CoreFields = nil
+	}
+	if len(out.RequiredCore) == 0 {
+		out.RequiredCore = nil
+	}
 	if len(out.CustomFields) == 0 {
 		out.CustomFields = nil
 	}
 	if len(out.Users) == 0 {
 		out.Users = nil
 	}
-	return out, nil
+	return out
+}
+
+// FetchIssuePageMeta 从同源工单 HTML 页面只读提取表单元数据（核心/自定义字段顺序、必填标星、允许状态）与用户艾特映射。
+// 失败或返回非 HTML 时静默返回空结果，不影响常规浏览与编辑。
+func (c *Client) FetchIssuePageMeta(ctx context.Context, issueID int) (IssuePageMeta, error) {
+	var out IssuePageMeta
+	if c == nil || c.base == nil || issueID <= 0 {
+		return out, nil
+	}
+	u := c.base.JoinPath("issues", strconv.Itoa(issueID))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return out, nil
+	}
+	req.Header.Set("X-Redmine-API-Key", c.key)
+	req.Header.Set("Accept", "text/html")
+	res, err := c.http.Do(req)
+	if err != nil {
+		return out, nil
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK || !strings.Contains(strings.ToLower(res.Header.Get("Content-Type")), "html") {
+		_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 4096))
+		return out, nil
+	}
+	const maxHTML = 4 << 20
+	b, err := io.ReadAll(io.LimitReader(res.Body, maxHTML))
+	if err != nil || len(b) == 0 {
+		return out, nil
+	}
+	text := string(b)
+	// 登录页不解析表单元数据
+	if strings.Contains(text, `name="password"`) && !strings.Contains(text, `issue_custom_field_values_`) && !strings.Contains(text, `id="issue-form"`) {
+		return out, nil
+	}
+	return parseIssueFormMeta(text), nil
 }
 
 func (c *Client) ProjectOptions(ctx context.Context, projectID int) ProjectCatalog {
@@ -920,32 +1069,98 @@ func (c *Client) ProjectOptions(ctx context.Context, projectID int) ProjectCatal
 	return out
 }
 
-// TrackerCustomFields inspects the latest issue of (projectID, trackerID) to discover
-// the exact custom fields enabled for that tracker without extra admin permissions.
-func (c *Client) TrackerCustomFields(ctx context.Context, projectID, trackerID int) []Ref {
-	if projectID <= 0 || trackerID <= 0 {
-		return nil
+// TrackerFormMeta 获取指定 (projectID, trackerID, preferredStatusID) 的样板工单 HTML 表单与有序字段列表。
+// 优先匹配 preferredStatusID 对应的最新工单，未命中时回退任意状态的最新工单。
+func (c *Client) TrackerFormMeta(ctx context.Context, projectID, trackerID, preferredStatusID int) (IssuePageMeta, []Ref) {
+	var meta IssuePageMeta
+	if c == nil || projectID <= 0 || trackerID <= 0 {
+		return meta, nil
 	}
-	var d struct {
-		Issues []Issue `json:"issues"`
+	var sample Issue
+	findSample := func(statusID string) bool {
+		var d struct {
+			Issues []Issue `json:"issues"`
+		}
+		if c.get(ctx, "issues.json", url.Values{
+			"project_id": {strconv.Itoa(projectID)},
+			"tracker_id": {strconv.Itoa(trackerID)},
+			"status_id":  {statusID},
+			"limit":      {"1"},
+			"sort":       {"updated_on:desc"},
+		}, &d) != nil || len(d.Issues) == 0 || d.Issues[0].ID <= 0 {
+			return false
+		}
+		sample = d.Issues[0]
+		return true
 	}
-	if c.get(ctx, "issues.json", url.Values{
-		"project_id": {strconv.Itoa(projectID)},
-		"tracker_id": {strconv.Itoa(trackerID)},
-		"status_id":  {"*"},
-		"limit":      {"1"},
-		"sort":       {"updated_on:desc"},
-	}, &d) != nil || len(d.Issues) == 0 || len(d.Issues[0].Fields) == 0 {
-		return nil
+	found := false
+	if preferredStatusID > 0 {
+		found = findSample(strconv.Itoa(preferredStatusID))
 	}
-	out := make([]Ref, 0, len(d.Issues[0].Fields))
-	for _, f := range d.Issues[0].Fields {
+	if !found {
+		found = findSample("*")
+	}
+	if !found {
+		return meta, nil
+	}
+
+	fieldByID := make(map[int]Ref, len(sample.Fields))
+	var fallbackFields []Ref
+	for _, f := range sample.Fields {
 		if f.ID <= 0 && strings.TrimSpace(f.Name) == "" {
 			continue
 		}
-		out = append(out, Ref{ID: f.ID, Name: f.Name, Multiple: f.Multiple})
+		ref := Ref{ID: f.ID, Name: f.Name, Multiple: f.Multiple}
+		fallbackFields = append(fallbackFields, ref)
+		if f.ID > 0 {
+			fieldByID[f.ID] = ref
+		}
 	}
-	return out
+
+	if parsed, err := c.FetchIssuePageMeta(ctx, sample.ID); err == nil {
+		meta = parsed
+	}
+	if meta.TrackerID == 0 {
+		meta.TrackerID = sample.Tracker.ID
+	}
+	if meta.StatusID == 0 {
+		meta.StatusID = sample.Status.ID
+	}
+	if len(meta.AllowedStatuses) == 0 {
+		if det, err := c.Issue(ctx, sample.ID); err == nil && len(det.Allowed) > 0 {
+			meta.AllowedStatuses = det.Allowed
+		}
+	}
+	if len(meta.CustomFieldOrder) > 0 {
+		ordered := make([]Ref, 0, len(meta.CustomFieldOrder))
+		for _, id := range meta.CustomFieldOrder {
+			ref := fieldByID[id]
+			ref.ID = id
+			if def, ok := meta.CustomFields[id]; ok {
+				if ref.Name == "" && def.Name != "" {
+					ref.Name = def.Name
+				}
+				if def.Multiple {
+					ref.Multiple = true
+				}
+			}
+			if ref.Name == "" {
+				continue
+			}
+			ordered = append(ordered, ref)
+		}
+		if len(ordered) > 0 {
+			return meta, ordered
+		}
+	}
+	return meta, fallbackFields
+}
+
+// TrackerCustomFields inspects the latest issue of (projectID, trackerID) to discover
+// the exact custom fields enabled for that tracker without extra admin permissions.
+func (c *Client) TrackerCustomFields(ctx context.Context, projectID, trackerID int) []Ref {
+	_, fields := c.TrackerFormMeta(ctx, projectID, trackerID, 0)
+	return fields
 }
 
 func (c *Client) WebURL(r Row) string {

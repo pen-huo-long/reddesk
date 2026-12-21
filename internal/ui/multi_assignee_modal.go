@@ -9,6 +9,7 @@ import (
 	v "github.com/vivaui/viva/ui"
 
 	"reddesk/internal/ui/components"
+	"reddesk/internal/ui/theme"
 )
 
 type multiAssigneeModalState struct {
@@ -156,12 +157,36 @@ func (m *model) multiAssigneeModalView() {
 									return
 								}
 								it := filtered[idx]
+								v.KeyInt(it.id)
 								checked := st.selected[it.id]
-								v.Checkbox(&checked, it.label)
+								bg := theme.White
+								border := theme.Border
+								mark := "☐"
+								markColor := theme.InkMuted
 								if checked {
-									st.selected[it.id] = true
-								} else {
-									delete(st.selected, it.id)
+									bg = theme.Blue
+									border = theme.Accent
+									mark = "☑"
+									markColor = theme.Accent
+								}
+								cell := components.Hoverable(
+									v.ButtonBase(it.label).FillWidth().Background(bg).Border(1, border).Radius(6).PadX(8).PadY(5),
+									theme.Blue, theme.BlueHover,
+								).Children(func() {
+									v.Row().FillWidth().Items(v.Center).Gap(6).Children(func() {
+										v.Text(mark).FontSize(14).Color(markColor).Shrink(0)
+										txt := v.Text(it.label).FontSize(13).Ellipsis().Basis(0).Grow(1)
+										if checked {
+											txt.Color(theme.Accent).Bold()
+										}
+									})
+								})
+								if cell.Clicked() {
+									if checked {
+										delete(st.selected, it.id)
+									} else {
+										st.selected[it.id] = true
+									}
 								}
 							})
 						}

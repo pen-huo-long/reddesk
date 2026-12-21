@@ -111,9 +111,305 @@ func renderFormGrid(cols int, cells []formGridCell) {
 	flush()
 }
 
+func isActualDoneDateFieldName(name string) bool {
+	return strings.TrimSpace(name) == "实际完成日期"
+}
+
+func isProgressNoteFieldName(name string) bool {
+	return strings.TrimSpace(name) == "进度说明"
+}
+
 func isWideCustomFieldName(name string) bool {
 	s := strings.TrimSpace(name)
 	return strings.Contains(s, "分支") || strings.Contains(s, "说明") || strings.Contains(s, "备注") || strings.Contains(s, "描述")
+}
+
+func (m *model) customFieldCell(prefix string, f *workbench.CustomFieldInput, cols int, forceSpan int) formGridCell {
+	label := f.Name
+	if f.Required {
+		label += " *"
+	}
+	controlLabel := prefix + f.Name
+	isMultiUser := isMultiAssigneeFieldName(f.Name) || (f.Format == "user" && f.Multiple)
+	span := 1
+	switch {
+	case forceSpan > 0:
+		span = min(forceSpan, cols)
+	case isMultiUser:
+		span = cols
+	case isWideCustomFieldName(f.Name):
+		span = min(2, cols)
+	}
+	return formGridCell{
+		span: span,
+		render: func() {
+			components.Small(label)
+			if isMultiUser {
+				preview := m.formatMultiAssigneePreview(f.Value)
+				v.Row().FillWidth().Items(v.Center).Gap(8).Background(theme.White).Border(1, theme.Border).Radius(6).PadX(10).PadY(5).Children(func() {
+					v.Text(preview).FontSize(13).Ellipsis().Basis(0).Grow(1)
+					if components.Hand(components.LabelButton("选择成员", "选择 "+controlLabel).Outline().Height(26).PadX(10)).Clicked() {
+						m.openMultiAssigneeModal(f.Name, &f.Value)
+					}
+					if strings.TrimSpace(f.Value) != "" {
+						if components.Hand(components.LabelButton("清空", "清空 "+controlLabel).Ghost().Height(26).PadX(8)).Clicked() {
+							f.Value = ""
+						}
+					}
+				})
+				return
+			}
+			if len(f.Options) > 0 && !f.Multiple {
+				vals := make([]string, 0, len(f.Options)+2)
+				labels := make(map[string]string, len(f.Options)+2)
+				hasEmpty := false
+				for _, opt := range f.Options {
+					if slices.Contains(vals, opt.Value) {
+						continue
+					}
+					vals = append(vals, opt.Value)
+					if opt.Value == "" {
+						hasEmpty = true
+						if strings.TrimSpace(opt.Label) == "" {
+							labels[opt.Value] = "--- 请选择 ---"
+						} else {
+							labels[opt.Value] = opt.Label
+						}
+					} else if strings.TrimSpace(opt.Label) != "" {
+						labels[opt.Value] = opt.Label
+					} else {
+						labels[opt.Value] = opt.Value
+					}
+				}
+				if !hasEmpty {
+					vals = append([]string{""}, vals...)
+					labels[""] = "--- 请选择 ---"
+				}
+				if f.Value != "" && !slices.Contains(vals, f.Value) {
+					vals = append(vals, f.Value)
+					labels[f.Value] = f.Value
+				}
+				v.Select(&f.Value, vals, func(val string) string {
+					if lbl, ok := labels[val]; ok {
+						return lbl
+					}
+					return val
+				}).Label(controlLabel).FillWidth()
+				return
+			}
+			if len(f.PossibleValues) > 0 && !f.Multiple {
+				opts := make([]string, 0, len(f.PossibleValues)+2)
+				opts = append(opts, "")
+				opts = append(opts, f.PossibleValues...)
+				if f.Value != "" && !slices.Contains(opts, f.Value) {
+					opts = append(opts, f.Value)
+				}
+				v.Select(&f.Value, opts, func(val string) string {
+					if val == "" {
+						return "--- 请选择 ---"
+					}
+					return val
+				}).Label(controlLabel).FillWidth()
+				return
+			}
+			if f.Format == "bool" {
+				opts := []string{"", "1", "0"}
+				if f.Value != "" && !slices.Contains(opts, f.Value) {
+					opts = append(opts, f.Value)
+				}
+				v.Select(&f.Value, opts, func(val string) string {
+					switch val {
+					case "":
+						return "（空）"
+					case "1":
+						return "是"
+					case "0":
+						return "否"
+					default:
+						return val
+					}
+				}).Label(controlLabel).FillWidth()
+				return
+			}
+			if strings.TrimSpace(f.Name) == "兼容性测试" && !f.Multiple {
+				opts := []string{"", "是", "否"}
+				if f.Value != "" && !slices.Contains(opts, f.Value) {
+					opts = append(opts, f.Value)
+				}
+				v.Select(&f.Value, opts, func(val string) string {
+					if val == "" {
+						return "（空）"
+					}
+					return val
+				}).Label(controlLabel).FillWidth()
+				return
+			}
+			if f.Format == "date" || strings.Contains(f.Name, "日期") || strings.Contains(f.Name, "时间") {
+				m.datePicker(fmt.Sprintf("%scf:%d", prefix, f.ID), controlLabel, &f.Value, "选择日期", true, false)
+				return
+			}
+			placeholder := f.Name
+			if f.Multiple {
+				placeholder = "多个值用逗号分隔"
+			}
+			v.TextField(&f.Value, controlLabel, placeholder).FillWidth()
+		},
+	}
+}
+
+type groupedAttrConfig struct {
+	prefix           string // "编辑" 或 "新建"
+	cfPrefix         string // "编辑字段 " 或 "新建字段 "
+	datePrefix       string // "edit" 或 "new"
+	cols             int
+	assigneeOpen     *bool
+	assigneeSearch   *string
+	assigneeID       *int
+	assigneeFallback string
+	versionID        *int
+	versionFallback  string
+	categoryID       *int
+	categoryFallback string
+	parentText       *string
+	start            *string
+	due              *string
+	estimate         *string
+	progress         *int
+	coreFields       map[string]bool
+	requiredCore     map[string]bool
+	customFields     []workbench.CustomFieldInput
+}
+
+func (g groupedAttrConfig) hasCore(name string) bool {
+	if len(g.coreFields) == 0 {
+		return true
+	}
+	return g.coreFields[name]
+}
+
+func (g groupedAttrConfig) reqLabel(label, coreName string) string {
+	if g.requiredCore != nil && g.requiredCore[coreName] {
+		return label + " *"
+	}
+	return label
+}
+
+func (m *model) renderGroupedAttributes(g groupedAttrConfig) {
+	var branchIdx = -1
+	var multiUserIdxs []int
+	var actualDoneIdx = -1
+	var progressNoteIdx = -1
+	var otherCFIdxs []int
+
+	for i := range g.customFields {
+		f := &g.customFields[i]
+		switch {
+		case branchIdx < 0 && isBranchFieldName(f.Name):
+			branchIdx = i
+		case isMultiAssigneeFieldName(f.Name) || (f.Format == "user" && f.Multiple):
+			multiUserIdxs = append(multiUserIdxs, i)
+		case actualDoneIdx < 0 && isActualDoneDateFieldName(f.Name):
+			actualDoneIdx = i
+		case progressNoteIdx < 0 && isProgressNoteFieldName(f.Name):
+			progressNoteIdx = i
+		default:
+			otherCFIdxs = append(otherCFIdxs, i)
+		}
+	}
+
+	// 第一块：指派给 / 目标版本 / 分支名称 / 指派给(多人)（单独一行）
+	var group1 []formGridCell
+	if g.hasCore("assigned_to_id") {
+		group1 = append(group1, formGridCell{span: 1, render: func() {
+			components.Small(g.reqLabel("指派给", "assigned_to_id"))
+			m.assigneePicker(g.prefix, g.assigneeOpen, g.assigneeSearch, g.assigneeID, g.assigneeFallback, false)
+		}})
+	}
+	if g.hasCore("fixed_version_id") {
+		group1 = append(group1, formGridCell{span: 1, render: func() {
+			components.Small(g.reqLabel("目标版本", "fixed_version_id"))
+			selectRefWithFallback(g.prefix+"目标版本", g.versionID, m.ProjectCatalog.Versions, true, "无", g.versionFallback, false)
+		}})
+	}
+	if branchIdx >= 0 {
+		group1 = append(group1, m.customFieldCell(g.cfPrefix, &g.customFields[branchIdx], g.cols, min(2, g.cols)))
+	}
+	for _, idx := range multiUserIdxs {
+		group1 = append(group1, m.customFieldCell(g.cfPrefix, &g.customFields[idx], g.cols, g.cols))
+	}
+	if len(group1) > 0 {
+		renderFormGrid(g.cols, group1)
+	}
+
+	// 第二块：开始日期 / 计划完成日期 / 预期时间 / 完成度 / 实际完成日期 / 进度说明（如有）
+	var group2 []formGridCell
+	if g.hasCore("start_date") {
+		group2 = append(group2, formGridCell{span: 1, render: func() {
+			components.Small(g.reqLabel("开始日期", "start_date"))
+			m.datePicker(g.datePrefix+":start", g.prefix+"开始日期", g.start, "选择开始日期", true, false)
+		}})
+	}
+	if g.hasCore("due_date") {
+		group2 = append(group2, formGridCell{span: 1, render: func() {
+			components.Small(g.reqLabel("计划完成日期", "due_date"))
+			m.datePicker(g.datePrefix+":due", g.prefix+"计划完成日期", g.due, "选择计划完成日期", true, false)
+		}})
+	}
+	if g.hasCore("estimated_hours") {
+		group2 = append(group2, formGridCell{span: 1, render: func() {
+			components.Small(g.reqLabel("预期时间 (h:mm)", "estimated_hours"))
+			v.TextField(g.estimate, g.prefix+"预期时间", "如 1:30 或 4").FillWidth()
+		}})
+	}
+	if g.hasCore("done_ratio") {
+		group2 = append(group2, formGridCell{span: 1, render: func() {
+			components.Small(g.reqLabel("% 完成", "done_ratio"))
+			percents := []int{0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100}
+			if !slices.Contains(percents, *g.progress) {
+				percents = append(percents, *g.progress)
+				slices.Sort(percents)
+			}
+			v.Select(g.progress, percents, func(p int) string {
+				return fmt.Sprintf("%d%%", p)
+			}).Label(g.prefix + "完成度").FillWidth()
+		}})
+	}
+	if actualDoneIdx >= 0 {
+		group2 = append(group2, m.customFieldCell(g.cfPrefix, &g.customFields[actualDoneIdx], g.cols, 1))
+	}
+	if progressNoteIdx >= 0 {
+		group2 = append(group2, m.customFieldCell(g.cfPrefix, &g.customFields[progressNoteIdx], g.cols, min(2, g.cols)))
+	}
+	if len(group2) > 0 {
+		if len(group1) > 0 {
+			v.Divider()
+		}
+		renderFormGrid(g.cols, group2)
+	}
+
+	// 第三块：其余选项（父任务 / 类别 / 其他自定义字段）
+	var group3 []formGridCell
+	if g.hasCore("parent_issue_id") {
+		group3 = append(group3, formGridCell{span: 1, render: func() {
+			components.Small(g.reqLabel("父任务", "parent_issue_id"))
+			v.TextField(g.parentText, g.prefix+"父任务", "父任务编号（可选）").FillWidth()
+		}})
+	}
+	if g.hasCore("category_id") && (len(m.ProjectCatalog.Categories) > 0 || (g.categoryID != nil && *g.categoryID > 0)) {
+		group3 = append(group3, formGridCell{span: 1, render: func() {
+			components.Small(g.reqLabel("类别", "category_id"))
+			selectRefWithFallback(g.prefix+"类别", g.categoryID, m.ProjectCatalog.Categories, true, "无", g.categoryFallback, false)
+		}})
+	}
+	for _, idx := range otherCFIdxs {
+		group3 = append(group3, m.customFieldCell(g.cfPrefix, &g.customFields[idx], g.cols, 0))
+	}
+	if len(group3) > 0 {
+		if len(group1) > 0 || len(group2) > 0 {
+			v.Divider()
+		}
+		renderFormGrid(g.cols, group3)
+	}
 }
 
 func (m *model) formatMultiAssigneePreview(raw string) string {
@@ -346,6 +642,10 @@ func (m *model) issueEditPanel(x *r.Issue) {
 		v.Scroll().Basis(0).Grow(1).FillWidth().AlwaysScrollbars().PadRight(10).Gap(10).Children(func() {
 			v.Column().FillWidth().MaxWidth(1240).Gap(10).Children(func() {
 				// 顶部核心属性：项目、跟踪、状态、优先级
+				statusChoices := d.AllowedStatuses
+				if len(statusChoices) == 0 {
+					statusChoices = x.Allowed
+				}
 				coreCells := []formGridCell{
 					{span: 1, render: func() {
 						components.Small("项目 *")
@@ -353,15 +653,19 @@ func (m *model) issueEditPanel(x *r.Issue) {
 					}},
 					{span: 1, render: func() {
 						components.Small("跟踪 *")
-						selectRefWithFallback("编辑跟踪", &d.TrackerID, trackerRefs, false, x.Tracker.Name, x.Tracker.Name, len(trackerRefs) == 0)
+						tid := d.TrackerID
+						selectRefWithFallback("编辑跟踪", &tid, trackerRefs, false, x.Tracker.Name, x.Tracker.Name, len(trackerRefs) == 0)
+						if tid != d.TrackerID {
+							m.SetEditIssueTracker(x.ID, tid)
+						}
 					}},
 					{span: 1, render: func() {
-						if len(x.Allowed) == 0 {
+						if len(statusChoices) == 0 {
 							components.Small("状态 *（未返回允许状态）")
 							selectRefWithFallback("编辑状态", &d.StatusID, []r.Ref{x.Status}, false, x.Status.Name, x.Status.Name, true)
 						} else {
 							components.Small("状态 *")
-							selectRefWithFallback("编辑状态", &d.StatusID, x.Allowed, false, "选择状态", x.Status.Name, false)
+							selectRefWithFallback("编辑状态", &d.StatusID, statusChoices, false, "选择状态", x.Status.Name, false)
 						}
 					}},
 					{span: 1, render: func() {
@@ -378,77 +682,52 @@ func (m *model) issueEditPanel(x *r.Issue) {
 				})
 
 				// 描述（Textile 工具栏 + 编辑/预览/编辑+预览 + 剪贴板粘贴上传）
-				v.Column().FillWidth().Gap(4).Children(func() {
-					components.Small("描述")
-					m.richEditor(richEditorConfig{
-						ID:          "编辑描述",
-						FieldLabel:  "编辑描述",
-						Placeholder: "工单描述，支持 Textile 语法；可直接粘贴截图或文件上传…",
-						Text:        &d.Description,
-						Mode:        &d.DescMode,
-						Height:      120,
-						State:       state,
-						Ctx:         editorCtx,
-						Attachments: x.Attachments,
-						OnPasteFiles: func(paths []string) {
-							m.AddEditFiles(x.ID, paths)
-						},
-						OnPasteImage: func(filename string, data []byte) {
-							m.AddEditBytes(x.ID, filename, data)
-						},
+				if len(d.CoreFields) == 0 || d.CoreFields["description"] || strings.TrimSpace(d.Description) != "" {
+					v.Column().FillWidth().Gap(4).Children(func() {
+						components.Small("描述")
+						m.richEditor(richEditorConfig{
+							ID:          "编辑描述",
+							FieldLabel:  "编辑描述",
+							Placeholder: "工单描述，支持 Textile 语法；可直接粘贴截图或文件上传…",
+							Text:        &d.Description,
+							Mode:        &d.DescMode,
+							Height:      120,
+							State:       state,
+							Ctx:         editorCtx,
+							Attachments: x.Attachments,
+							OnPasteFiles: func(paths []string) {
+								m.AddEditFiles(x.ID, paths)
+							},
+							OnPasteImage: func(filename string, data []byte) {
+								m.AddEditBytes(x.ID, filename, data)
+							},
+						})
 					})
+				}
+
+				// 三块分组属性布局
+				m.renderGroupedAttributes(groupedAttrConfig{
+					prefix:           "编辑",
+					cfPrefix:         "编辑字段 ",
+					datePrefix:       "edit",
+					cols:             cols,
+					assigneeOpen:     &m.editAssigneeOpen,
+					assigneeSearch:   &m.editAssigneeSearch,
+					assigneeID:       &d.AssignedToID,
+					assigneeFallback: d.AssigneeName,
+					versionID:        &d.VersionID,
+					versionFallback:  x.Version.Name,
+					categoryID:       &d.CategoryID,
+					categoryFallback: x.Category.Name,
+					parentText:       &d.ParentID,
+					start:            &d.Start,
+					due:              &d.Due,
+					estimate:         &d.Estimate,
+					progress:         &d.Progress,
+					coreFields:       d.CoreFields,
+					requiredCore:     d.RequiredCore,
+					customFields:     d.CustomFields,
 				})
-
-				// 常规属性自适应多列排布
-				propCells := []formGridCell{
-					{span: 1, render: func() {
-						components.Small("指派给")
-						m.assigneePicker("编辑", &m.editAssigneeOpen, &m.editAssigneeSearch, &d.AssignedToID, d.AssigneeName, false)
-					}},
-					{span: 1, render: func() {
-						components.Small("目标版本")
-						selectRefWithFallback("编辑目标版本", &d.VersionID, m.ProjectCatalog.Versions, true, "无", x.Version.Name, false)
-					}},
-					{span: 1, render: func() {
-						components.Small("父任务")
-						v.TextField(&d.ParentID, "编辑父任务", "父任务编号（可选）").FillWidth()
-					}},
-					{span: 1, render: func() {
-						components.Small("开始日期")
-						m.datePicker("edit:start", "编辑开始日期", &d.Start, "选择开始日期", true, false)
-					}},
-					{span: 1, render: func() {
-						components.Small("计划完成日期")
-						m.datePicker("edit:due", "编辑计划完成日期", &d.Due, "选择计划完成日期", true, false)
-					}},
-					{span: 1, render: func() {
-						components.Small("预期时间 (h:mm)")
-						v.TextField(&d.Estimate, "编辑预期时间", "如 1:30 或 4").FillWidth()
-					}},
-					{span: 1, render: func() {
-						components.Small("% 完成")
-						percents := []int{0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100}
-						if !slices.Contains(percents, d.Progress) {
-							percents = append(percents, d.Progress)
-							slices.Sort(percents)
-						}
-						v.Select(&d.Progress, percents, func(p int) string {
-							return fmt.Sprintf("%d%%", p)
-						}).Label("编辑完成度").FillWidth()
-					}},
-				}
-				if len(m.ProjectCatalog.Categories) > 0 || d.CategoryID > 0 {
-					propCells = append(propCells, formGridCell{span: 1, render: func() {
-						components.Small("类别")
-						selectRefWithFallback("编辑类别", &d.CategoryID, m.ProjectCatalog.Categories, true, "无", x.Category.Name, false)
-					}})
-				}
-				renderFormGrid(cols, propCells)
-
-				if len(d.CustomFields) > 0 {
-					v.Divider()
-					m.renderCustomFieldInputs("编辑字段 ", d.CustomFields, cols)
-				}
 
 				v.Divider()
 				v.Column().FillWidth().Gap(4).Children(func() {

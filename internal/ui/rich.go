@@ -15,6 +15,7 @@ import (
 	v "github.com/vivaui/viva/ui"
 	md "github.com/vivaui/viva/ui/markdown"
 	r "reddesk/internal/redmine"
+	"reddesk/internal/ui/components"
 	"reddesk/internal/ui/theme"
 )
 
@@ -24,12 +25,24 @@ var (
 	heading        = regexp.MustCompile(`^h([1-6])\. +`)
 	textileUL      = regexp.MustCompile(`^(\*+)\s+(.*)$`)
 	textileOL      = regexp.MustCompile(`^(#+)\s+(.*)$`)
+	textileMixed   = regexp.MustCompile(`^([*#]+)\s+(.*)$`)
 	textileBC      = regexp.MustCompile(`^bc(?:\.|\([^()]*\)\.)\s+(.*)$`)
+	textileQuote   = regexp.MustCompile(`^(>+)\s*(.*)$`)
+	textileFNDef   = regexp.MustCompile(`^fn([0-9]+)\.\s+(.*)$`)
+	textileFNRef   = regexp.MustCompile(`\[([0-9]+)\]`)
+	textileTOCLine = regexp.MustCompile(`^\{\{([<>]?)toc\}\}$`)
+	collapseOpen   = regexp.MustCompile(`^\{\{collapse(?:\(([^)]*)\))?\s*$`)
+	issueMacroRe   = regexp.MustCompile(`(?is)^#([1-9][0-9]{0,7})(#[nN][oO][tT][eE]-[0-9]+)?<code\s+class="([^"]*\bissue\b[^"]*)">(.*?)</code>`)
+	notextileRe    = regexp.MustCompile(`(?is)<notextile>(.*?)</notextile>`)
+	attachLinkQRe  = regexp.MustCompile(`^attachment:"([^"\r\n]+)"`)
+	attachLinkRe   = regexp.MustCompile(`^attachment:([^\s\r\n<>"'()（）]+)`)
 	mdRuleLine     = regexp.MustCompile(`^(?:---+|\*\*\*+|___+)$`)
 	mdOrderedLine  = regexp.MustCompile(`^[0-9]+[.)]\s+`)
-	textileImage   = regexp.MustCompile(`(?i)!(?:(?:[<>=]|\{[^{}!]*\}|\([^()!]*\)|\[[^\[\]!]*\]|\s)+\.?\s*)?((?:[^!\n]+\.(?:png|jpe?g|gif|webp|mp4|mov|webm|mkv|avi|m4v)|[^!\s]*/attachments/(?:download/|thumbnail/)?[0-9]+)(?:\?[^!\s]*)?)(?:\([^!]*\))?\s*!(?::https?://[^\s]+)?`)
+	textileImage   = regexp.MustCompile(`(?i)!(?:(?:[<>=]|\{[^{}!]*\}|\([^()!]*\)|\[[^\[\]!]*\]|\s)+\.?\s*)?((?:[^!\n]+\.(?:png|jpe?g|gif|webp|mp4|mov|webm|mkv|avi|m4v)|[^!\s]*/attachments/(?:download/|thumbnail/)?[0-9]+)(?:\?[^!\s]*)?)(?:\([^!]*\))?\s*!(?::(https?://[^\s<>"'）)]+))?`)
 	attachmentPath = regexp.MustCompile(`(?:^|/)attachments/(?:download/|thumbnail/)?([0-9]+)(?:/[^/]*)?$`)
 	textileCode    = regexp.MustCompile(`@([^@\n]+)@`)
+	textileBoldIt  = regexp.MustCompile(`(^|[[:space:]\(（\[【])_\*([^*\n]+)\*_([[:space:]\)）\]】，。；：、,.!?;:]|$)`)
+	textileItBold  = regexp.MustCompile(`(^|[[:space:]\(（\[【])\*_([^_\n]+)_\*([[:space:]\)）\]】，。；：、,.!?;:]|$)`)
 	textileBold    = regexp.MustCompile(`(^|[[:space:]\(（\[【])\*([^*\n]+)\*([[:space:]\)）\]】，。；：、,.!?;:]|$)`)
 	textileItalic  = regexp.MustCompile(`(^|[[:space:]\(（])_([^_\n]+)_([[:space:]\)），。；：、,.!?;:]|$)`)
 	textileStrike  = regexp.MustCompile(`(^|[[:space:]])-([^\s-][^\n-]*[^\s-]|[^\s-])-([[:space:]，。；：、,.!?;:]|$)`)
@@ -43,16 +56,17 @@ var (
 	textileCellMod = regexp.MustCompile(`^(?:(?:_|<|>|=|<>|\{[^{}]*\}|\([^()]*\)|/[0-9]+|\\[0-9]+)+\.)\s*`)
 	mdTableSepCell = regexp.MustCompile(`^:?-{1,}:?$`)
 
-	htmlPreOpen   = regexp.MustCompile(`(?is)^<pre(?:\s[^>]*)?>\s*(.*)$`)
+	htmlPreOpen   = regexp.MustCompile(`(?is)<pre(?:\s[^>]*)?>`)
+	htmlPreClose  = regexp.MustCompile(`(?is)</pre>`)
 	htmlCodeOpen  = regexp.MustCompile(`(?is)^<code(?:\s+([^>]*))?>\s*(.*)$`)
 	htmlCodeClass = regexp.MustCompile(`(?i)\bclass\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))`)
-	htmlPreClose  = regexp.MustCompile(`(?is)(?:</code>\s*)?</pre>\s*$`)
 	htmlCodeClose = regexp.MustCompile(`(?is)</code>\s*$`)
 )
 
 type richContext struct {
 	baseURL       string
 	project       string
+	attachments   []r.Attachment
 	localImages   map[string][]byte
 	localVer      int
 	allowMarkdown bool
@@ -116,24 +130,139 @@ func isMarkdownTableSeparator(row string) bool {
 	return true
 }
 
-func parseTextileCell(raw string) (text, align string, isHeader bool) {
+type cellAttrs struct {
+	text     string
+	align    string
+	isHeader bool
+	color    gfx.Color
+	hasColor bool
+	bg       gfx.Color
+	hasBg    bool
+	colspan  int
+	rowspan  int
+}
+
+func parseCellStyleValue(rawStyle, key string) (gfx.Color, bool) {
+	target := strings.ToLower(strings.TrimSpace(key))
+	for _, decl := range strings.Split(rawStyle, ";") {
+		k, v, ok := strings.Cut(decl, ":")
+		if !ok || strings.ToLower(strings.TrimSpace(k)) != target {
+			continue
+		}
+		return parseColorToken(v)
+	}
+	return gfx.Color{}, false
+}
+
+func parseColorToken(raw string) (gfx.Color, bool) {
+	val := strings.ToLower(strings.TrimSpace(raw))
+	if val == "" {
+		return gfx.Color{}, false
+	}
+	if c, ok := cssNamedColors[val]; ok {
+		return c, true
+	}
+	if strings.HasPrefix(val, "#") {
+		hx := val[1:]
+		if len(hx) == 3 {
+			hx = string([]byte{hx[0], hx[0], hx[1], hx[1], hx[2], hx[2]})
+		}
+		if len(hx) == 6 {
+			rv, e1 := strconv.ParseUint(hx[0:2], 16, 8)
+			gv, e2 := strconv.ParseUint(hx[2:4], 16, 8)
+			bv, e3 := strconv.ParseUint(hx[4:6], 16, 8)
+			if e1 == nil && e2 == nil && e3 == nil {
+				return gfx.RGB(uint8(rv), uint8(gv), uint8(bv)), true
+			}
+		}
+		return gfx.Color{}, false
+	}
+	if strings.HasPrefix(val, "rgb(") && strings.HasSuffix(val, ")") {
+		parts := strings.Split(val[4:len(val)-1], ",")
+		if len(parts) == 3 {
+			rv, e1 := strconv.Atoi(strings.TrimSpace(parts[0]))
+			gv, e2 := strconv.Atoi(strings.TrimSpace(parts[1]))
+			bv, e3 := strconv.Atoi(strings.TrimSpace(parts[2]))
+			if e1 == nil && e2 == nil && e3 == nil {
+				return gfx.RGB(uint8(min(max(rv, 0), 255)), uint8(min(max(gv, 0), 255)), uint8(min(max(bv, 0), 255))), true
+			}
+		}
+	}
+	return gfx.Color{}, false
+}
+
+func parseTextileCellFull(raw string) cellAttrs {
 	s := strings.TrimSpace(raw)
+	out := cellAttrs{colspan: 1, rowspan: 1}
 	if m := textileCellMod.FindString(s); m != "" {
 		mod := m[:strings.IndexByte(m, '.')]
-		isHeader = strings.Contains(mod, "_")
+		out.isHeader = strings.Contains(mod, "_")
 		switch {
 		case strings.Contains(mod, "="):
-			align = "center"
+			out.align = "center"
 		case strings.Contains(mod, "<>"):
-			align = "left"
+			out.align = "left"
 		case strings.Contains(mod, ">"):
-			align = "right"
+			out.align = "right"
 		case strings.Contains(mod, "<"):
-			align = "left"
+			out.align = "left"
+		}
+		// 提取 {color:...; background:...}
+		for i := 0; i < len(mod); {
+			if mod[i] == '{' {
+				if end := strings.IndexByte(mod[i+1:], '}'); end >= 0 {
+					styleStr := mod[i+1 : i+1+end]
+					if c, ok := parseCellStyleValue(styleStr, "color"); ok {
+						out.color, out.hasColor = c, true
+					}
+					if bg, ok := parseCellStyleValue(styleStr, "background"); ok {
+						out.bg, out.hasBg = bg, true
+					} else if bg, ok := parseCellStyleValue(styleStr, "background-color"); ok {
+						out.bg, out.hasBg = bg, true
+					}
+					i += end + 2
+					continue
+				}
+			}
+			// 跨列 \N
+			if mod[i] == '\\' {
+				j := i + 1
+				for j < len(mod) && mod[j] >= '0' && mod[j] <= '9' {
+					j++
+				}
+				if j > i+1 {
+					if n, err := strconv.Atoi(mod[i+1 : j]); err == nil && n > 1 {
+						out.colspan = min(n, 20)
+					}
+					i = j
+					continue
+				}
+			}
+			// 跨行 /N
+			if mod[i] == '/' {
+				j := i + 1
+				for j < len(mod) && mod[j] >= '0' && mod[j] <= '9' {
+					j++
+				}
+				if j > i+1 {
+					if n, err := strconv.Atoi(mod[i+1 : j]); err == nil && n > 1 {
+						out.rowspan = min(n, 20)
+					}
+					i = j
+					continue
+				}
+			}
+			i++
 		}
 		s = strings.TrimSpace(s[len(m):])
 	}
-	return s, align, isHeader
+	out.text = s
+	return out
+}
+
+func parseTextileCell(raw string) (text, align string, isHeader bool) {
+	c := parseTextileCellFull(raw)
+	return c.text, c.align, c.isHeader
 }
 
 func escapeTablePipe(s string) string {
@@ -241,9 +370,6 @@ func escapeMDLabel(s string) string {
 }
 
 func wikiLinkURL(target string, ctx richContext) (label, dest string, ok bool) {
-	if !isSafeLinkBase(ctx.baseURL) {
-		return "", "", false
-	}
 	inner := strings.TrimSpace(target)
 	if inner == "" {
 		return "", "", false
@@ -252,6 +378,21 @@ func wikiLinkURL(target string, ctx richContext) (label, dest string, ok bool) {
 	if bar := strings.IndexByte(inner, '|'); bar >= 0 {
 		customLabel = strings.TrimSpace(inner[bar+1:])
 		inner = strings.TrimSpace(inner[:bar])
+	}
+	// 文档内锚点链接 [[#锚点]] / [[#锚点|显示文字]]
+	if strings.HasPrefix(inner, "#") {
+		anchor := strings.TrimSpace(strings.TrimPrefix(inner, "#"))
+		if anchor == "" {
+			return "", "", false
+		}
+		label = anchor
+		if customLabel != "" {
+			label = customLabel
+		}
+		return escapeMDLabel(label), "reddesk-anchor:#" + url.QueryEscape(anchor), true
+	}
+	if !isSafeLinkBase(ctx.baseURL) {
+		return "", "", false
 	}
 	proj := ctx.project
 	if colon := strings.IndexByte(inner, ':'); colon >= 0 {
@@ -361,6 +502,92 @@ func consumeIssueRef(s string, i int) (hashes, id int, anchor string, next int, 
 	return hashes, parsed, anchor, next, true
 }
 
+func consumeIssueMacro(line string, i int) (id int, anchor, cls, customText string, next int, ok bool) {
+	if i >= len(line) || line[i] != '#' {
+		return 0, "", "", "", 0, false
+	}
+	if i > 0 && isIssuePrefixBlocked(line[i-1]) {
+		return 0, "", "", "", 0, false
+	}
+	sm := issueMacroRe.FindStringSubmatchIndex(line[i:])
+	if sm == nil || sm[0] != 0 {
+		return 0, "", "", "", 0, false
+	}
+	parsed, err := strconv.Atoi(line[i+sm[2] : i+sm[3]])
+	if err != nil || parsed <= 0 {
+		return 0, "", "", "", 0, false
+	}
+	if sm[4] >= 0 && sm[5] >= 0 {
+		anchor = line[i+sm[4] : i+sm[5]]
+	}
+	cls = line[i+sm[6] : i+sm[7]]
+	customText = strings.TrimSpace(line[i+sm[8] : i+sm[9]])
+	return parsed, anchor, cls, customText, i + sm[1], true
+}
+
+func formatIssueMacroLink(id int, anchor, cls, customText, base string, ctx richContext) string {
+	dest := base + "/issues/" + strconv.Itoa(id) + anchor
+	brief, ok := ctx.issueRefs[id]
+	clsLower := " " + strings.ToLower(cls) + " "
+	wantTracker := strings.Contains(clsLower, " tracker ")
+	wantID := strings.Contains(clsLower, " id ")
+
+	var label string
+	switch {
+	case customText != "":
+		label = customText
+	case ok:
+		var prefixParts []string
+		if wantTracker && strings.TrimSpace(brief.Tracker) != "" {
+			prefixParts = append(prefixParts, strings.TrimSpace(brief.Tracker))
+		}
+		if wantID {
+			prefixParts = append(prefixParts, fmt.Sprintf("#%d%s", id, anchor))
+		}
+		subj := strings.TrimSpace(brief.Subject)
+		if len(prefixParts) > 0 && subj != "" {
+			label = strings.Join(prefixParts, " ") + ": " + subj
+		} else if len(prefixParts) > 0 {
+			label = strings.Join(prefixParts, " ")
+		} else if subj != "" {
+			label = subj
+		} else {
+			label = fmt.Sprintf("#%d%s", id, anchor)
+		}
+	default:
+		label = fmt.Sprintf("#%d%s", id, anchor)
+	}
+	link := "[" + escapeMDLabel(label) + "](" + dest + ")"
+	if ok && (brief.Closed || r.IsDimmedIssueStatus(brief.Status, false, "")) {
+		return "~~" + link + "~~"
+	}
+	return link
+}
+
+func formatAttachmentLink(filename, base string, ctx richContext) (string, bool) {
+	name := strings.TrimSpace(filename)
+	if name == "" {
+		return "", false
+	}
+	dest := ""
+	for i := len(ctx.attachments) - 1; i >= 0; i-- {
+		a := ctx.attachments[i]
+		if a.ID > 0 && strings.EqualFold(a.Filename, name) {
+			if isSafeLinkBase(base) {
+				dest = base + "/attachments/download/" + strconv.Itoa(a.ID) + "/" + url.PathEscape(a.Filename)
+			}
+			break
+		}
+	}
+	if dest == "" && isSafeLinkBase(base) {
+		dest = base + "/attachments/" + url.PathEscape(name)
+	}
+	if dest == "" {
+		return name, true
+	}
+	return "[" + escapeMDLabel(name) + "](" + dest + ")", true
+}
+
 func extractIssueRefIDs(src string, allowMarkdown bool) []int {
 	if !strings.Contains(src, "#") {
 		return nil
@@ -374,13 +601,16 @@ func extractIssueRefIDs(src string, allowMarkdown bool) []int {
 		}
 	}
 	lines := strings.Split(strings.ReplaceAll(src, "\r\n", "\n"), "\n")
-	inPre := false
+	preDepth := 0
 	fence := ""
 	for _, line := range lines {
 		t := strings.TrimSpace(line)
-		if inPre {
-			if htmlPreClose.MatchString(t) {
-				inPre = false
+		opens := len(htmlPreOpen.FindAllStringIndex(line, -1))
+		closes := len(htmlPreClose.FindAllStringIndex(line, -1))
+		if preDepth > 0 || opens > 0 {
+			preDepth += opens - closes
+			if preDepth < 0 {
+				preDepth = 0
 			}
 			continue
 		}
@@ -392,12 +622,6 @@ func extractIssueRefIDs(src string, allowMarkdown bool) []int {
 		}
 		if allowMarkdown && (strings.HasPrefix(t, "```") || strings.HasPrefix(t, "~~~")) {
 			fence = t[:3]
-			continue
-		}
-		if pm := htmlPreOpen.FindStringSubmatch(t); pm != nil {
-			if !htmlPreClose.MatchString(pm[1]) {
-				inPre = true
-			}
 			continue
 		}
 		if textileBC.MatchString(t) {
@@ -428,6 +652,11 @@ func extractIssueRefIDs(src string, allowMarkdown bool) []int {
 					end++
 				}
 				i = end
+				continue
+			}
+			if id, _, _, _, next, ok := consumeIssueMacro(line, i); ok {
+				add(id)
+				i = next
 				continue
 			}
 			if hashes, id, _, next, ok := consumeIssueRef(line, i); ok && hashes > 0 {
@@ -590,13 +819,36 @@ func transformTextilePlain(chunk string) string {
 	}
 	// 先展开 Textile span %{color:...}text%，确保 *%{color:red}提示：%* 可正常命中粗体
 	chunk = textileSpan.ReplaceAllString(chunk, "$2")
-	// 占位符保护已转换的 Textile 强调语法，避免后续转义 Markdown 符号误伤
+	// 占位符保护已转换的 Textile 强调语法及 <notextile> 字面量，避免后续转义误伤
 	var placeholders []string
 	stash := func(mdFrag string) string {
 		key := fmt.Sprintf("\x00TX%d\x00", len(placeholders))
 		placeholders = append(placeholders, mdFrag)
 		return key
 	}
+	// 先把 <notextile> 替换为临时占位符，再对其他强调语法替换，最后统一还原占位符
+	// 注意：若粗体/斜体内部包含占位符，还原时先还原外层再递归还原内层
+	chunk = notextileRe.ReplaceAllStringFunc(chunk, func(m string) string {
+		sm := notextileRe.FindStringSubmatch(m)
+		if sm == nil {
+			return m
+		}
+		return stash(escapeMarkdownInlinePlain(sm[1]))
+	})
+	chunk = textileBoldIt.ReplaceAllStringFunc(chunk, func(m string) string {
+		sm := textileBoldIt.FindStringSubmatch(m)
+		if sm == nil {
+			return m
+		}
+		return sm[1] + stash("***"+escapeMarkdownInlinePlain(sm[2])+"***") + sm[3]
+	})
+	chunk = textileItBold.ReplaceAllStringFunc(chunk, func(m string) string {
+		sm := textileItBold.FindStringSubmatch(m)
+		if sm == nil {
+			return m
+		}
+		return sm[1] + stash("***"+escapeMarkdownInlinePlain(sm[2])+"***") + sm[3]
+	})
 	chunk = textileBold.ReplaceAllStringFunc(chunk, func(m string) string {
 		sm := textileBold.FindStringSubmatch(m)
 		if sm == nil || strings.HasPrefix(sm[2], "*") || strings.HasSuffix(sm[2], "*") {
@@ -626,7 +878,7 @@ func transformTextilePlain(chunk string) string {
 		return sm[1] + escapeMarkdownInlinePlain(sm[2]) + sm[3]
 	})
 
-	// 剩余普通文本转义 MD 行内符号，再还原占位符
+	// 剩余普通文本转义 MD 行内符号，再循环还原占位符（支持粗体内嵌 <notextile>）
 	var out strings.Builder
 	out.Grow(len(chunk))
 	for i := 0; i < len(chunk); {
@@ -647,7 +899,27 @@ func transformTextilePlain(chunk string) string {
 		out.WriteByte(chunk[i])
 		i++
 	}
-	return out.String()
+	res := out.String()
+	for pass := 0; pass < 3 && strings.Contains(res, "\x00TX"); pass++ {
+		var next strings.Builder
+		next.Grow(len(res))
+		for i := 0; i < len(res); {
+			if res[i] == '\x00' && strings.HasPrefix(res[i:], "\x00TX") {
+				if end := strings.IndexByte(res[i+3:], '\x00'); end >= 0 {
+					idxStr := res[i+3 : i+3+end]
+					if idx, err := strconv.Atoi(idxStr); err == nil && idx >= 0 && idx < len(placeholders) {
+						next.WriteString(placeholders[idx])
+						i = i + 3 + end + 1
+						continue
+					}
+				}
+			}
+			next.WriteByte(res[i])
+			i++
+		}
+		res = next.String()
+	}
+	return res
 }
 
 func trimTrailingURLPunct(raw string) (clean, trail string) {
@@ -794,18 +1066,14 @@ func extractMentionSpans(src string, userLogins map[string]string) []string {
 	}
 	var out []string
 	lines := strings.Split(strings.ReplaceAll(src, "\r\n", "\n"), "\n")
-	inPre := false
+	preDepth := 0
 	for _, line := range lines {
-		t := strings.TrimSpace(line)
-		if inPre {
-			if htmlPreClose.MatchString(t) {
-				inPre = false
-			}
-			continue
-		}
-		if pm := htmlPreOpen.FindStringSubmatch(t); pm != nil {
-			if !htmlPreClose.MatchString(pm[1]) {
-				inPre = true
+		opens := len(htmlPreOpen.FindAllStringIndex(line, -1))
+		closes := len(htmlPreClose.FindAllStringIndex(line, -1))
+		if preDepth > 0 || opens > 0 {
+			preDepth += opens - closes
+			if preDepth < 0 {
+				preDepth = 0
 			}
 			continue
 		}
@@ -849,6 +1117,14 @@ func transformTextileInline(line string, ctx richContext) string {
 	}
 	n := len(line)
 	for i := 0; i < n; {
+		// 0. <notextile>...</notextile> 字面量直出（防止内部 @ / * / _ 触发解析）
+		if line[i] == '<' && strings.HasPrefix(strings.ToLower(line[i:]), "<notextile>") {
+			if sm := notextileRe.FindStringSubmatchIndex(line[i:]); sm != nil && sm[0] == 0 {
+				plain.WriteString(line[i : i+sm[1]])
+				i += sm[1]
+				continue
+			}
+		}
 		// 1. 先解析 Textile 行内代码 @code@，失败再按 @mention 解析并转为真实姓名
 		if line[i] == '@' {
 			if code, next, ok := consumeTextileCode(line, i); ok {
@@ -866,7 +1142,7 @@ func transformTextileInline(line string, ctx richContext) string {
 				continue
 			}
 		}
-		// 2. Textile 图片 !...!
+		// 2. Textile 图片 !...! 及图片链接 !img.png!:https://...
 		if line[i] == '!' {
 			if sm := textileImage.FindStringSubmatchIndex(line[i:]); sm != nil && sm[0] == 0 {
 				flushPlain()
@@ -875,7 +1151,14 @@ func transformTextileInline(line string, ctx richContext) string {
 				if !strings.Contains(name, "/") {
 					dest = strings.NewReplacer("#", "%23", "(", "%28", ")", "%29").Replace(dest)
 				}
-				b.WriteString("![" + escapeMDLabel(name) + "](" + dest + ")")
+				imgMD := "![" + escapeMDLabel(name) + "](" + dest + ")"
+				if sm[4] >= 0 && sm[5] >= 0 {
+					linkDest, _ := scanURL(line, i+sm[4])
+					if linkDest != "" {
+						imgMD = "[" + imgMD + "](" + linkDest + ")"
+					}
+				}
+				b.WriteString(imgMD)
 				i += sm[1]
 				continue
 			}
@@ -894,7 +1177,25 @@ func transformTextileInline(line string, ctx richContext) string {
 				}
 			}
 		}
-		// 4. 裸 URL http:// / https://（按 ASCII 扫描，保留末尾全角括号/中文标点在链接外）
+		// 4. 附件文件链接 attachment:"file name.zip" / attachment:file.zip
+		if line[i] == 'a' && strings.HasPrefix(line[i:], "attachment:") {
+			if qm := attachLinkQRe.FindStringSubmatchIndex(line[i:]); qm != nil && qm[0] == 0 {
+				if link, ok := formatAttachmentLink(line[i+qm[2]:i+qm[3]], base, ctx); ok {
+					flushPlain()
+					b.WriteString(link)
+					i += qm[1]
+					continue
+				}
+			} else if am := attachLinkRe.FindStringSubmatchIndex(line[i:]); am != nil && am[0] == 0 {
+				if link, ok := formatAttachmentLink(line[i+am[2]:i+am[3]], base, ctx); ok {
+					flushPlain()
+					b.WriteString(link)
+					i += am[1]
+					continue
+				}
+			}
+		}
+		// 5. 裸 URL http:// / https://（按 ASCII 扫描，保留末尾全角括号/中文标点在链接外）
 		if strings.HasPrefix(line[i:], "http://") || strings.HasPrefix(line[i:], "https://") {
 			cleanURL, end := scanURL(line, i)
 			if cleanURL != "" && end > i {
@@ -904,8 +1205,8 @@ func transformTextileInline(line string, ctx richContext) string {
 				continue
 			}
 		}
-		// 5. Wiki 内链 [[...]]
-		if safeBase && line[i] == '[' && i+1 < n && line[i+1] == '[' {
+		// 6. Wiki 内链 [[...]] 与文档内锚点 [[#锚点]]
+		if line[i] == '[' && i+1 < n && line[i+1] == '[' {
 			if closeIdx := strings.Index(line[i+2:], "]]"); closeIdx >= 0 {
 				inner := line[i+2 : i+2+closeIdx]
 				if !strings.ContainsAny(inner, "\r\n") {
@@ -922,7 +1223,16 @@ func transformTextileInline(line string, ctx richContext) string {
 				}
 			}
 		}
-		// 6. 工单快链 #1234 / ##1234
+		// 7. 问题宏插件 #1234<code class="issue tracker id">...</code>
+		if safeBase && line[i] == '#' {
+			if id, anchor, cls, customText, next, ok := consumeIssueMacro(line, i); ok {
+				flushPlain()
+				b.WriteString(formatIssueMacroLink(id, anchor, cls, customText, base, ctx))
+				i = next
+				continue
+			}
+		}
+		// 8. 工单快链 #1234 / ##1234
 		if safeBase {
 			if hashes, id, anchor, next, ok := consumeIssueRef(line, i); ok {
 				prevOut := b.String() + plain.String()
@@ -950,7 +1260,6 @@ func escapeMarkdownBlockPrefix(line string) string {
 		strings.HasPrefix(trimmedLeft, "~~~"),
 		strings.HasPrefix(trimmedLeft, "# "),
 		strings.HasPrefix(trimmedLeft, "##"),
-		strings.HasPrefix(trimmedLeft, ">"),
 		strings.HasPrefix(trimmedLeft, "- "),
 		strings.HasPrefix(trimmedLeft, "+ "),
 		mdRuleLine.MatchString(strings.TrimSpace(trimmedLeft)),
@@ -1096,13 +1405,13 @@ func markupWithContext(src string, ctx richContext) string {
 func markupTextileOnly(src string, ctx richContext) string {
 	lines := strings.Split(strings.ReplaceAll(src, "\r\n", "\n"), "\n")
 	out := make([]string, 0, len(lines))
-	inPre := false
+	preDepth := 0
 	preLang := ""
 	var preLines []string
 
 	flushPre := func() {
 		out = append(out, formatCodeBlock(preLang, preLines)...)
-		inPre = false
+		preDepth = 0
 		preLang = ""
 		preLines = nil
 	}
@@ -1110,15 +1419,23 @@ func markupTextileOnly(src string, ctx richContext) string {
 	for i := 0; i < len(lines); i++ {
 		line := lines[i]
 		t := strings.TrimSpace(line)
-		if inPre {
-			if htmlPreClose.MatchString(t) {
-				rest := strings.TrimRight(htmlPreClose.ReplaceAllString(line, ""), " \t")
+		if preDepth > 0 {
+			opens := len(htmlPreOpen.FindAllStringIndex(line, -1))
+			closes := len(htmlPreClose.FindAllStringIndex(line, -1))
+			nextDepth := preDepth + opens - closes
+			if nextDepth <= 0 {
+				rest := line
+				if idx := lastPreCloseIndex(rest); idx >= 0 {
+					rest = rest[:idx]
+				}
+				rest = strings.TrimRight(htmlCodeClose.ReplaceAllString(rest, ""), " \t")
 				if strings.TrimSpace(rest) != "" {
 					preLines = append(preLines, rest)
 				}
 				flushPre()
 				continue
 			}
+			preDepth = nextDepth
 			if len(preLines) == 0 && preLang == "" {
 				if cm := htmlCodeOpen.FindStringSubmatch(t); cm != nil {
 					preLang = extractCodeLang(cm[1])
@@ -1132,7 +1449,7 @@ func markupTextileOnly(src string, ctx richContext) string {
 					continue
 				}
 			}
-			if htmlCodeClose.MatchString(t) {
+			if htmlCodeClose.MatchString(t) && opens == 0 && closes == 0 {
 				rest := strings.TrimRight(htmlCodeClose.ReplaceAllString(line, ""), " \t")
 				if strings.TrimSpace(rest) != "" {
 					preLines = append(preLines, rest)
@@ -1142,23 +1459,38 @@ func markupTextileOnly(src string, ctx richContext) string {
 			preLines = append(preLines, line)
 			continue
 		}
-		if pm := htmlPreOpen.FindStringSubmatch(t); pm != nil {
-			inPre = true
+		if om := htmlPreOpen.FindStringIndex(line); om != nil {
+			opens := len(htmlPreOpen.FindAllStringIndex(line, -1))
+			closes := len(htmlPreClose.FindAllStringIndex(line, -1))
+			rest := line[om[1]:]
+			// 剥离同行嵌套的外层 <pre>（如 <pre><pre><code class="json">）
+			for {
+				trimmed := strings.TrimSpace(rest)
+				if innerOpen := htmlPreOpen.FindStringIndex(trimmed); innerOpen != nil && innerOpen[0] == 0 {
+					rest = trimmed[innerOpen[1]:]
+					continue
+				}
+				break
+			}
+			preDepth = opens - closes
 			preLang = ""
 			preLines = nil
-			rest := pm[1]
-			if cm := htmlCodeOpen.FindStringSubmatch(rest); cm != nil {
+			trimmedRest := strings.TrimSpace(rest)
+			if cm := htmlCodeOpen.FindStringSubmatch(trimmedRest); cm != nil {
 				preLang = extractCodeLang(cm[1])
 				rest = cm[2]
 			}
-			if htmlPreClose.MatchString(rest) {
-				rest = strings.TrimRight(htmlPreClose.ReplaceAllString(rest, ""), " \t")
+			if preDepth <= 0 {
+				if idx := lastPreCloseIndex(rest); idx >= 0 {
+					rest = rest[:idx]
+				}
+				rest = strings.TrimRight(htmlCodeClose.ReplaceAllString(rest, ""), " \t")
 				if strings.TrimSpace(rest) != "" {
 					preLines = append(preLines, rest)
 				}
 				flushPre()
 			} else if strings.TrimSpace(rest) != "" {
-				preLines = append(preLines, rest)
+				preLines = append(preLines, strings.TrimSpace(rest))
 			}
 			continue
 		}
@@ -1195,23 +1527,41 @@ func markupTextileOnly(src string, ctx richContext) string {
 			out = append(out, "> "+transformTextileInline(line[4:], ctx))
 			continue
 		}
-		if ul := textileUL.FindStringSubmatch(line); ul != nil {
-			indent := strings.Repeat("  ", len(ul[1])-1)
-			out = append(out, indent+"- "+transformTextileInline(ul[2], ctx))
+		if qm := textileQuote.FindStringSubmatch(line); qm != nil {
+			depth := len(qm[1])
+			prefix := strings.Repeat("> ", depth)
+			out = append(out, prefix+transformTextileInline(qm[2], ctx))
 			continue
 		}
-		if ol := textileOL.FindStringSubmatch(line); ol != nil {
-			indent := strings.Repeat("  ", len(ol[1])-1)
-			out = append(out, indent+"1. "+transformTextileInline(ol[2], ctx))
+		if fm := textileFNDef.FindStringSubmatch(line); fm != nil {
+			out = append(out, fmt.Sprintf("**[%s]** %s", fm[1], transformTextileInline(fm[2], ctx)))
+			continue
+		}
+		if mm := textileMixed.FindStringSubmatch(line); mm != nil {
+			marker := mm[1]
+			indent := strings.Repeat("  ", len(marker)-1)
+			bullet := "- "
+			if marker[len(marker)-1] == '#' {
+				bullet = "1. "
+			}
+			out = append(out, indent+bullet+transformTextileInline(mm[2], ctx))
 			continue
 		}
 		converted := transformTextileInline(line, ctx)
 		out = append(out, escapeMarkdownBlockPrefix(converted))
 	}
-	if inPre {
+	if preDepth > 0 {
 		flushPre()
 	}
 	return strings.Join(out, "\n")
+}
+
+func lastPreCloseIndex(s string) int {
+	all := htmlPreClose.FindAllStringIndex(s, -1)
+	if len(all) == 0 {
+		return -1
+	}
+	return all[len(all)-1][0]
 }
 
 func markupWithMarkdown(src string, ctx richContext) string {
@@ -1276,24 +1626,13 @@ func markupWithMarkdown(src string, ctx richContext) string {
 			out = append(out, line)
 			continue
 		}
-		if pm := htmlPreOpen.FindStringSubmatch(t); pm != nil {
-			inPre = true
-			preLang = ""
-			preLines = nil
-			rest := pm[1]
-			if cm := htmlCodeOpen.FindStringSubmatch(rest); cm != nil {
-				preLang = extractCodeLang(cm[1])
-				rest = cm[2]
+		if pm := htmlPreOpen.FindStringIndex(line); pm != nil {
+			opens := len(htmlPreOpen.FindAllStringIndex(line, -1))
+			closes := len(htmlPreClose.FindAllStringIndex(line, -1))
+			if opens > closes {
+				inPre = true
 			}
-			if htmlPreClose.MatchString(rest) {
-				rest = strings.TrimRight(htmlPreClose.ReplaceAllString(rest, ""), " \t")
-				if strings.TrimSpace(rest) != "" {
-					preLines = append(preLines, rest)
-				}
-				flushPre()
-			} else if strings.TrimSpace(rest) != "" {
-				preLines = append(preLines, rest)
-			}
+			out = append(out, line)
 			continue
 		}
 		if isPipeTableRow(t) {
@@ -1380,49 +1719,7 @@ var cssNamedColors = map[string]gfx.Color{
 }
 
 func parseTextileColor(rawStyle string) (gfx.Color, bool) {
-	for _, decl := range strings.Split(rawStyle, ";") {
-		k, v, ok := strings.Cut(decl, ":")
-		if !ok {
-			continue
-		}
-		if strings.ToLower(strings.TrimSpace(k)) != "color" {
-			continue
-		}
-		val := strings.ToLower(strings.TrimSpace(v))
-		if val == "" {
-			continue
-		}
-		if c, ok := cssNamedColors[val]; ok {
-			return c, true
-		}
-		if strings.HasPrefix(val, "#") {
-			hx := val[1:]
-			if len(hx) == 3 {
-				hx = string([]byte{hx[0], hx[0], hx[1], hx[1], hx[2], hx[2]})
-			}
-			if len(hx) == 6 {
-				rv, e1 := strconv.ParseUint(hx[0:2], 16, 8)
-				gv, e2 := strconv.ParseUint(hx[2:4], 16, 8)
-				bv, e3 := strconv.ParseUint(hx[4:6], 16, 8)
-				if e1 == nil && e2 == nil && e3 == nil {
-					return gfx.RGB(uint8(rv), uint8(gv), uint8(bv)), true
-				}
-			}
-			continue
-		}
-		if strings.HasPrefix(val, "rgb(") && strings.HasSuffix(val, ")") {
-			parts := strings.Split(val[4:len(val)-1], ",")
-			if len(parts) == 3 {
-				rv, e1 := strconv.Atoi(strings.TrimSpace(parts[0]))
-				gv, e2 := strconv.Atoi(strings.TrimSpace(parts[1]))
-				bv, e3 := strconv.Atoi(strings.TrimSpace(parts[2]))
-				if e1 == nil && e2 == nil && e3 == nil {
-					return gfx.RGB(uint8(min(max(rv, 0), 255)), uint8(min(max(gv, 0), 255)), uint8(min(max(bv, 0), 255))), true
-				}
-			}
-		}
-	}
-	return gfx.Color{}, false
+	return parseCellStyleValue(rawStyle, "color")
 }
 
 func extractColorSpans(src string) []richColorSpan {
@@ -1431,18 +1728,14 @@ func extractColorSpans(src string) []richColorSpan {
 	}
 	var out []richColorSpan
 	lines := strings.Split(strings.ReplaceAll(src, "\r\n", "\n"), "\n")
-	inPre := false
+	preDepth := 0
 	for _, line := range lines {
-		t := strings.TrimSpace(line)
-		if inPre {
-			if htmlPreClose.MatchString(t) {
-				inPre = false
-			}
-			continue
-		}
-		if pm := htmlPreOpen.FindStringSubmatch(t); pm != nil {
-			if !htmlPreClose.MatchString(pm[1]) {
-				inPre = true
+		opens := len(htmlPreOpen.FindAllStringIndex(line, -1))
+		closes := len(htmlPreClose.FindAllStringIndex(line, -1))
+		if preDepth > 0 || opens > 0 {
+			preDepth += opens - closes
+			if preDepth < 0 {
+				preDepth = 0
 			}
 			continue
 		}
@@ -1459,6 +1752,33 @@ func extractColorSpans(src string) []richColorSpan {
 			}
 			isBold := m[0] > 0 && m[1] < len(line) && line[m[0]-1] == '*' && line[m[1]] == '*'
 			out = append(out, richColorSpan{text: textStr, color: c, bold: isBold})
+		}
+	}
+	return out
+}
+
+func extractUnderlineSpans(src string) []string {
+	if !strings.Contains(src, "+") {
+		return nil
+	}
+	var out []string
+	lines := strings.Split(strings.ReplaceAll(src, "\r\n", "\n"), "\n")
+	preDepth := 0
+	for _, line := range lines {
+		opens := len(htmlPreOpen.FindAllStringIndex(line, -1))
+		closes := len(htmlPreClose.FindAllStringIndex(line, -1))
+		if preDepth > 0 || opens > 0 {
+			preDepth += opens - closes
+			if preDepth < 0 {
+				preDepth = 0
+			}
+			continue
+		}
+		for _, m := range textileUnder.FindAllStringSubmatch(line, -1) {
+			txt := strings.TrimSpace(m[2])
+			if txt != "" {
+				out = append(out, txt)
+			}
 		}
 	}
 	return out
@@ -1511,18 +1831,14 @@ func extractDimmedLinkLabels(src string, ctx richContext) []string {
 	base := strings.TrimRight(strings.TrimSpace(ctx.baseURL), "/")
 	var labels []string
 	lines := strings.Split(strings.ReplaceAll(src, "\r\n", "\n"), "\n")
-	inPre := false
+	preDepth := 0
 	for _, line := range lines {
-		t := strings.TrimSpace(line)
-		if inPre {
-			if htmlPreClose.MatchString(t) {
-				inPre = false
-			}
-			continue
-		}
-		if pm := htmlPreOpen.FindStringSubmatch(t); pm != nil {
-			if !htmlPreClose.MatchString(pm[1]) {
-				inPre = true
+		opens := len(htmlPreOpen.FindAllStringIndex(line, -1))
+		closes := len(htmlPreClose.FindAllStringIndex(line, -1))
+		if preDepth > 0 || opens > 0 {
+			preDepth += opens - closes
+			if preDepth < 0 {
+				preDepth = 0
 			}
 			continue
 		}
@@ -1566,6 +1882,54 @@ func paintRichOverlays(d *v.DrawContext, doc *richDocument) {
 		return
 	}
 	selS, selE := doc.Selection.Range([]byte(plain))
+
+	// 0. 绘制 Textile +下划线+ 下划线（避让选区）
+	if len(doc.underlineSpans) > 0 {
+		searchFrom := 0
+		for _, tok := range doc.underlineSpans {
+			if tok == "" || searchFrom >= len(plain) {
+				continue
+			}
+			rel := strings.Index(plain[searchFrom:], tok)
+			if rel < 0 {
+				continue
+			}
+			pos := searchFrom + rel
+			end := pos + len(tok)
+			searchFrom = end
+			if spansOverlap(pos, end, selS, selE) {
+				continue
+			}
+			for segStart := pos; segStart < end; {
+				r0, ok := doc.CaretAt(segStart)
+				if !ok {
+					break
+				}
+				segEnd := segStart
+				lastR := r0
+				for segEnd < end {
+					_, sz := utf8DecodeFirst(plain[segEnd:end])
+					next := segEnd + sz
+					rn, okN := doc.CaretAt(next)
+					if !okN || math.Abs(float64(rn.Y-r0.Y)) > 1.5 {
+						break
+					}
+					lastR = rn
+					segEnd = next
+				}
+				if segEnd == segStart {
+					_, sz := utf8DecodeFirst(plain[segStart:end])
+					segStart += sz
+					continue
+				}
+				w := lastR.X - r0.X
+				if w > 0.5 && r0.Y+r0.Height >= d.Rect.Y && r0.Y <= d.Rect.Y+d.Rect.Height {
+					d.Canvas.Fill(gfx.Rect{X: r0.X, Y: r0.Y + r0.Height - 2, Width: w, Height: 1}, d.Theme.Foreground)
+				}
+				segStart = segEnd
+			}
+		}
+	}
 
 	// 1. 为已关闭/已验证/已拒绝的任务快链叠加柔和置灰遮罩（底层已有删除线）
 	if len(doc.dimmedSpans) > 0 {
@@ -1897,32 +2261,34 @@ func utf8DecodeFirst(s string) (rune, int) {
 
 type richDocument struct {
 	md.State
-	ctxKey       string
-	rawSrc       string
-	images       map[int]bool
-	attachments  []r.Attachment
-	localBitMap  map[string]gfx.Bitmap
-	localImgs    map[string][]byte
-	localVer     int
-	paintY       float32
-	sel          v.TextSelection
-	controlID    gfx.ID
-	menuOpen     bool
-	menuAt       gfx.Rect
-	downOnLink   bool
-	downLink     int
-	moved        bool
-	press        gfx.Point
-	colorSpans   []richColorSpan
-	dimmedSpans  []string
-	mentionSpans []string
-	issueRefs    map[int]r.IssueBrief
-	userLogins   map[string]string
-	hoveringLink bool
-	hoverLinkID  int
-	hoverTarget  gfx.ID
-	hoverAnchor  gfx.Rect
-	imgHitSeed   uint64
+	ctxKey         string
+	rawSrc         string
+	images         map[int]bool
+	attachments    []r.Attachment
+	localBitMap    map[string]gfx.Bitmap
+	localImgs      map[string][]byte
+	localVer       int
+	paintY         float32
+	sel            v.TextSelection
+	controlID      gfx.ID
+	menuOpen       bool
+	menuAt         gfx.Rect
+	downOnLink     bool
+	downLink       int
+	moved          bool
+	press          gfx.Point
+	colorSpans     []richColorSpan
+	underlineSpans []string
+	dimmedSpans    []string
+	mentionSpans   []string
+	headings       []tocHeading
+	issueRefs      map[int]r.IssueBrief
+	userLogins     map[string]string
+	hoveringLink   bool
+	hoverLinkID    int
+	hoverTarget    gfx.ID
+	hoverAnchor    gfx.Rect
+	imgHitSeed     uint64
 }
 
 func (d *richDocument) clearSelection() {
@@ -1953,9 +2319,24 @@ func (m *model) clearOtherSelections(state *tabViewState, keep *richDocument) {
 	}
 }
 
-func (m *model) activateLink(dest string) {
+func (m *model) activateLinkWithState(state *tabViewState, dest string) {
 	if dest == "" {
 		return
+	}
+	if strings.HasPrefix(dest, "reddesk-anchor:#") {
+		rawAnchor := strings.TrimPrefix(dest, "reddesk-anchor:#")
+		if decoded, err := url.QueryUnescape(rawAnchor); err == nil {
+			rawAnchor = decoded
+		}
+		if state != nil && strings.TrimSpace(rawAnchor) != "" {
+			clearNoteHighlight(state)
+			state.jumpToHeading = normalizeAnchor(rawAnchor)
+			state.jumpToHeadingFrames = 5
+		}
+		return
+	}
+	if state != nil {
+		clearNoteHighlight(state)
 	}
 	if c := m.MediaClient(); c != nil {
 		if row, ok := c.ParseLink(dest); ok {
@@ -1966,19 +2347,133 @@ func (m *model) activateLink(dest string) {
 	m.openExternal(dest)
 }
 
+func (m *model) activateLink(dest string) {
+	m.activateLinkWithState(nil, dest)
+}
+
 type tableCell struct {
 	text     string
 	align    string
 	isHeader bool
+	color    gfx.Color
+	hasColor bool
+	bg       gfx.Color
+	hasBg    bool
+	colspan  int
+	rowspan  int
+	covered  bool
+	covTop   bool // true 表示该占位格被上方 rowspan 覆盖（不应画上边框）
+}
+
+type richSegKind uint8
+
+const (
+	segText richSegKind = iota
+	segTable
+	segTOC
+	segCollapse
+)
+
+type tocHeading struct {
+	level  int
+	title  string
+	anchor string
 }
 
 type richSegment struct {
-	isTable   bool
-	text      string
-	tableRows [][]tableCell
+	kind          richSegKind
+	text          string
+	tableRows     [][]tableCell
+	tocAlign      string
+	collapseTitle string
+	collapseBody  string
+}
+
+func cleanHeadingTitle(raw string) string {
+	s := strings.TrimSpace(raw)
+	s = textileLink.ReplaceAllStringFunc(s, func(m string) string {
+		sm := textileLink.FindStringSubmatch(m)
+		if sm != nil {
+			return sm[1]
+		}
+		return m
+	})
+	s = textileImage.ReplaceAllString(s, "")
+	s = textileSpan.ReplaceAllString(s, "$2")
+	s = strings.NewReplacer("*", "", "_", "", "@", "", "+", "").Replace(s)
+	return strings.TrimSpace(s)
+}
+
+func normalizeAnchor(s string) string {
+	s = strings.ToLower(strings.TrimSpace(s))
+	s = strings.NewReplacer(" ", "-", "_", "-", "　", "-", ".", "", "/", "-", "\\", "-").Replace(s)
+	for strings.Contains(s, "--") {
+		s = strings.ReplaceAll(s, "--", "-")
+	}
+	return strings.Trim(s, "-")
+}
+
+func lookupHeadingOffset(offsets map[string]float32, target string) (float32, bool) {
+	if len(offsets) == 0 {
+		return 0, false
+	}
+	norm := normalizeAnchor(target)
+	if v, ok := offsets[norm]; ok {
+		return v, true
+	}
+	for k, v := range offsets {
+		if strings.Contains(k, norm) || strings.Contains(norm, k) {
+			return v, true
+		}
+	}
+	return 0, false
+}
+
+func extractHeadings(src string) []tocHeading {
+	lines := strings.Split(strings.ReplaceAll(src, "\r\n", "\n"), "\n")
+	var out []tocHeading
+	preDepth := 0
+	for _, line := range lines {
+		opens := len(htmlPreOpen.FindAllStringIndex(line, -1))
+		closes := len(htmlPreClose.FindAllStringIndex(line, -1))
+		if preDepth > 0 || opens > 0 {
+			preDepth += opens - closes
+			if preDepth < 0 {
+				preDepth = 0
+			}
+			continue
+		}
+		if hm := heading.FindStringSubmatch(line); hm != nil {
+			lvl := int(hm[1][0] - '0')
+			rawTitle := strings.TrimSpace(line[len(hm[0]):])
+			// 剥离标题中 "文本":https://... 的 URL 部分
+			for {
+				idx := strings.Index(rawTitle, "\":http")
+				if idx < 0 {
+					break
+				}
+				startQ := strings.LastIndexByte(rawTitle[:idx], '"')
+				if startQ < 0 {
+					break
+				}
+				_, end := scanURL(rawTitle, idx+2)
+				label := rawTitle[startQ+1 : idx]
+				rawTitle = rawTitle[:startQ] + label + rawTitle[end:]
+			}
+			title := cleanHeadingTitle(rawTitle)
+			if title != "" {
+				out = append(out, tocHeading{level: lvl, title: title, anchor: normalizeAnchor(title)})
+			}
+		}
+	}
+	return out
 }
 
 func parseRichTableBlock(block []string, allowMarkdown bool) [][]tableCell {
+	return parseRichTableBlockWithRefs(block, allowMarkdown, nil)
+}
+
+func parseRichTableBlockWithRefs(block []string, allowMarkdown bool, issueRefs map[int]r.IssueBrief) [][]tableCell {
 	if len(block) == 0 {
 		return nil
 	}
@@ -1999,8 +2494,7 @@ func parseRichTableBlock(block []string, allowMarkdown bool) [][]tableCell {
 			}
 		}
 	}
-	rows := make([][]tableCell, 0, len(block))
-	maxCols := 0
+	rawRows := make([][]tableCell, 0, len(block))
 	for rIdx, rawLine := range block {
 		if isGFM && rIdx == 1 {
 			continue
@@ -2008,56 +2502,111 @@ func parseRichTableBlock(block []string, allowMarkdown bool) [][]tableCell {
 		rawCells := splitTableCells(rawLine)
 		row := make([]tableCell, 0, len(rawCells))
 		for cIdx, rc := range rawCells {
-			var txt, align string
-			var isHdr bool
 			if isGFM {
-				txt = strings.TrimSpace(rc)
+				align := ""
 				if cIdx < len(colAligns) {
 					align = colAligns[cIdx]
 				}
-				isHdr = rIdx == 0
+				row = append(row, tableCell{text: strings.TrimSpace(rc), align: align, isHeader: rIdx == 0, colspan: 1, rowspan: 1})
 			} else {
-				txt, align, isHdr = parseTextileCell(rc)
-				if rIdx == 0 {
-					isHdr = true
+				ca := parseTextileCellFull(rc)
+				if rIdx == 0 && !ca.hasBg {
+					ca.isHeader = true
 				}
+				row = append(row, tableCell{
+					text:     ca.text,
+					align:    ca.align,
+					isHeader: ca.isHeader,
+					color:    ca.color,
+					hasColor: ca.hasColor,
+					bg:       ca.bg,
+					hasBg:    ca.hasBg,
+					colspan:  ca.colspan,
+					rowspan:  ca.rowspan,
+				})
 			}
-			row = append(row, tableCell{text: txt, align: align, isHeader: isHdr})
 		}
-		if len(row) > maxCols {
-			maxCols = len(row)
-		}
-		rows = append(rows, row)
+		rawRows = append(rawRows, row)
 	}
-	if maxCols == 0 || len(rows) == 0 {
+	if len(rawRows) == 0 {
 		return nil
 	}
-	// 统一每行列数并继承列对齐方式
-	aligns := make([]string, maxCols)
-	for _, row := range rows {
-		for c := 0; c < len(row); c++ {
-			if aligns[c] == "" && row[c].align != "" {
-				aligns[c] = row[c].align
+
+	// 处理问题宏 next-td-state：若当前格含 next-td-state 且下一格为空，填入工单状态
+	if len(issueRefs) > 0 {
+		for ri := range rawRows {
+			for ci := 0; ci+1 < len(rawRows[ri]); ci++ {
+				if strings.Contains(strings.ToLower(rawRows[ri][ci].text), "next-td-state") && strings.TrimSpace(rawRows[ri][ci+1].text) == "" {
+					if sm := issueMacroRe.FindStringSubmatch(rawRows[ri][ci].text); sm != nil {
+						if id, err := strconv.Atoi(sm[1]); err == nil && id > 0 {
+							if brief, ok := issueRefs[id]; ok && strings.TrimSpace(brief.Status) != "" {
+								rawRows[ri][ci+1].text = brief.Status
+							}
+						}
+					}
+				}
 			}
 		}
 	}
-	for ri := range rows {
-		for len(rows[ri]) < maxCols {
-			rows[ri] = append(rows[ri], tableCell{align: aligns[len(rows[ri])], isHeader: ri == 0})
-		}
-		for ci := range rows[ri] {
-			if rows[ri][ci].align == "" {
-				rows[ri][ci].align = aligns[ci]
+
+	// 展开 colspan / rowspan 到二维网格，确定真实列数
+	numRows := len(rawRows)
+	grid := make([][]tableCell, numRows)
+	maxCols := 0
+	for ri := 0; ri < numRows; ri++ {
+		col := 0
+		for _, cell := range rawRows[ri] {
+			for col < len(grid[ri]) && grid[ri][col].covered {
+				col++
 			}
+			cs := max(cell.colspan, 1)
+			rs := max(cell.rowspan, 1)
+			if ri+rs > numRows {
+				rs = numRows - ri
+			}
+			needCols := col + cs
+			if needCols > maxCols {
+				maxCols = needCols
+			}
+			for r := ri; r < ri+rs; r++ {
+				for len(grid[r]) < needCols {
+					grid[r] = append(grid[r], tableCell{colspan: 1, rowspan: 1})
+				}
+			}
+			placed := cell
+			placed.colspan = cs
+			placed.rowspan = rs
+			grid[ri][col] = placed
+			for r := ri; r < ri+rs; r++ {
+				for c := col; c < col+cs; c++ {
+					if r == ri && c == col {
+						continue
+					}
+					grid[r][c] = tableCell{covered: true, covTop: r > ri, colspan: 1, rowspan: 1}
+				}
+			}
+			col += cs
 		}
 	}
-	return rows
+	if maxCols == 0 {
+		return nil
+	}
+	for ri := range grid {
+		for len(grid[ri]) < maxCols {
+			grid[ri] = append(grid[ri], tableCell{colspan: 1, rowspan: 1})
+		}
+	}
+	return grid
 }
 
-// splitRichSegments 将正文安全切分为普通文本段与 pipe 表格段（跳过 <pre> 和代码围栏）。
-func splitRichSegments(src string, allowMarkdown bool) []richSegment {
-	if !strings.Contains(src, "|") {
-		return []richSegment{{text: src}}
+// splitRichSegments 将正文安全切分为普通文本段、pipe 表格段、TOC 目录段与折叠块段（跳过嵌套 <pre> 和代码围栏）。
+func splitRichSegments(src string, allowMarkdown bool, issueRefs ...map[int]r.IssueBrief) []richSegment {
+	var refs map[int]r.IssueBrief
+	if len(issueRefs) > 0 {
+		refs = issueRefs[0]
+	}
+	if !strings.Contains(src, "|") && !strings.Contains(src, "{{") {
+		return []richSegment{{kind: segText, text: src}}
 	}
 	lines := strings.Split(strings.ReplaceAll(src, "\r\n", "\n"), "\n")
 	var segs []richSegment
@@ -2068,20 +2617,23 @@ func splitRichSegments(src string, allowMarkdown bool) []richSegment {
 		}
 		joined := strings.Join(buf, "\n")
 		if strings.TrimSpace(joined) != "" {
-			segs = append(segs, richSegment{text: joined})
+			segs = append(segs, richSegment{kind: segText, text: joined})
 		}
 		buf = nil
 	}
-	inPre := false
+	preDepth := 0
 	fence := ""
-	hasTable := false
+	hasSpecial := false
 	for i := 0; i < len(lines); i++ {
 		line := lines[i]
 		t := strings.TrimSpace(line)
-		if inPre {
+		opens := len(htmlPreOpen.FindAllStringIndex(line, -1))
+		closes := len(htmlPreClose.FindAllStringIndex(line, -1))
+		if preDepth > 0 {
 			buf = append(buf, line)
-			if htmlPreClose.MatchString(t) {
-				inPre = false
+			preDepth += opens - closes
+			if preDepth < 0 {
+				preDepth = 0
 			}
 			continue
 		}
@@ -2097,12 +2649,43 @@ func splitRichSegments(src string, allowMarkdown bool) []richSegment {
 			buf = append(buf, line)
 			continue
 		}
-		if pm := htmlPreOpen.FindStringSubmatch(t); pm != nil {
-			if !htmlPreClose.MatchString(pm[1]) {
-				inPre = true
+		if opens > 0 {
+			preDepth += opens - closes
+			if preDepth < 0 {
+				preDepth = 0
 			}
 			buf = append(buf, line)
 			continue
+		}
+		if tm := textileTOCLine.FindStringSubmatch(t); tm != nil {
+			flushText()
+			segs = append(segs, richSegment{kind: segTOC, tocAlign: tm[1]})
+			hasSpecial = true
+			continue
+		}
+		if cm := collapseOpen.FindStringSubmatch(t); cm != nil {
+			title := strings.TrimSpace(cm[1])
+			if title == "" {
+				title = "展开详情"
+			}
+			j := i + 1
+			var bodyLines []string
+			foundEnd := false
+			for j < len(lines) {
+				if strings.TrimSpace(lines[j]) == "}}" {
+					foundEnd = true
+					break
+				}
+				bodyLines = append(bodyLines, lines[j])
+				j++
+			}
+			if foundEnd {
+				flushText()
+				segs = append(segs, richSegment{kind: segCollapse, collapseTitle: title, collapseBody: strings.Join(bodyLines, "\n")})
+				hasSpecial = true
+				i = j
+				continue
+			}
 		}
 		if isPipeTableRow(t) {
 			j := i
@@ -2115,21 +2698,54 @@ func splitRichSegments(src string, allowMarkdown bool) []richSegment {
 				block = append(block, jt)
 				j++
 			}
-			if rows := parseRichTableBlock(block, allowMarkdown); len(rows) > 0 {
+			if rows := parseRichTableBlockWithRefs(block, allowMarkdown, refs); len(rows) > 0 {
 				flushText()
-				segs = append(segs, richSegment{isTable: true, tableRows: rows})
-				hasTable = true
+				segs = append(segs, richSegment{kind: segTable, tableRows: rows})
+				hasSpecial = true
 				i = j - 1
 				continue
 			}
 		}
 		buf = append(buf, line)
 	}
-	if !hasTable {
-		return []richSegment{{text: src}}
+	if !hasSpecial {
+		return []richSegment{{kind: segText, text: src}}
 	}
 	flushText()
 	return segs
+}
+
+func (m *model) renderTOCCard(state *tabViewState, headings []tocHeading) {
+	if len(headings) == 0 {
+		return
+	}
+	minLvl := 6
+	for _, h := range headings {
+		if h.level < minLvl {
+			minLvl = h.level
+		}
+	}
+	v.Column().FillWidth().Background(theme.Faint).Border(1, theme.Border).Radius(8).PadX(14).PadY(10).Gap(4).Children(func() {
+		v.Text("目录").FontSize(13).Bold().Color(theme.InkMuted)
+		for idx, h := range headings {
+			hd := h
+			v.Key(fmt.Sprintf("toc-%d-%s", idx, hd.anchor))
+			indent := float32(max(hd.level-minLvl, 0) * 16)
+			btn := components.Hoverable(
+				v.ButtonBase("目录 "+hd.title).FillWidth().Radius(4).PadX(6).PadY(2).PadLeft(6+indent),
+				theme.Blue, theme.BlueHover,
+			).Children(func() {
+				v.Row().FillWidth().Items(v.Center).Children(func() {
+					v.Text(hd.title).FontSize(13).Color(theme.Accent).Ellipsis().Basis(0).Grow(1)
+				})
+			})
+			if btn.Clicked() {
+				clearNoteHighlight(state)
+				state.jumpToHeading = hd.anchor
+				state.jumpToHeadingFrames = 5
+			}
+		}
+	})
 }
 
 func (m *model) renderBorderedTable(state *tabViewState, idPrefix string, rows [][]tableCell, ctx richContext, attachments []r.Attachment) {
@@ -2140,12 +2756,15 @@ func (m *model) renderBorderedTable(state *tabViewState, idPrefix string, rows [
 	if cols == 0 {
 		return
 	}
-	// 按自然文本宽度估算各列权重（设最小/最大夹紧避免极端列宽）
 	weights := make([]float32, cols)
 	for c := 0; c < cols; c++ {
 		maxW := float32(6)
 		for ri := 0; ri < len(rows); ri++ {
-			w := estimateTextWidth(rows[ri][c].text, 14) / 14
+			cell := rows[ri][c]
+			if cell.covered || cell.colspan > 1 {
+				continue
+			}
+			w := estimateTextWidth(cell.text, 14) / 14
 			if w > maxW {
 				maxW = w
 			}
@@ -2155,30 +2774,85 @@ func (m *model) renderBorderedTable(state *tabViewState, idPrefix string, rows [
 	v.Column().FillWidth().Border(1, theme.Border).Radius(6).Children(func() {
 		for ri, row := range rows {
 			if ri > 0 {
-				v.Row().FillWidth().Height(1).Background(theme.Border)
+				// 分割线逐列绘制，使跨行 rowspan 单元格视觉上贯通
+				v.Row().FillWidth().Height(1).Children(func() {
+					for ci := 0; ci < cols; {
+						cell := row[ci]
+						span := max(cell.colspan, 1)
+						if ci+span > cols {
+							span = cols - ci
+						}
+						if cell.covered && cell.covTop {
+							var w float32
+							for k := ci; k < ci+span; k++ {
+								w += weights[k]
+							}
+							v.Column().Basis(0).Grow(w).Background(theme.White)
+						} else {
+							var w float32
+							for k := ci; k < ci+span; k++ {
+								w += weights[k]
+							}
+							v.Column().Basis(0).Grow(w).Background(theme.Border)
+						}
+						ci += span
+					}
+				})
 			}
 			rowBox := v.Row().FillWidth().Items(v.Stretch)
-			if ri == 0 {
-				rowBox = rowBox.Background(theme.Faint)
-			}
 			rowBox.Children(func() {
-				for ci, cell := range row {
+				for ci := 0; ci < cols; ci++ {
+					cell := row[ci]
+					if cell.covered && !cell.covTop {
+						continue
+					}
 					if ci > 0 {
 						v.Column().Width(1).Shrink(0).Background(theme.Border)
 					}
-					cBox := v.Column().Basis(0).Grow(weights[ci]).PadX(10).PadY(6).Justify(v.Center)
+					span := max(cell.colspan, 1)
+					if ci+span > cols {
+						span = cols - ci
+					}
+					var w float32
+					for k := ci; k < ci+span; k++ {
+						w += weights[k]
+					}
+					cBox := v.Column().Basis(0).Grow(w).PadX(10).PadY(6).Justify(v.Center)
+					if cell.hasBg {
+						cBox = cBox.Background(cell.bg)
+					} else if cell.isHeader || ri == 0 {
+						cBox = cBox.Background(theme.Faint)
+					}
+					if cell.covered && cell.covTop {
+						cBox.Children(func() { v.Text(" ").FontSize(14) })
+						continue
+					}
 					cBox.Children(func() {
 						txt := strings.TrimSpace(cell.text)
 						if txt == "" {
 							v.Text(" ").FontSize(14)
 							return
 						}
-						cellSrc := txt
-						if cell.isHeader && !strings.HasPrefix(txt, "*") && !strings.Contains(txt, "\n") {
-							cellSrc = "*" + txt + "*"
+						alignBox := v.Row().FillWidth()
+						switch cell.align {
+						case "center":
+							alignBox = alignBox.Justify(v.Center)
+						case "right":
+							alignBox = alignBox.Justify(v.End)
 						}
-						cellID := fmt.Sprintf("%s-r%dc%d", idPrefix, ri, ci)
-						m.richBlock(state, cellID, cellSrc, ctx, attachments, 14, 21)
+						alignBox.Children(func() {
+							cellSrc := txt
+							if cell.hasColor && !strings.Contains(cellSrc, "%{") {
+								cellSrc = fmt.Sprintf("%%{color:#%02x%02x%02x}%s%%", cell.color.Red, cell.color.Green, cell.color.Blue, cellSrc)
+							}
+							if cell.isHeader && !strings.HasPrefix(txt, "*") && !strings.Contains(txt, "\n") && !cell.hasColor {
+								cellSrc = "*" + cellSrc + "*"
+							}
+							cellID := fmt.Sprintf("%s-r%dc%d", idPrefix, ri, ci)
+							cellCtx := ctx
+							cellCtx.attachments = attachments
+							m.richBlock(state, cellID, cellSrc, cellCtx, attachments, 14, 21)
+						})
 					})
 				}
 			})
@@ -2191,6 +2865,7 @@ func (m *model) rich(state *tabViewState, id, src string, ctx richContext, attac
 		body(src)
 		return
 	}
+	ctx.attachments = attachments
 	if ids := extractIssueRefIDs(src, ctx.allowMarkdown); len(ids) > 0 {
 		delay := time.Duration(0)
 		if strings.HasPrefix(id, "编辑器预览-") {
@@ -2198,18 +2873,39 @@ func (m *model) rich(state *tabViewState, id, src string, ctx richContext, attac
 		}
 		m.EnsureIssueRefs(ids, delay)
 	}
-	segs := splitRichSegments(src, ctx.allowMarkdown)
-	if len(segs) == 1 && !segs[0].isTable {
+	segs := splitRichSegments(src, ctx.allowMarkdown, ctx.issueRefs)
+	if len(segs) == 1 && segs[0].kind == segText {
 		m.richBlock(state, id, src, ctx, attachments, 15, 23)
 		return
 	}
+	headings := extractHeadings(src)
 	v.Column().FillWidth().Gap(8).Children(func() {
 		usedPrimary := false
 		for idx, seg := range segs {
 			segID := fmt.Sprintf("%s#%d", id, idx)
-			if seg.isTable {
+			switch seg.kind {
+			case segTable:
 				m.renderBorderedTable(state, segID, seg.tableRows, ctx, attachments)
-			} else {
+			case segTOC:
+				m.renderTOCCard(state, headings)
+			case segCollapse:
+				if state.openCollapses == nil {
+					state.openCollapses = make(map[string]bool)
+				}
+				isOpen := state.openCollapses[segID]
+				v.Column().FillWidth().Background(theme.Faint).Border(1, theme.Border).Radius(7).PadX(10).PadY(6).Gap(6).Children(func() {
+					arrow := "▸"
+					if isOpen {
+						arrow = "▾"
+					}
+					if components.Hand(components.LabelButton(arrow+" "+seg.collapseTitle, "折叠 "+seg.collapseTitle).Ghost().Height(26).PadX(4)).Clicked() {
+						state.openCollapses[segID] = !isOpen
+					}
+					if isOpen {
+						m.rich(state, segID+"-body", seg.collapseBody, ctx, attachments)
+					}
+				})
+			default:
 				if !usedPrimary {
 					segID = id
 					usedPrimary = true
@@ -2240,19 +2936,21 @@ func (m *model) richBlock(state *tabViewState, id, src string, ctx richContext, 
 				Style:  md.Style{Size: fontSize, LineHeight: lineHeight, FillTables: true, Highlight: highlightCodeLine},
 				Look:   richMarkdownLook(theme.GfxTheme()),
 			},
-			ctxKey:       ck,
-			rawSrc:       src,
-			images:       make(map[int]bool),
-			attachments:  attachments,
-			localBitMap:  make(map[string]gfx.Bitmap),
-			localImgs:    ctx.localImages,
-			localVer:     ctx.localVer,
-			colorSpans:   extractColorSpans(src),
-			dimmedSpans:  extractDimmedLinkLabels(src, ctx),
-			mentionSpans: extractMentionSpans(src, ctx.userLogins),
-			issueRefs:    ctx.issueRefs,
-			userLogins:   ctx.userLogins,
-			imgHitSeed:   seed,
+			ctxKey:         ck,
+			rawSrc:         src,
+			images:         make(map[int]bool),
+			attachments:    attachments,
+			localBitMap:    make(map[string]gfx.Bitmap),
+			localImgs:      ctx.localImages,
+			localVer:       ctx.localVer,
+			colorSpans:     extractColorSpans(src),
+			underlineSpans: extractUnderlineSpans(src),
+			dimmedSpans:    extractDimmedLinkLabels(src, ctx),
+			mentionSpans:   extractMentionSpans(src, ctx.userLogins),
+			headings:       extractHeadings(src),
+			issueRefs:      ctx.issueRefs,
+			userLogins:     ctx.userLogins,
+			imgHitSeed:     seed,
 		}
 		doc.Style.Image = func(dest string) (gfx.Bitmap, bool) {
 			if a, ok := inlineImage(dest, m.Base, doc.attachments); ok {
@@ -2310,6 +3008,7 @@ func (m *model) richBlock(state *tabViewState, id, src string, ctx richContext, 
 					return gfx.EventResult{}
 				}
 				m.clearOtherSelections(state, doc)
+				clearNoteHighlight(state)
 				doc.downLink, doc.downOnLink = doc.LinkIndex(event.Target)
 				doc.moved = false
 				doc.press = gfx.Point{X: event.X, Y: event.Y}
@@ -2347,7 +3046,7 @@ func (m *model) richBlock(state *tabViewState, id, src string, ctx richContext, 
 				res := doc.sel.PointerWithText(event, at, textOf)
 				doc.Selection = doc.sel.In(0)
 				if doc.downOnLink && !doc.moved && doc.sel.Empty() {
-					m.activateLink(doc.Link(doc.downLink))
+					m.activateLinkWithState(state, doc.Link(doc.downLink))
 				}
 				doc.downOnLink = false
 				return gfx.EventResult{Handled: res.Handled, Repaint: res.Changed}
@@ -2382,8 +3081,10 @@ func (m *model) richBlock(state *tabViewState, id, src string, ctx richContext, 
 		doc.rawSrc = src
 		doc.attachments = attachments
 		doc.colorSpans = extractColorSpans(src)
+		doc.underlineSpans = extractUnderlineSpans(src)
 		doc.dimmedSpans = extractDimmedLinkLabels(src, ctx)
 		doc.mentionSpans = extractMentionSpans(src, ctx.userLogins)
+		doc.headings = extractHeadings(src)
 		doc.issueRefs = ctx.issueRefs
 		doc.userLogins = ctx.userLogins
 		doc.Look = richMarkdownLook(theme.GfxTheme())
@@ -2406,6 +3107,28 @@ func (m *model) richBlock(state *tabViewState, id, src string, ctx richContext, 
 		doc.paintY = d.Rect.Y
 		paintRichOverlays(d, doc)
 		paintImageCursorHits(d, doc)
+		if len(doc.headings) > 0 && state.activeScrollTopY > 0 {
+			if state.headingOffsets == nil {
+				state.headingOffsets = make(map[string]float32)
+			}
+			plain := doc.PlainText()
+			searchFrom := 0
+			for _, hd := range doc.headings {
+				rel := strings.Index(plain[searchFrom:], hd.title)
+				if rel < 0 {
+					rel = strings.Index(plain, hd.title)
+					if rel < 0 {
+						continue
+					}
+				} else {
+					rel += searchFrom
+					searchFrom = rel + len(hd.title)
+				}
+				if cr, ok := doc.CaretAt(rel); ok {
+					state.headingOffsets[hd.anchor] = state.activeScrollOffset + (cr.Y - state.activeScrollTopY)
+				}
+			}
+		}
 		if doc.hoveringLink && doc.hoverLinkID > 0 {
 			if !doc.hoverTarget.IsZero() && d.Canvas.Hovered() != doc.hoverTarget {
 				doc.hoveringLink = false

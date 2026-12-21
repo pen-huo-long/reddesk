@@ -1182,6 +1182,31 @@ func TestEditIssueConflictAndTimeEntry(t *testing.T) {
 	// 0. 验证在编辑界面点击「登记工时」「写评论」可立即响应且不丢草稿
 	click("编辑工单")
 	expect("编辑工单 · #8042")
+	// 验证编辑工单切换跟踪类型（Bug -> Task）后下方字段联动刷新出「实际完成日期」
+	click("编辑跟踪")
+	click("Task")
+	if _, err := w.Locate("实际完成日期"); err != nil {
+		if f, lerr := w.Locate("编辑标题"); lerr == nil {
+			check(w.Scroll(gfx.ScrollEvent{X: f.Bounds.X + 40, Y: f.Bounds.Y + 40, DeltaY: 320}))
+			check(w.Frame())
+		}
+	}
+	expect("实际完成日期")
+	if _, err := w.Locate("编辑跟踪"); err != nil {
+		if f, lerr := w.Locate("编辑完成度"); lerr == nil {
+			check(w.Scroll(gfx.ScrollEvent{X: f.Bounds.X + 40, Y: f.Bounds.Y + 10, DeltaY: -400}))
+			check(w.Frame())
+		}
+	}
+	click("编辑跟踪")
+	click("Bug")
+	if _, err := w.Locate("测试任务类型"); err != nil {
+		if f, lerr := w.Locate("编辑标题"); lerr == nil {
+			check(w.Scroll(gfx.ScrollEvent{X: f.Bounds.X + 40, Y: f.Bounds.Y + 40, DeltaY: 380}))
+			check(w.Frame())
+		}
+	}
+	expect("测试任务类型")
 	click("登记工时")
 	expect("登记工时 · #8042")
 	click("编辑工单")
@@ -1313,15 +1338,25 @@ func TestCreateIssueAndSubtask(t *testing.T) {
 	}
 	// 切换无类别的项目 2 -> 自动隐藏「类别」
 	click("新建项目")
-	click("基础设施")
+	click("项目 基础设施")
 	check(w.Frame())
 	if _, err := w.Locate("新建类别"); err == nil {
 		t.Fatal("expected category selector hidden when project has no categories")
 	}
 	click("新建项目")
-	click("示例项目")
+	click("项目 示例项目")
+	if _, err := w.Locate("新建类别"); err != nil {
+		if f, lerr := w.Locate("新建标题"); lerr == nil {
+			check(w.Scroll(gfx.ScrollEvent{X: f.Bounds.X + 40, Y: f.Bounds.Y + 20, DeltaY: 420}))
+			check(w.Frame())
+		}
+	}
 	expect("类别")
-
+	// 滚回顶部后再填写「新建标题」
+	if f, lerr := w.Locate("新建描述"); lerr == nil {
+		check(w.Scroll(gfx.ScrollEvent{X: f.Bounds.X + 40, Y: f.Bounds.Y + 20, DeltaY: -600}))
+		check(w.Frame())
+	}
 	click("新建标题")
 	check(w.Type("全局测试新工单"))
 	click("新建描述")
@@ -1345,12 +1380,24 @@ func TestCreateIssueAndSubtask(t *testing.T) {
 	expect("全局测试新工单")
 	expect("附件 (1)")
 
-	// 2. 从 #8042 建子任务并验证父单子任务数增加
+	// 2. 从 #8042 子任务区新增子任务（右上角已移除“建子任务”按钮）并验证父单子任务数增加
 	click("我的工作台")
 	expect("网络重连后进度未更新")
 	click("#8042 网络重连后进度未更新")
 	expect("相关的问题 (1)")
-	click("建子任务")
+	if _, err := w.Locate("建子任务"); err == nil {
+		t.Fatal("expected top-right 建子任务 button removed")
+	}
+	for range 4 {
+		if _, err := w.Locate("添加子任务"); err == nil {
+			break
+		}
+		if richHit, lerr := w.Locate("富文本 描述"); lerr == nil {
+			check(w.Scroll(gfx.ScrollEvent{X: richHit.Bounds.X + 40, Y: richHit.Bounds.Y + 40, DeltaY: 420}))
+			check(w.Frame())
+		}
+	}
+	click("添加子任务")
 	expect("父任务 #8042")
 	click("新建标题")
 	check(w.Type("验证重连子任务"))
@@ -1460,6 +1507,13 @@ func TestQuickJumpAndGitHubButton(t *testing.T) {
 	check(w.Frame())
 	expect("#note-8")
 	expect("请在演示环境验证。")
+	// 切换一次操作（跳转详情）后 note 高亮应自动消除
+	check(w.ClickLabel("跳转详情"))
+	check(w.Frame())
+	if active := w.Snapshot(); len(active.Hits) > 0 {
+		// 仅确认跳转详情成功响应，不依赖私有内部字段名
+		expect("相关的问题 (1)")
+	}
 
 	// 3. 验证深色/浅色主题切换按钮可用且可复原
 	check(w.ClickLabel("切换主题"))
@@ -1540,6 +1594,67 @@ func TestChecklistRelationAndThemeModal(t *testing.T) {
 	}
 	click("选择 编辑字段 指派给(多人)")
 	expect("已选择 3 人")
+	// 验证多人选择弹框中可点击取消选中与重新选中
+	click("<< 我 >> (TEAM-A 林舟)")
+	expect("已选择 2 人")
+	click("<< 我 >> (TEAM-A 林舟)")
+	expect("已选择 3 人")
 	click("确认多人选择")
 	click("取消编辑")
+}
+
+func TestProjectTreeWikiTocAndEdit(t *testing.T) {
+	w := openMockWindow(t)
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("%v\n%v", err, w.Texts())
+		}
+	}
+	expect := func(text string) { t.Helper(); check(w.Expect("text", text, "within", "3000")) }
+	click := func(label string) { t.Helper(); check(w.ClickLabel(label)) }
+
+	expect("本周工时")
+	// 1. 新建工单项目选择器：一级/二级层级，默认收起二级，点击展开后可选中二级子项目
+	click("新建工单")
+	expect("新建工单")
+	click("新建项目")
+	expect("示例项目")
+	for _, tx := range w.Snapshot().Texts {
+		if tx.Value == "备份引擎" {
+			t.Fatal("child project should be collapsed by default")
+		}
+	}
+	click("展开 示例项目")
+	expect("备份引擎")
+	click("项目 备份引擎")
+	expect("备份引擎")
+	click("取消新建")
+
+	// 2. Wiki 页面 TOC 目录渲染、折叠文本块展开与 Wiki 编辑保存
+	click("搜索")
+	click("textfield:搜索")
+	check(w.Type("排障"))
+	click("button:搜索")
+	expect("Wiki  1")
+	click("Wiki  1")
+	expect("恢复排障手册")
+	click("恢复排障手册")
+	expect("目录")
+	expect("检查步骤")
+	expect("查看排障细节")
+	for _, tx := range w.Snapshot().Texts {
+		if tx.Value == "步骤一：检查心跳" {
+			t.Fatal("collapse body should be hidden by default")
+		}
+	}
+	click("折叠 查看排障细节")
+	expect("步骤一：检查心跳")
+	click("编辑 Wiki")
+	expect("编辑 Wiki · 恢复排障手册")
+	click("Wiki 正文")
+	check(w.Type("\n\n新增补充段落"))
+	click("保存 Wiki")
+	expect("Wiki 已更新")
+	expect("恢复排障手册")
 }

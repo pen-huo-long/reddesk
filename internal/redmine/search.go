@@ -1,6 +1,7 @@
 package redmine
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -411,7 +412,11 @@ func (c *Client) Search(ctx context.Context, q Query, offset int) (Page, error) 
 	if len(q.Projects) == 1 && q.Projects[0] > 0 {
 		path = fmt.Sprintf("projects/%d/search.json", q.Projects[0])
 	}
-	v := url.Values{"q": {term}, "offset": {strconv.Itoa(offset)}, "limit": {"30"}, "all_words": {"1"}}
+	searchLimit := 30
+	if q.Sort == "" && offset == 0 {
+		searchLimit = 100
+	}
+	v := url.Values{"q": {term}, "offset": {strconv.Itoa(offset)}, "limit": {strconv.Itoa(searchLimit)}, "all_words": {"1"}}
 	if q.Wiki {
 		v.Set("wiki_pages", "1")
 	} else {
@@ -422,7 +427,7 @@ func (c *Client) Search(ctx context.Context, q Query, offset int) (Page, error) 
 	}
 	var d struct {
 		pageMeta
-		Results []struct{ URL, Title, Datetime string }
+		Results []struct{ URL, Title, Description, Datetime string }
 	}
 	if e := c.get(ctx, path, v, &d); e != nil {
 		return Page{}, e
@@ -432,20 +437,35 @@ func (c *Client) Search(ctx context.Context, q Query, offset int) (Page, error) 
 		return Page{}, e
 	}
 	var ids []string
+	snippets := make(map[string]string, len(d.Results))
 	for _, hit := range d.Results {
 		r, ok := c.parseLink(hit.URL)
 		if !ok || q.Wiki != (r.Wiki != "") {
 			return Page{}, errors.New("搜索结果路径与类型不符，无法安全定位")
 		}
+		key := r.Key()
 		if q.Wiki {
+			if strings.TrimSpace(hit.Title) != "" {
+				r.Title = strings.TrimSpace(hit.Title)
+			}
 			r.Updated = hit.Datetime
 			p.Rows = append(p.Rows, r)
+			snippets[key] = hit.Description
 		} else {
-			ids = append(ids, r.Key())
+			ids = append(ids, key)
+			snippets[key] = hit.Description
 		}
 	}
 	if d.Results == nil {
 		return Page{}, errors.New("缺少搜索结果字段")
+	}
+	if q.Wiki {
+		if q.Sort == "" {
+			sortRowsByRelevance(p.Rows, snippets, term)
+		} else {
+			sortRowsByExplicit(p.Rows, q.Sort)
+		}
+		return p, nil
 	}
 	if len(ids) == 0 {
 		return p, nil
@@ -453,6 +473,7 @@ func (c *Client) Search(ctx context.Context, q Query, offset int) (Page, error) 
 	// Use the structured issues endpoint to apply the same filters to full-text results.
 	params := q.params(0)
 	params.Set("issue_id", strings.Join(ids, ","))
+	params.Set("limit", strconv.Itoa(max(len(ids), 50)))
 	byID := map[string]Row{}
 	for off := 0; ; {
 		params.Set("offset", strconv.Itoa(off))
@@ -476,7 +497,139 @@ func (c *Client) Search(ctx context.Context, q Query, offset int) (Page, error) 
 			p.Rows = append(p.Rows, r)
 		}
 	}
+	if q.Sort == "" {
+		sortRowsByRelevance(p.Rows, snippets, term)
+	} else {
+		sortRowsByExplicit(p.Rows, q.Sort)
+	}
 	return p, nil
+}
+
+func scoreSearchRelevance(row Row, snippet, query string) int {
+	q := strings.ToLower(strings.TrimSpace(query))
+	if q == "" {
+		return 0
+	}
+	score := 0
+	cleanQ := strings.TrimPrefix(q, "#")
+	if row.ID > 0 && cleanQ == strconv.Itoa(row.ID) {
+		score += 10000
+	}
+	title := strings.ToLower(strings.TrimSpace(row.Title))
+	snip := strings.ToLower(strings.TrimSpace(snippet))
+	meta := strings.ToLower(strings.TrimSpace(row.Project + " " + row.Kind))
+	tokens := strings.Fields(q)
+
+	if title != "" {
+		if title == q {
+			score += 5000
+		} else if idx := strings.Index(title, q); idx >= 0 {
+			score += 2000
+			if idx == 0 {
+				score += 400
+			} else if idx < 24 {
+				score += (24 - idx) * 10
+			}
+			// 标题越短说明关键词密度越高
+			if len([]rune(title)) < 80 {
+				score += (80 - len([]rune(title))) * 3
+			}
+		}
+	}
+	if len(tokens) > 0 {
+		titleHits := 0
+		for _, tok := range tokens {
+			if tok == "" {
+				continue
+			}
+			if title != "" && strings.Contains(title, tok) {
+				titleHits++
+				score += 260
+			}
+			if snip != "" && strings.Contains(snip, tok) {
+				score += 90
+			}
+			if meta != "" && strings.Contains(meta, tok) {
+				score += 40
+			}
+		}
+		if titleHits == len(tokens) {
+			score += 1200
+		}
+	}
+	if snip != "" && strings.Contains(snip, q) {
+		score += 350
+	}
+	return score
+}
+
+func sortRowsByRelevance(rows []Row, snippets map[string]string, query string) {
+	if len(rows) <= 1 || strings.TrimSpace(query) == "" {
+		return
+	}
+	scores := make(map[string]int, len(rows))
+	for _, row := range rows {
+		k := row.Key()
+		scores[k] = scoreSearchRelevance(row, snippets[k], query)
+	}
+	slices.SortStableFunc(rows, func(a, b Row) int {
+		sa, sb := scores[a.Key()], scores[b.Key()]
+		if sa != sb {
+			return cmp.Compare(sb, sa)
+		}
+		if a.Updated != b.Updated {
+			return cmp.Compare(b.Updated, a.Updated)
+		}
+		return cmp.Compare(b.ID, a.ID)
+	})
+}
+
+func priorityRank(name string) int {
+	s := strings.ToLower(strings.TrimSpace(name))
+	switch {
+	case strings.Contains(s, "immediate"), strings.Contains(s, "紧急"), strings.Contains(s, "立即"):
+		return 5
+	case strings.Contains(s, "urgent"), strings.Contains(s, "高"):
+		return 4
+	case strings.Contains(s, "high"):
+		return 3
+	case strings.Contains(s, "normal"), strings.Contains(s, "中"), strings.Contains(s, "普通"):
+		return 2
+	case strings.Contains(s, "low"), strings.Contains(s, "低"):
+		return 1
+	default:
+		return 0
+	}
+}
+
+func sortRowsByExplicit(rows []Row, sortSpec string) {
+	if len(rows) <= 1 {
+		return
+	}
+	switch sortSpec {
+	case "updated_on:desc,id:desc":
+		slices.SortStableFunc(rows, func(a, b Row) int {
+			if a.Updated != b.Updated {
+				return cmp.Compare(b.Updated, a.Updated)
+			}
+			return cmp.Compare(b.ID, a.ID)
+		})
+	case "id:desc", "created_on:desc,id:desc":
+		slices.SortStableFunc(rows, func(a, b Row) int {
+			return cmp.Compare(b.ID, a.ID)
+		})
+	case "priority:desc,updated_on:desc":
+		slices.SortStableFunc(rows, func(a, b Row) int {
+			pa, pb := priorityRank(a.Priority), priorityRank(b.Priority)
+			if pa != pb {
+				return cmp.Compare(pb, pa)
+			}
+			if a.Updated != b.Updated {
+				return cmp.Compare(b.Updated, a.Updated)
+			}
+			return cmp.Compare(b.ID, a.ID)
+		})
+	}
 }
 
 func (c *Client) issues(ctx context.Context, v url.Values, off int) (Page, error) {

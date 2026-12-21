@@ -42,6 +42,36 @@ func (*stub) TrackerCustomFields(_ context.Context, _ int, trackerID int) []r.Re
 	return []r.Ref{{ID: 10, Name: "分支名称"}, {ID: 12, Name: "实际完成日期"}}
 }
 
+func (*stub) TrackerFormMeta(_ context.Context, _ int, trackerID, _ int) (r.IssuePageMeta, []r.Ref) {
+	if trackerID == 1 {
+		return r.IssuePageMeta{
+			TrackerID:       1,
+			StatusID:        1,
+			CoreFields:      map[string]bool{"description": true, "fixed_version_id": true},
+			RequiredCore:    map[string]bool{"fixed_version_id": true},
+			AllowedStatuses: []r.Ref{{ID: 1, Name: "新建"}, {ID: 2, Name: "处理中"}},
+			CustomFields: map[int]r.CustomFieldDef{
+				10: {ID: 10, Name: "分支名称", Required: true},
+				11: {ID: 11, Name: "测试任务类型", Required: true},
+			},
+		}, []r.Ref{{ID: 10, Name: "分支名称"}, {ID: 11, Name: "测试任务类型"}}
+	}
+	return r.IssuePageMeta{
+		TrackerID:       2,
+		StatusID:        1,
+		CoreFields:      map[string]bool{"description": true, "fixed_version_id": true},
+		AllowedStatuses: []r.Ref{{ID: 2, Name: "处理中"}, {ID: 3, Name: "已解决"}},
+		CustomFields: map[int]r.CustomFieldDef{
+			10: {ID: 10, Name: "分支名称", Required: false},
+			12: {ID: 12, Name: "实际完成日期", Required: false},
+		},
+	}, []r.Ref{{ID: 10, Name: "分支名称"}, {ID: 12, Name: "实际完成日期"}}
+}
+
+func (*stub) UpdateWiki(context.Context, r.UpdateWikiRequest) error {
+	return nil
+}
+
 func (*stub) IssueBriefs(_ context.Context, ids []int) map[int]r.IssueBrief {
 	out := make(map[int]r.IssueBrief, len(ids))
 	for _, id := range ids {
@@ -537,6 +567,7 @@ func TestParseHoursAndIssueEditConflictAndTimeEntry(t *testing.T) {
 
 	m.OpenIssueEdit(base)
 	take()() // LoadProjectOptions
+	take()() // EnsureIssuePageMeta
 	d := m.EditDraft(8042)
 	if _, changed, err := BuildIssuePatch(d); err != nil || changed {
 		t.Fatalf("expected no diff initially: changed=%v err=%v", changed, err)
@@ -560,8 +591,11 @@ func TestParseHoursAndIssueEditConflictAndTimeEntry(t *testing.T) {
 	m.SubmitIssueEdit(8042, false)
 	m.SubmitIssueEdit(8042, false) // 防重复
 	take()()
-	if d.Conflict == nil || d.Subject != "新标题" || s.updateHit != 1 {
-		t.Fatalf("expected conflict to retain input and block duplicate: draft=%+v hits=%d", d, s.updateHit)
+	s.mu.Lock()
+	uh := s.updateHit
+	s.mu.Unlock()
+	if d.Conflict == nil || d.Subject != "新标题" || uh != 1 {
+		t.Fatalf("expected conflict to retain input and block duplicate: draft=%+v hits=%d", d, uh)
 	}
 
 	// 强制覆盖成功
@@ -586,8 +620,11 @@ func TestParseHoursAndIssueEditConflictAndTimeEntry(t *testing.T) {
 	take()()
 	take()() // ReloadTab
 	take()() // RefreshWeekTimeWidgets
-	if td.Open || s.timeHit != 1 || m.Message != "已登记工时 1.5 h" {
-		t.Fatalf("unexpected time entry result: open=%v hits=%d msg=%q", td.Open, s.timeHit, m.Message)
+	s.mu.Lock()
+	th := s.timeHit
+	s.mu.Unlock()
+	if td.Open || th != 1 || m.Message != "已登记工时 1.5 h" {
+		t.Fatalf("unexpected time entry result: open=%v hits=%d msg=%q", td.Open, th, m.Message)
 	}
 }
 
@@ -710,6 +747,77 @@ func TestCustomFieldsParentEstimateAndPasteBytes(t *testing.T) {
 	m.SyncNewIssueCustomFields()
 	if len(m.NewIssue.CustomFields) != 2 || m.NewIssue.CustomFields[1].Name != "实际完成日期" || m.NewIssue.CustomFields[0].Value != "feature/keep" {
 		t.Fatalf("expected tracker 2 fields keeping branch value, got %+v", m.NewIssue.CustomFields)
+	}
+	// 全局 Catalog 不应被 tracker 1 的 Required=true 污染
+	if m.Catalog.CustomFields[10].Required {
+		t.Fatal("global Catalog.CustomFields must not be polluted by per-tracker Required")
+	}
+	if m.NewIssue.CustomFields[0].Required {
+		t.Fatal("tracker 2 分支名称 should not be required")
+	}
+
+	// 编辑工单切换跟踪类型联动刷新字段与允许状态
+	editIssue := r.Issue{
+		ID:      8042,
+		Project: r.Ref{ID: 1, Name: "P1"},
+		Tracker: r.Ref{ID: 1, Name: "Bug"},
+		Status:  r.Ref{ID: 1, Name: "新建"},
+		Subject: "编辑联动测试",
+		Allowed: []r.Ref{{ID: 1, Name: "新建"}, {ID: 2, Name: "处理中"}},
+		Fields:  []r.Ref{{ID: 10, Name: "分支名称", Value: "feature/init"}, {ID: 11, Name: "测试任务类型", Value: "功能测试"}},
+	}
+	m.OpenIssueEdit(editIssue)
+	take()() // EnsureIssuePageMeta（ProjectCatalogID==1 已缓存，不再发 LoadProjectOptions）
+	m.SetEditIssueTracker(8042, 2)
+	d := m.EditDraft(8042)
+	if len(d.CustomFields) != 2 || d.CustomFields[1].Name != "实际完成日期" || d.CustomFields[0].Value != "feature/init" {
+		t.Fatalf("expected edit fields switched to tracker 2, got %+v", d.CustomFields)
+	}
+	if d.StatusID != 2 || len(d.AllowedStatuses) != 2 || d.AllowedStatuses[0].ID != 2 {
+		t.Fatalf("expected edit status adjusted to tracker 2 allowed statuses, got status=%d allowed=%+v", d.StatusID, d.AllowedStatuses)
+	}
+}
+
+func TestDefaultNewProjectIDAndWikiDraft(t *testing.T) {
+	m, take := setup(t)
+	m.Catalog.Projects = []r.Ref{
+		{ID: 1, Name: "Alpha"},
+		{ID: 2, Name: "Beta", Parent: &r.Ref{ID: 1, Name: "Alpha"}},
+		{ID: 3, Name: "Gamma"},
+	}
+	m.WidgetStates["builtin:assigned"] = &WidgetData{
+		Rows: []r.Row{
+			{ID: 1, Project: "Gamma"},
+			{ID: 2, Project: "Gamma"},
+			{ID: 3, Project: "Alpha"},
+		},
+	}
+	if got := m.DefaultNewProjectID(); got != 3 {
+		t.Fatalf("expected most frequent project 3, got %d", got)
+	}
+	m.LastNewProjectID = 2
+	if got := m.DefaultNewProjectID(); got != 2 {
+		t.Fatalf("expected remembered project 2, got %d", got)
+	}
+
+	tab := &Tab{
+		Key:  "wiki:demo/Guide",
+		Kind: TabWiki,
+		Row:  r.Row{Project: "demo", Wiki: "Guide"},
+		Wiki: r.Wiki{Title: "Guide", Text: "旧正文", Version: 3},
+	}
+	m.Tabs = append(m.Tabs, tab)
+	m.OpenWikiEdit(tab)
+	wd := m.WikiDraft(tab.Key)
+	if !wd.Open || wd.Text != "旧正文" || wd.BaseVersion != 3 {
+		t.Fatalf("unexpected wiki draft: %+v", wd)
+	}
+	wd.Text = "新正文"
+	m.SubmitWikiEdit(tab.Key)
+	take()() // UpdateWiki
+	take()() // ReloadTab -> Wiki
+	if wd.Open || m.Message != "Wiki 已更新" {
+		t.Fatalf("expected wiki edit submitted and closed, open=%v msg=%q", wd.Open, m.Message)
 	}
 }
 

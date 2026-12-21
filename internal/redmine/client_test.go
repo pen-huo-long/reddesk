@@ -337,18 +337,27 @@ func TestVersionsFilterSortAndHTMLMeta(t *testing.T) {
 		case "/prefix/issues/42":
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			fmt.Fprint(w, `<html><body>
+				<form id="issue-form">
+				<p><label for="issue_project_id">项目 <span class="required">*</span></label><select id="issue_project_id"><option value="1" selected>Demo</option></select></p>
+				<p><label for="issue_tracker_id">跟踪 <span class="required">*</span></label><select id="issue_tracker_id"><option value="1" selected>Bug</option><option value="2">Task</option></select></p>
+				<p><label for="issue_status_id">状态 <span class="required">*</span></label><select id="issue_status_id"><option value="1" selected>New</option><option value="2">In Progress</option></select></p>
+				<p><label for="issue_fixed_version_id">目标版本 <span class="required">*</span></label><select id="issue_fixed_version_id"><option value=""></option></select></p>
+				<p><label for="issue_custom_field_values_11">测试任务类型 <span class="required">*</span></label>
 				<select id="issue_custom_field_values_11" class="list_cf required">
 					<option value="">&nbsp;</option>
 					<option value="功能测试">功能测试</option>
 					<option value="性能测试">性能测试</option>
-				</select>
+				</select></p>
+				<p><label for="issue_custom_field_values_14">兼容性测试</label>
 				<select id="issue_custom_field_values_14" class="bool_cf">
 					<option value="">&nbsp;</option>
 					<option value="1">是</option>
 					<option value="0">否</option>
-				</select>
+				</select></p>
+				<p><label>指派给(多人)</label>
 				<input type="checkbox" name="issue[custom_field_values][13][]" value="1">
-				<input type="checkbox" name="issue[custom_field_values][13][]" value="2">
+				<input type="checkbox" name="issue[custom_field_values][13][]" value="2"></p>
+				</form>
 				<a class="user" href="/prefix/users/5">@alice</a>
 				<a class="user" href="/prefix/users/6">TEAM-A 张明</a>
 			</body></html>`)
@@ -385,5 +394,48 @@ func TestVersionsFilterSortAndHTMLMeta(t *testing.T) {
 	}
 	if meta.Users[6] != "TEAM-A 张明" || len(meta.MentionUserIDs) != 1 || meta.MentionUserIDs[0] != 5 {
 		t.Fatalf("unexpected user meta: %+v", meta)
+	}
+	if meta.TrackerID != 1 || meta.StatusID != 1 || len(meta.AllowedStatuses) != 2 || meta.AllowedStatuses[1].Name != "In Progress" {
+		t.Fatalf("unexpected status/tracker meta: %+v", meta)
+	}
+	if !meta.RequiredCore["fixed_version_id"] || !meta.CoreFields["fixed_version_id"] {
+		t.Fatalf("expected required fixed_version_id core field: core=%+v req=%+v", meta.CoreFields, meta.RequiredCore)
+	}
+	if len(meta.CustomFieldOrder) != 3 || meta.CustomFieldOrder[0] != 11 || meta.CustomFieldOrder[2] != 13 {
+		t.Fatalf("unexpected custom field order: %+v", meta.CustomFieldOrder)
+	}
+}
+
+func TestSearchRelevanceSorting(t *testing.T) {
+	c := server(t, func(w http.ResponseWriter, req *http.Request) {
+		switch req.URL.Path {
+		case "/prefix/search.json":
+			// 服务端默认按时间返回：#200 更新更晚但仅正文命中，#100 更早但标题精确命中
+			fmt.Fprint(w, `{"offset":0,"total_count":2,"results":[
+				{"url":"/prefix/issues/200","title":"普通任务","description":"某处提到 备份恢复 关键词"},
+				{"url":"/prefix/issues/100","title":"备份恢复","description":"详细说明"}
+			]}`)
+		case "/prefix/issues.json":
+			fmt.Fprint(w, `{"offset":0,"total_count":2,"issues":[
+				{"id":200,"subject":"普通任务","updated_on":"2026-12-20T00:00:00Z","priority":{"id":2,"name":"高"}},
+				{"id":100,"subject":"备份恢复","updated_on":"2026-12-01T00:00:00Z","priority":{"id":1,"name":"普通"}}
+			]}`)
+		default:
+			w.WriteHeader(404)
+		}
+	})
+	p, err := c.Search(t.Context(), Query{Text: "备份恢复"}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Rows) != 2 || p.Rows[0].ID != 100 || p.Rows[1].ID != 200 {
+		t.Fatalf("expected relevance order [100, 200], got %+v", p.Rows)
+	}
+	pTime, err := c.Search(t.Context(), Query{Text: "备份恢复", Sort: "updated_on:desc,id:desc"}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pTime.Rows) != 2 || pTime.Rows[0].ID != 200 || pTime.Rows[1].ID != 100 {
+		t.Fatalf("expected explicit time order [200, 100], got %+v", pTime.Rows)
 	}
 }

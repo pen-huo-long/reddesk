@@ -95,6 +95,41 @@ type CreateTimeEntryRequest struct {
 	Comments   string
 }
 
+type UpdateWikiRequest struct {
+	Project  string
+	Title    string
+	Text     string
+	Comments string
+	Version  int
+	Uploads  []UploadToken
+}
+
+// UpdateWiki 更新指定项目的 Wiki 页面正文，带 version 时触发乐观锁冲突检测。
+func (c *Client) UpdateWiki(ctx context.Context, req UpdateWikiRequest) error {
+	proj := strings.TrimSpace(req.Project)
+	title := strings.TrimSpace(req.Title)
+	if proj == "" || title == "" || strings.ContainsAny(proj, "/\\") || proj == ".." || strings.ContainsAny(title, "/\\") || title == ".." {
+		return errors.New("无效 Wiki 路径")
+	}
+	page := map[string]any{
+		"text": req.Text,
+	}
+	if comments := strings.TrimSpace(req.Comments); comments != "" {
+		page["comments"] = comments
+	}
+	if req.Version > 0 {
+		page["version"] = req.Version
+	}
+	if up := uploadsPayload(req.Uploads); len(up) > 0 {
+		page["uploads"] = up
+	}
+	err := c.doJSON(ctx, http.MethodPut, "projects/"+url.PathEscape(proj)+"/wiki/"+url.PathEscape(title)+".json", map[string]any{"wiki_page": page}, nil)
+	if errors.Is(err, Status(http.StatusConflict)) {
+		return errors.New("Wiki 已被其他人修改，请刷新后重试")
+	}
+	return err
+}
+
 func (c *Client) mapTransportErr(ctx context.Context, e error) error {
 	if ctx.Err() != nil {
 		return ctx.Err()

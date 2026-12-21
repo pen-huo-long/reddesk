@@ -245,3 +245,41 @@ func TestToggleChecklistAndCreateRelation(t *testing.T) {
 		t.Fatal("expected self-relation error")
 	}
 }
+
+func TestUpdateWikiAndConflict(t *testing.T) {
+	var gotText string
+	var gotVer float64
+	conflict := false
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Method == http.MethodPut && req.URL.Path == "/prefix/projects/demo/wiki/Guide.json" {
+			if conflict {
+				w.WriteHeader(http.StatusConflict)
+				return
+			}
+			var body map[string]any
+			_ = json.NewDecoder(req.Body).Decode(&body)
+			wp := body["wiki_page"].(map[string]any)
+			gotText = wp["text"].(string)
+			gotVer = wp["version"].(float64)
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+	base, err := url.Parse(srv.URL + "/prefix")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &Client{base: base, key: "k", http: srv.Client()}
+	if err := c.UpdateWiki(t.Context(), UpdateWikiRequest{Project: "demo", Title: "Guide", Text: "h1. 新正文", Version: 3, Comments: "更新"}); err != nil {
+		t.Fatalf("UpdateWiki failed: %v", err)
+	}
+	if gotText != "h1. 新正文" || int(gotVer) != 3 {
+		t.Fatalf("unexpected wiki payload: text=%q ver=%v", gotText, gotVer)
+	}
+	conflict = true
+	if err := c.UpdateWiki(t.Context(), UpdateWikiRequest{Project: "demo", Title: "Guide", Text: "x", Version: 2}); err == nil || !strings.Contains(err.Error(), "其他人修改") {
+		t.Fatalf("expected conflict message, got %v", err)
+	}
+}

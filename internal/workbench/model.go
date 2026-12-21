@@ -38,6 +38,7 @@ type reader interface {
 	Wiki(context.Context, r.Row) (r.Wiki, error)
 	ProjectOptions(context.Context, int) r.ProjectCatalog
 	TrackerCustomFields(context.Context, int, int) []r.Ref
+	TrackerFormMeta(context.Context, int, int, int) (r.IssuePageMeta, []r.Ref)
 	IssueBriefs(context.Context, []int) map[int]r.IssueBrief
 	UsersByIDs(context.Context, []int) map[int]r.User
 	UserAvatar(context.Context, int, string) ([]byte, error)
@@ -48,6 +49,7 @@ type reader interface {
 	UpdateIssue(context.Context, int, string, r.IssuePatch) error
 	CreateIssue(context.Context, r.CreateIssueRequest) (r.Issue, error)
 	CreateTimeEntry(context.Context, r.CreateTimeEntryRequest) (r.TimeEntry, error)
+	UpdateWiki(context.Context, r.UpdateWikiRequest) error
 	FetchIssuePageMeta(context.Context, int) (r.IssuePageMeta, error)
 	ToggleChecklistItem(context.Context, int, int, bool) error
 	CreateRelation(context.Context, int, int, string) (r.Relation, error)
@@ -119,7 +121,10 @@ type Model struct {
 	ProjectCatalog                  r.ProjectCatalog
 	ProjectCatalogID                int
 	TrackerFields                   map[string][]r.Ref
+	TrackerSchemas                  map[string]r.IssuePageMeta
+	IssueSchemas                    map[int]r.IssuePageMeta
 	trackerLoading                  string
+	LastNewProjectID                int
 	IssueRefs                       map[int]r.IssueBrief
 	IssueRefVer                     int
 	issueRefMissing                 map[int]bool
@@ -160,6 +165,7 @@ type Model struct {
 	NavForward                      []NavEntry
 	CommentDrafts                   map[int]*CommentDraft
 	EditDrafts                      map[int]*IssueEditDraft
+	WikiDrafts                      map[string]*WikiEditDraft
 	TimeDrafts                      map[int]*TimeEntryDraft
 	NewIssue                        *NewIssueDraft
 	uploadSeq                       uint64
@@ -196,8 +202,11 @@ func New(ctx context.Context, post func(func()) bool, base, key string, fixture 
 		SearchSnapshots:     make(map[string]SearchSnapshot),
 		CommentDrafts:       make(map[int]*CommentDraft),
 		EditDrafts:          make(map[int]*IssueEditDraft),
+		WikiDrafts:          make(map[string]*WikiEditDraft),
 		TimeDrafts:          make(map[int]*TimeEntryDraft),
 		TrackerFields:       make(map[string][]r.Ref),
+		TrackerSchemas:      make(map[string]r.IssuePageMeta),
+		IssueSchemas:        make(map[int]r.IssuePageMeta),
 		IssueRefs:           make(map[int]r.IssueBrief),
 		issueRefMissing:     make(map[int]bool),
 		issueRefLoading:     make(map[int]bool),
@@ -250,8 +259,11 @@ func (m *Model) Disconnect(msg string) {
 		SearchSnapshots:     make(map[string]SearchSnapshot),
 		CommentDrafts:       make(map[int]*CommentDraft),
 		EditDrafts:          make(map[int]*IssueEditDraft),
+		WikiDrafts:          make(map[string]*WikiEditDraft),
 		TimeDrafts:          make(map[int]*TimeEntryDraft),
 		TrackerFields:       make(map[string][]r.Ref),
+		TrackerSchemas:      make(map[string]r.IssuePageMeta),
+		IssueSchemas:        make(map[int]r.IssuePageMeta),
 		IssueRefs:           make(map[int]r.IssueBrief),
 		issueRefMissing:     make(map[int]bool),
 		issueRefLoading:     make(map[int]bool),
@@ -837,7 +849,8 @@ func (m *Model) CacheProjectMeta(projectID int, cat r.ProjectCatalog) {
 	}
 }
 
-// MergeCustomFieldDefs 将从 HTML 页面提取的自定义字段定义合并入全局缓存，并同步补齐已打开草稿。
+// MergeCustomFieldDefs 将从 HTML 页面提取的通用自定义字段定义（选项/类型/多选）合并入全局缓存。
+// 注意：不再将单个 tracker 的 Required 标志写入全局 Catalog，避免跨跟踪类型误标必填。
 func (m *Model) MergeCustomFieldDefs(defs map[int]r.CustomFieldDef) {
 	if len(defs) == 0 {
 		return
@@ -865,9 +878,6 @@ func (m *Model) MergeCustomFieldDefs(defs map[int]r.CustomFieldDef) {
 		if len(cur.PossibleValues) == 0 && len(def.PossibleValues) > 0 {
 			cur.PossibleValues = slices.Clone(def.PossibleValues)
 		}
-		if def.Required {
-			cur.Required = true
-		}
 		if def.Multiple {
 			cur.Multiple = true
 		}
@@ -879,6 +889,9 @@ func (m *Model) MergeCustomFieldDefs(defs map[int]r.CustomFieldDef) {
 			if !ok {
 				continue
 			}
+			if list[i].Name == "" && def.Name != "" {
+				list[i].Name = def.Name
+			}
 			if list[i].Format == "" && def.Format != "" {
 				list[i].Format = def.Format
 			}
@@ -887,9 +900,6 @@ func (m *Model) MergeCustomFieldDefs(defs map[int]r.CustomFieldDef) {
 			}
 			if len(list[i].PossibleValues) == 0 && len(def.PossibleValues) > 0 {
 				list[i].PossibleValues = slices.Clone(def.PossibleValues)
-			}
-			if def.Required {
-				list[i].Required = true
 			}
 			if def.Multiple {
 				list[i].Multiple = true
@@ -906,7 +916,38 @@ func (m *Model) MergeCustomFieldDefs(defs map[int]r.CustomFieldDef) {
 	}
 }
 
-// EnsureIssuePageMeta 异步从同源工单 HTML 页补充自定义字段下拉/布尔定义和 @mention 用户映射。
+func (m *Model) trackerSchemaKey(projectID, trackerID, statusID int) string {
+	if statusID > 0 {
+		return strconv.Itoa(projectID) + ":" + strconv.Itoa(trackerID) + ":" + strconv.Itoa(statusID)
+	}
+	return m.TrackerFieldKey(projectID, trackerID)
+}
+
+func (m *Model) storeIssueSchema(issueID, projectID, trackerID int, meta r.IssuePageMeta) {
+	if m.IssueSchemas == nil {
+		m.IssueSchemas = make(map[int]r.IssuePageMeta)
+	}
+	if m.TrackerSchemas == nil {
+		m.TrackerSchemas = make(map[string]r.IssuePageMeta)
+	}
+	if issueID > 0 {
+		m.IssueSchemas[issueID] = meta
+	}
+	effTracker := trackerID
+	if meta.TrackerID > 0 {
+		effTracker = meta.TrackerID
+	}
+	if projectID > 0 && effTracker > 0 {
+		if meta.StatusID > 0 {
+			m.TrackerSchemas[m.trackerSchemaKey(projectID, effTracker, meta.StatusID)] = meta
+		}
+		if _, exists := m.TrackerSchemas[m.TrackerFieldKey(projectID, effTracker)]; !exists {
+			m.TrackerSchemas[m.TrackerFieldKey(projectID, effTracker)] = meta
+		}
+	}
+}
+
+// EnsureIssuePageMeta 异步从同源工单 HTML 页补充表单元数据、自定义字段定义和 @mention 用户映射。
 func (m *Model) EnsureIssuePageMeta(issueID, projectID, trackerID int, needMentions bool) {
 	c := m.client
 	if c == nil || issueID <= 0 {
@@ -922,7 +963,7 @@ func (m *Model) EnsureIssuePageMeta(issueID, projectID, trackerID int, needMenti
 	if projectID > 0 && trackerID > 0 {
 		trackerKey = m.TrackerFieldKey(projectID, trackerID)
 	}
-	needIssue := needMentions && !m.fetchedMetaIssues[issueID]
+	needIssue := (needMentions || m.IssueSchemas[issueID].CustomFields == nil) && !m.fetchedMetaIssues[issueID]
 	needTracker := trackerKey != "" && !m.fetchedMetaTrackers[trackerKey]
 	if !needIssue && !needTracker {
 		return
@@ -946,6 +987,10 @@ func (m *Model) EnsureIssuePageMeta(issueID, projectID, trackerID int, needMenti
 			}
 			if len(meta.CustomFields) > 0 {
 				m.MergeCustomFieldDefs(meta.CustomFields)
+			}
+			if len(meta.CustomFields) > 0 || len(meta.CoreFields) > 0 || len(meta.AllowedStatuses) > 0 {
+				m.storeIssueSchema(issueID, projectID, trackerID, meta)
+				m.SyncEditDraftSchemas()
 			}
 			for uid, name := range meta.Users {
 				m.CacheUser(uid, name, "")
@@ -1137,26 +1182,39 @@ func (m *Model) TrackerFieldKey(projectID, trackerID int) string {
 }
 
 func (m *Model) LoadTrackerFields(projectID, trackerID int) {
+	m.LoadTrackerSchema(projectID, trackerID, 0)
+}
+
+func (m *Model) LoadTrackerSchema(projectID, trackerID, preferredStatusID int) {
 	if projectID <= 0 || trackerID <= 0 || m.client == nil {
 		return
 	}
 	if m.TrackerFields == nil {
 		m.TrackerFields = make(map[string][]r.Ref)
 	}
-	key := m.TrackerFieldKey(projectID, trackerID)
-	if _, loaded := m.TrackerFields[key]; loaded {
+	if m.TrackerSchemas == nil {
+		m.TrackerSchemas = make(map[string]r.IssuePageMeta)
+	}
+	baseKey := m.TrackerFieldKey(projectID, trackerID)
+	exactKey := m.trackerSchemaKey(projectID, trackerID, preferredStatusID)
+	if _, ok := m.TrackerFields[baseKey]; ok {
+		if preferredStatusID <= 0 {
+			if _, okS := m.TrackerSchemas[baseKey]; okS {
+				return
+			}
+		} else if _, okS := m.TrackerSchemas[exactKey]; okS {
+			return
+		}
+	}
+	if m.trackerLoading == exactKey {
 		return
 	}
-	if m.trackerLoading == key {
-		return
-	}
-	m.trackerLoading = key
+	m.trackerLoading = exactKey
 	c := m.client
 	ctx, seq := m.trackerOpt.begin(m.ctx)
 	post := m.post
-	needMeta := m.fetchedMetaTrackers == nil || !m.fetchedMetaTrackers[key]
 	go func() {
-		fields := c.TrackerCustomFields(ctx, projectID, trackerID)
+		meta, fields := c.TrackerFormMeta(ctx, projectID, trackerID, preferredStatusID)
 		post(func() {
 			if m.trackerOpt.seq != seq || m.client != c {
 				return
@@ -1165,30 +1223,31 @@ func (m *Model) LoadTrackerFields(projectID, trackerID int) {
 			if m.TrackerFields == nil {
 				m.TrackerFields = make(map[string][]r.Ref)
 			}
-			m.TrackerFields[key] = fields
-		})
-		if len(fields) > 0 && needMeta {
-			if page, err := c.Search(ctx, r.Query{
-				Projects: []int{projectID},
-				Trackers: []int{trackerID},
-				Sort:     "updated_on:desc",
-				Limit:    1,
-			}, 0); err == nil && len(page.Rows) > 0 && page.Rows[0].ID > 0 {
-				sampleID := page.Rows[0].ID
-				if meta, merr := c.FetchIssuePageMeta(ctx, sampleID); merr == nil && len(meta.CustomFields) > 0 {
-					post(func() {
-						if m.client != c {
-							return
-						}
-						if m.fetchedMetaTrackers == nil {
-							m.fetchedMetaTrackers = make(map[string]bool)
-						}
-						m.fetchedMetaTrackers[key] = true
-						m.MergeCustomFieldDefs(meta.CustomFields)
-					})
-				}
+			if m.TrackerSchemas == nil {
+				m.TrackerSchemas = make(map[string]r.IssuePageMeta)
 			}
-		}
+			if len(fields) > 0 {
+				m.TrackerFields[baseKey] = fields
+			}
+			if len(meta.CustomFields) > 0 {
+				m.MergeCustomFieldDefs(meta.CustomFields)
+			}
+			if len(meta.CustomFields) > 0 || len(meta.CoreFields) > 0 || len(meta.AllowedStatuses) > 0 {
+				m.TrackerSchemas[exactKey] = meta
+				if preferredStatusID > 0 {
+					m.TrackerSchemas[baseKey] = meta
+				}
+				if meta.StatusID > 0 {
+					m.TrackerSchemas[m.trackerSchemaKey(projectID, trackerID, meta.StatusID)] = meta
+				}
+				if m.fetchedMetaTrackers == nil {
+					m.fetchedMetaTrackers = make(map[string]bool)
+				}
+				m.fetchedMetaTrackers[baseKey] = true
+			}
+			m.SyncNewIssueCustomFields()
+			m.SyncEditDraftSchemas()
+		})
 	}()
 }
 

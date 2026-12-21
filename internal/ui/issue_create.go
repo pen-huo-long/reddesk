@@ -76,7 +76,7 @@ func (m *model) newIssueView() {
 		return
 	}
 	if d.ProjectID == 0 && len(m.Catalog.Projects) > 0 {
-		m.SetNewIssueProject(m.Catalog.Projects[0].ID)
+		m.SetNewIssueProject(m.DefaultNewProjectID())
 	}
 	if d.TrackerID == 0 && len(m.Catalog.Trackers) > 0 {
 		m.SetNewIssueTracker(m.Catalog.Trackers[0].ID)
@@ -88,6 +88,9 @@ func (m *model) newIssueView() {
 		d.PriorityID = m.Catalog.Priorities[0].ID
 	}
 	m.SyncNewIssueCustomFields()
+	if m.newProjectExpanded == nil {
+		m.newProjectExpanded = make(map[int]bool)
+	}
 
 	if m.newPreviewState == nil {
 		m.newPreviewState = &tabViewState{tab: "详情", scrollOffset: make(map[string]float32), openAttachments: make(map[int]bool)}
@@ -120,14 +123,18 @@ func (m *model) newIssueView() {
 		v.Scroll().Basis(0).Grow(1).FillWidth().AlwaysScrollbars().PadRight(12).Gap(10).Children(func() {
 			v.Column().FillWidth().MaxWidth(1240).Gap(10).Children(func() {
 				// 顶部核心属性：项目、跟踪、状态、优先级
+				statusChoices := d.AllowedStatuses
+				if len(statusChoices) == 0 {
+					statusChoices = m.Catalog.Statuses
+				}
 				coreCells := []formGridCell{
 					{span: 1, render: func() {
 						components.Small("项目 *")
-						projID := d.ProjectID
-						selectRef("新建项目", &projID, m.Catalog.Projects, false, "选择项目", len(m.Catalog.Projects) == 0)
-						if projID != d.ProjectID {
-							m.SetNewIssueProject(projID)
-						}
+						m.projectPicker("新建项目", &m.newProjectOpen, &m.newProjectSearch, m.newProjectExpanded, d.ProjectID, m.Catalog.Projects, len(m.Catalog.Projects) == 0, func(projID int) {
+							if projID != d.ProjectID {
+								m.SetNewIssueProject(projID)
+							}
+						})
 					}},
 					{span: 1, render: func() {
 						components.Small("跟踪 *")
@@ -139,7 +146,7 @@ func (m *model) newIssueView() {
 					}},
 					{span: 1, render: func() {
 						components.Small("状态 *")
-						selectRef("新建状态", &d.StatusID, m.Catalog.Statuses, false, "选择状态", len(m.Catalog.Statuses) == 0)
+						selectRef("新建状态", &d.StatusID, statusChoices, false, "选择状态", len(statusChoices) == 0)
 					}},
 					{span: 1, render: func() {
 						components.Small("优先级 *")
@@ -155,71 +162,47 @@ func (m *model) newIssueView() {
 				})
 
 				// 描述（Textile 工具栏 + 编辑/预览/编辑+预览 + 剪贴板粘贴上传）
-				v.Column().FillWidth().Gap(4).Children(func() {
-					components.Small("描述")
-					m.richEditor(richEditorConfig{
-						ID:          "新建描述",
-						FieldLabel:  "新建描述",
-						Placeholder: "输入工单描述，支持 Textile 语法；可直接粘贴截图或文件上传…",
-						Text:        &d.Description,
-						Mode:        &d.DescMode,
-						Height:      132,
-						State:       m.newPreviewState,
-						Ctx:         editorCtx,
-						OnPasteFiles: func(paths []string) {
-							m.AddNewIssueFiles(paths)
-						},
-						OnPasteImage: func(filename string, data []byte) {
-							m.AddNewIssueBytes(filename, data)
-						},
+				if len(d.CoreFields) == 0 || d.CoreFields["description"] || d.Description != "" {
+					v.Column().FillWidth().Gap(4).Children(func() {
+						components.Small("描述")
+						m.richEditor(richEditorConfig{
+							ID:          "新建描述",
+							FieldLabel:  "新建描述",
+							Placeholder: "输入工单描述，支持 Textile 语法；可直接粘贴截图或文件上传…",
+							Text:        &d.Description,
+							Mode:        &d.DescMode,
+							Height:      132,
+							State:       m.newPreviewState,
+							Ctx:         editorCtx,
+							OnPasteFiles: func(paths []string) {
+								m.AddNewIssueFiles(paths)
+							},
+							OnPasteImage: func(filename string, data []byte) {
+								m.AddNewIssueBytes(filename, data)
+							},
+						})
 					})
+				}
+
+				m.renderGroupedAttributes(groupedAttrConfig{
+					prefix:         "新建",
+					cfPrefix:       "新建字段 ",
+					datePrefix:     "new",
+					cols:           cols,
+					assigneeOpen:   &m.newAssigneeOpen,
+					assigneeSearch: &m.newAssigneeSearch,
+					assigneeID:     &d.AssignedToID,
+					versionID:      &d.VersionID,
+					categoryID:     &d.CategoryID,
+					parentText:     &d.ParentText,
+					start:          &d.Start,
+					due:            &d.Due,
+					estimate:       &d.Estimate,
+					progress:       &d.Progress,
+					coreFields:     d.CoreFields,
+					requiredCore:   d.RequiredCore,
+					customFields:   d.CustomFields,
 				})
-
-				propCells := []formGridCell{
-					{span: 1, render: func() {
-						components.Small("指派给")
-						m.assigneePicker("新建", &m.newAssigneeOpen, &m.newAssigneeSearch, &d.AssignedToID, "", false)
-					}},
-					{span: 1, render: func() {
-						components.Small("目标版本")
-						selectRef("新建目标版本", &d.VersionID, m.ProjectCatalog.Versions, true, "无", false)
-					}},
-					{span: 1, render: func() {
-						components.Small("父任务")
-						v.TextField(&d.ParentText, "新建父任务", "父任务编号（可选）").FillWidth()
-					}},
-					{span: 1, render: func() {
-						components.Small("开始日期")
-						m.datePicker("new:start", "新建开始日期", &d.Start, "选择开始日期", true, false)
-					}},
-					{span: 1, render: func() {
-						components.Small("计划完成日期")
-						m.datePicker("new:due", "新建计划完成日期", &d.Due, "选择计划完成日期", true, false)
-					}},
-					{span: 1, render: func() {
-						components.Small("预期时间 (h:mm)")
-						v.TextField(&d.Estimate, "新建预期时间", "如 1:30 或 4").FillWidth()
-					}},
-					{span: 1, render: func() {
-						components.Small("% 完成")
-						percents := []int{0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100}
-						v.Select(&d.Progress, percents, func(p int) string {
-							return fmt.Sprintf("%d%%", p)
-						}).Label("新建完成度").FillWidth()
-					}},
-				}
-				if len(m.ProjectCatalog.Categories) > 0 {
-					propCells = append(propCells, formGridCell{span: 1, render: func() {
-						components.Small("类别")
-						selectRef("新建类别", &d.CategoryID, m.ProjectCatalog.Categories, true, "无", false)
-					}})
-				}
-				renderFormGrid(cols, propCells)
-
-				if len(d.CustomFields) > 0 {
-					v.Divider()
-					m.renderCustomFieldInputs("新建字段 ", d.CustomFields, cols)
-				}
 
 				components.Row(func() {
 					if components.Hand(components.LabelButton("添加附件", "添加新建附件").Outline().Disabled(d.Submitting)).Clicked() {

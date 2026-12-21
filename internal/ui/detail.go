@@ -16,6 +16,79 @@ import (
 	"reddesk/internal/workbench"
 )
 
+var (
+	detailRefreshIcon = gfx.Icon{ViewBox: 24, Stroke: 2.1, Cap: gfx.CapRound, Join: gfx.JoinRound, Commands: []gfx.PathCommand{
+		gfx.MoveTo(20, 12), gfx.QuadTo(20, 4, 12, 4), gfx.QuadTo(5.8, 4, 4.4, 9.2),
+		gfx.MoveTo(4, 12), gfx.QuadTo(4, 20, 12, 20), gfx.QuadTo(18.2, 20, 19.6, 14.8),
+		gfx.MoveTo(4.4, 5), gfx.LineTo(4.4, 9.2), gfx.LineTo(8.5, 9.2),
+		gfx.MoveTo(19.6, 19), gfx.LineTo(19.6, 14.8), gfx.LineTo(15.5, 14.8),
+	}}
+	detailExternalIcon = gfx.Icon{ViewBox: 24, Stroke: 2.1, Cap: gfx.CapRound, Join: gfx.JoinRound, Commands: []gfx.PathCommand{
+		gfx.MoveTo(14, 4), gfx.LineTo(20, 4), gfx.LineTo(20, 10),
+		gfx.MoveTo(20, 4), gfx.LineTo(10, 14),
+		gfx.MoveTo(17, 13), gfx.LineTo(17, 19), gfx.QuadTo(17, 20, 16, 20),
+		gfx.LineTo(5, 20), gfx.QuadTo(4, 20, 4, 19), gfx.LineTo(4, 8), gfx.QuadTo(4, 7, 5, 7), gfx.LineTo(11, 7),
+	}}
+	detailEditIcon = gfx.Icon{ViewBox: 24, Stroke: 2, Cap: gfx.CapRound, Join: gfx.JoinRound, Commands: []gfx.PathCommand{
+		gfx.MoveTo(4, 20), gfx.LineTo(5, 15.5), gfx.LineTo(16.2, 4.3), gfx.LineTo(19.7, 7.8), gfx.LineTo(8.5, 19), gfx.ClosePath(),
+		gfx.MoveTo(14, 6.5), gfx.LineTo(17.5, 10),
+	}}
+	detailClockIcon = gfx.Icon{ViewBox: 24, Stroke: 2, Cap: gfx.CapRound, Join: gfx.JoinRound, Commands: []gfx.PathCommand{
+		gfx.MoveTo(12, 3.5), gfx.QuadTo(20.5, 3.5, 20.5, 12), gfx.QuadTo(20.5, 20.5, 12, 20.5),
+		gfx.QuadTo(3.5, 20.5, 3.5, 12), gfx.QuadTo(3.5, 3.5, 12, 3.5),
+		gfx.MoveTo(12, 7.5), gfx.LineTo(12, 12), gfx.LineTo(15.5, 14),
+	}}
+	detailCommentIcon = gfx.Icon{ViewBox: 24, Stroke: 2, Cap: gfx.CapRound, Join: gfx.JoinRound, Commands: []gfx.PathCommand{
+		gfx.MoveTo(4, 6), gfx.QuadTo(4, 4.5, 5.5, 4.5), gfx.LineTo(18.5, 4.5), gfx.QuadTo(20, 4.5, 20, 6),
+		gfx.LineTo(20, 15), gfx.QuadTo(20, 16.5, 18.5, 16.5), gfx.LineTo(9, 16.5),
+		gfx.LineTo(4.5, 20), gfx.LineTo(4.5, 16.5), gfx.LineTo(4, 15), gfx.ClosePath(),
+	}}
+)
+
+func detailIconAction(icon gfx.Icon, label string, disabled bool) v.Box {
+	b := v.ButtonBase(label).Size(30, 30).Radius(6).Disabled(disabled).Tooltip(label)
+	return components.Hoverable(b, theme.Hover, theme.Press).Children(func() {
+		v.Row().Fill().Items(v.Center).Justify(v.Center).Children(func() {
+			color := theme.InkMuted
+			if disabled {
+				color = theme.Border
+			}
+			v.Icon(icon).Size(16, 16).Color(color)
+		})
+	})
+}
+
+func detailIconTextAction(icon gfx.Icon, text, label string, primary bool) v.Box {
+	bg := theme.White
+	border := theme.Border
+	fg := theme.InkMuted
+	hoverBg := theme.Hover
+	pressBg := theme.Press
+	if primary {
+		bg = theme.Accent
+		border = theme.Accent
+		fg = theme.White
+		hoverBg = theme.Accent
+		pressBg = theme.Accent
+	}
+	b := v.ButtonBase(label).Height(30).PadX(10).Radius(6).Background(bg).Border(1, border)
+	return components.Hoverable(b, hoverBg, pressBg).Children(func() {
+		v.Row().FillHeight().Items(v.Center).Gap(5).Children(func() {
+			v.Icon(icon).Size(14, 14).Color(fg)
+			v.Text(text).FontSize(13).Color(fg)
+		})
+	})
+}
+
+func clearNoteHighlight(state *tabViewState) {
+	if state == nil {
+		return
+	}
+	state.highlightNote = 0
+	state.pinNote = false
+	state.pinNoteHasApplied = false
+}
+
 func date(s string) string {
 	if t, e := time.Parse(time.RFC3339, s); e == nil {
 		return t.Local().Format("2006-01-02 15:04")
@@ -528,6 +601,9 @@ func (m *model) contentView(tab *workbench.Tab) {
 		state.read = reading{ctx: tab.DetailContext, docs: make(map[string]*richDocument), previews: make(map[int]*preview), slots: make(chan struct{}, 2)}
 	}
 	if m.lastContentKey != tab.Key {
+		if prev := m.views[m.lastContentKey]; prev != nil {
+			clearNoteHighlight(prev)
+		}
 		m.lastContentKey = tab.Key
 		scrollKey := "统一"
 		if tab.Kind == workbench.TabWiki {
@@ -558,23 +634,30 @@ func (m *model) contentView(tab *workbench.Tab) {
 				breadcrumb = "Wiki    /    " + tab.Row.Project + " / " + tab.Row.Wiki
 			}
 			v.Text(breadcrumb).Color(theme.Accent).Bold().Ellipsis().Grow(1)
-			if components.Hand(v.Button("刷新").Ghost().Disabled(tab.Loading)).Clicked() {
+			if detailIconAction(detailRefreshIcon, "刷新", tab.Loading).Clicked() {
+				clearNoteHighlight(state)
 				m.ReloadTab(tab.Key)
 			}
 			if target := m.TabWebURL(tab); target != "" {
-				if components.Secondary("浏览器打开") {
+				if detailIconAction(detailExternalIcon, "浏览器打开", false).Clicked() {
+					clearNoteHighlight(state)
 					m.openExternal(target)
+				}
+			}
+			if tab.Wiki.Title != "" {
+				wikiEditOpen := m.WikiDraft(tab.Key).Open
+				if detailIconTextAction(detailEditIcon, "编辑", "编辑 Wiki", wikiEditOpen).Clicked() {
+					if wikiEditOpen {
+						m.HideWikiEdit(tab.Key)
+					} else {
+						m.OpenWikiEdit(tab)
+					}
 				}
 			}
 			if tab.Issue.ID > 0 {
 				editOpen := m.EditDraft(tab.Issue.ID).Open
-				editBtn := components.LabelButton("编辑", "编辑工单")
-				if editOpen {
-					editBtn = editBtn.Primary()
-				} else {
-					editBtn = editBtn.Outline()
-				}
-				if components.Hand(editBtn).Clicked() {
+				if detailIconTextAction(detailEditIcon, "编辑", "编辑工单", editOpen).Clicked() {
+					clearNoteHighlight(state)
 					if editOpen {
 						m.HideIssueEdit(tab.Issue.ID)
 					} else {
@@ -583,13 +666,8 @@ func (m *model) contentView(tab *workbench.Tab) {
 					}
 				}
 				timeOpen := m.TimeDraft(tab.Issue.ID).Open
-				timeBtn := components.LabelButton("登记工时", "登记工时")
-				if timeOpen {
-					timeBtn = timeBtn.Primary()
-				} else {
-					timeBtn = timeBtn.Outline()
-				}
-				if components.Hand(timeBtn).Clicked() {
+				if detailIconTextAction(detailClockIcon, "登记工时", "登记工时", timeOpen).Clicked() {
+					clearNoteHighlight(state)
 					if timeOpen {
 						m.CloseTimeEntry(tab.Issue.ID)
 					} else {
@@ -598,16 +676,13 @@ func (m *model) contentView(tab *workbench.Tab) {
 						m.OpenTimeEntry(tab.Issue)
 					}
 				}
-				if components.Hand(components.LabelButton("写评论", "写评论").Outline()).Clicked() {
+				if detailIconTextAction(detailCommentIcon, "评论", "写评论", false).Clicked() {
+					clearNoteHighlight(state)
 					// 在编辑界面点击写评论：保留编辑草稿并跳到页面底部展开评论输入区
 					m.HideIssueEdit(tab.Issue.ID)
 					m.CloseTimeEntry(tab.Issue.ID)
 					state.commentComposerOpen = true
 					state.scrollToBottom = 3
-				}
-				if components.Hand(components.LabelButton("建子任务", "建子任务").Outline()).Clicked() {
-					m.HideIssueEdit(tab.Issue.ID)
-					m.OpenNewIssue(&tab.Issue)
 				}
 			}
 			v.Checkbox(&state.raw, "原文")
@@ -638,6 +713,10 @@ func (m *model) contentView(tab *workbench.Tab) {
 		}
 		rctx := m.richContextFor(tab)
 		if w := tab.Wiki; w.Title != "" {
+			if m.WikiDraft(tab.Key).Open {
+				m.wikiEditPanel(tab)
+				return
+			}
 			v.TextSelectionArea(&state.headerSelection).FillWidth().Gap(6).Children(func() {
 				v.Wrap(w.Title).FontSize(23).Bold().FillWidth()
 				components.Small(fmt.Sprintf("版本 %d    ·    %s    ·    %s", w.Version, w.Author.Name, date(w.Updated)))
@@ -646,6 +725,27 @@ func (m *model) contentView(tab *workbench.Tab) {
 			v.Key(tab.Key)
 			scroll := v.Scroll().Basis(0).Grow(1).FillWidth().AlwaysScrollbars().PadRight(12)
 			m.bindTabScroll(scroll, state, "Wiki", !tab.Loading)
+			if pst := scroll.ScrollState(); pst != nil {
+				state.activeScrollOffset = pst.Offset
+				if state.jumpToHeadingFrames > 0 && state.jumpToHeading != "" {
+					if off, ok := lookupHeadingOffset(state.headingOffsets, state.jumpToHeading); ok {
+						target := min(max(off-12, 0), pst.Max())
+						pst.ScrollTo(target)
+						state.scrollOffset["Wiki"] = target
+					}
+					state.jumpToHeadingFrames--
+					if state.jumpToHeadingFrames == 0 {
+						state.jumpToHeading = ""
+					}
+				}
+			}
+			scroll.Draw(func(d *v.DrawContext) {
+				state.scrollTopY = d.Rect.Y
+				state.activeScrollTopY = d.Rect.Y
+				if state.jumpToHeadingFrames > 0 {
+					d.Frame.RequestRelayout()
+				}
+			})
 			scroll.Children(func() {
 				v.TextSelectionArea(&state.selection).FillWidth().Children(func() {
 					m.rich(state, "Wiki", w.Text, rctx, w.Attachments)
@@ -692,7 +792,9 @@ func (m *model) contentView(tab *workbench.Tab) {
 		if tab.PendingNote > 0 {
 			state.targetNote = tab.PendingNote
 			state.highlightNote = tab.PendingNote
-			state.jumpToNote = 4
+			state.jumpToNote = 6
+			state.pinNote = true
+			state.pinNoteHasApplied = false
 			state.jumpToComments = 0
 			state.scrollToBottom = 0
 			state.noteTopY = 0
@@ -709,6 +811,7 @@ func (m *model) contentView(tab *workbench.Tab) {
 		components.Row(func() {
 			detailBtn := components.LabelButton("详情", "跳转详情").Ghost().Height(28).PadX(10)
 			if components.Hand(detailBtn).Clicked() {
+				clearNoteHighlight(state)
 				state.jumpToComments = 0
 				state.jumpToNote = 0
 				state.scrollToBottom = 0
@@ -721,6 +824,7 @@ func (m *model) contentView(tab *workbench.Tab) {
 				cLabel = fmt.Sprintf("评论  %d", activityCount)
 			}
 			if components.Hand(components.LabelButton(cLabel, "跳转评论").Ghost().Height(28).PadX(10)).Clicked() {
+				clearNoteHighlight(state)
 				state.jumpToNote = 0
 				state.jumpToComments = 3
 			}
@@ -731,6 +835,7 @@ func (m *model) contentView(tab *workbench.Tab) {
 		scroll := v.Scroll().Basis(0).Grow(1).FillWidth().AlwaysScrollbars().PadRight(12)
 		m.bindTabScroll(scroll, state, "统一", !tab.Loading)
 		if pst := scroll.ScrollState(); pst != nil {
+			state.activeScrollOffset = pst.Offset
 			if pst.Offset != state.lastUnifiedScroll {
 				diff := pst.Offset - state.lastUnifiedScroll
 				if diff < 0 {
@@ -743,6 +848,22 @@ func (m *model) contentView(tab *workbench.Tab) {
 						doc.hoverTarget = gfx.ID{}
 					}
 				}
+				// 非自动定位期间，用户滚动页面超过阈值即取消 note 高亮与锚定
+				if state.jumpToNote == 0 && state.scrollToBottom == 0 && state.jumpToComments == 0 && state.jumpToHeadingFrames == 0 {
+					if state.highlightNote > 0 || state.pinNote {
+						refOff := state.lastUnifiedScroll
+						if state.pinNoteHasApplied {
+							refOff = state.pinNoteApplied
+						}
+						pd := pst.Offset - refOff
+						if pd < 0 {
+							pd = -pd
+						}
+						if pd > 12 {
+							clearNoteHighlight(state)
+						}
+					}
+				}
 				state.lastUnifiedScroll = pst.Offset
 			}
 			if state.scrollToBottom > 0 {
@@ -750,6 +871,7 @@ func (m *model) contentView(tab *workbench.Tab) {
 					target := pst.Max()
 					pst.ScrollTo(target)
 					state.scrollOffset["统一"] = target
+					state.lastUnifiedScroll = target
 				}
 				state.scrollToBottom--
 			} else if state.jumpToNote > 0 {
@@ -757,20 +879,36 @@ func (m *model) contentView(tab *workbench.Tab) {
 					target := min(max(state.noteOffset-12, 0), pst.Max())
 					pst.ScrollTo(target)
 					state.scrollOffset["统一"] = target
+					state.lastUnifiedScroll = target
+					state.pinNoteApplied = target
+					state.pinNoteHasApplied = true
 				}
 				state.jumpToNote--
+			} else if state.jumpToHeadingFrames > 0 && state.jumpToHeading != "" {
+				if off, ok := lookupHeadingOffset(state.headingOffsets, state.jumpToHeading); ok {
+					target := min(max(off-12, 0), pst.Max())
+					pst.ScrollTo(target)
+					state.scrollOffset["统一"] = target
+					state.lastUnifiedScroll = target
+				}
+				state.jumpToHeadingFrames--
+				if state.jumpToHeadingFrames == 0 {
+					state.jumpToHeading = ""
+				}
 			} else if state.jumpToComments > 0 {
 				if state.commentsOffset >= 0 && state.commentsTopY > 0 {
 					target := min(max(state.commentsOffset-8, 0), pst.Max())
 					pst.ScrollTo(target)
 					state.scrollOffset["统一"] = target
+					state.lastUnifiedScroll = target
 				}
 				state.jumpToComments--
 			}
 		}
 		scroll.Draw(func(d *v.DrawContext) {
 			state.scrollTopY = d.Rect.Y
-			if state.scrollToBottom > 0 || state.jumpToComments > 0 || state.jumpToNote > 0 {
+			state.activeScrollTopY = d.Rect.Y
+			if state.scrollToBottom > 0 || state.jumpToComments > 0 || state.jumpToNote > 0 || state.jumpToHeadingFrames > 0 {
 				d.Frame.RequestRelayout()
 			}
 		})
@@ -1170,6 +1308,7 @@ func (m *model) checklistsSection(state *tabViewState, x *r.Issue) {
 				})
 			})
 			if btn.Clicked() && item.ID > 0 {
+				clearNoteHighlight(state)
 				m.ToggleChecklist(x.ID, item.ID, !item.Done)
 			}
 		}
@@ -1394,6 +1533,7 @@ func (m *model) historyList(scroll v.Box, state *tabViewState, x *r.Issue, rctx 
 				v.Wrap(label).Bold().Color(theme.Accent).Basis(0).Grow(1)
 				if hasNote {
 					if components.Hand(components.LabelButton("引用", fmt.Sprintf("引用评论 %d", j.ID)).Ghost()).Clicked() {
+						clearNoteHighlight(state)
 						m.QuoteJournal(x.ID, j.User.Name, j.Notes)
 						state.commentComposerOpen = true
 						state.scrollToBottom = 3

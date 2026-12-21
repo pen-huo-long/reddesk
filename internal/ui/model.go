@@ -52,9 +52,18 @@ type tabViewState struct {
 	targetNote          int
 	jumpToNote          int
 	highlightNote       int
+	pinNote             bool
+	pinNoteApplied      float32
+	pinNoteHasApplied   bool
 	noteTopY            float32
 	noteOffset          float32
 	lastUnifiedScroll   float32
+	headingOffsets      map[string]float32
+	jumpToHeading       string
+	jumpToHeadingFrames int
+	openCollapses       map[string]bool
+	activeScrollTopY    float32
+	activeScrollOffset  float32
 }
 
 type model struct {
@@ -103,6 +112,9 @@ type model struct {
 	editAssigneeSearch   string
 	newAssigneeOpen      bool
 	newAssigneeSearch    string
+	newProjectOpen       bool
+	newProjectSearch     string
+	newProjectExpanded   map[int]bool
 	datePickers          map[string]*datePickerState
 	editorStates         map[string]*editorSyncState
 	editorHeights        map[string]float32
@@ -127,18 +139,19 @@ func Run(base, key string, fixture *r.Client) error {
 func config(ctx context.Context, base, key string, fixture *r.Client) app.Config {
 	delivery := &app.Delivery{}
 	m := &model{
-		Model:           workbench.New(ctx, delivery.Post, base, key, fixture),
-		auto:            key != "" || fixture != nil,
-		strip:           newTabStrip(),
-		grid:            newDashboardGrid(),
-		views:           make(map[string]*tabViewState),
-		searchCat:       "issues",
-		searchScrollY:   make(map[string]float32),
-		pendingSearchY:  make(map[string]float32),
-		datePickers:     make(map[string]*datePickerState),
-		editorStates:    make(map[string]*editorSyncState),
-		editorHeights:   make(map[string]float32),
-		newPreviewState: &tabViewState{tab: "详情", scrollOffset: make(map[string]float32), openAttachments: make(map[int]bool)},
+		Model:              workbench.New(ctx, delivery.Post, base, key, fixture),
+		auto:               key != "" || fixture != nil,
+		strip:              newTabStrip(),
+		grid:               newDashboardGrid(),
+		views:              make(map[string]*tabViewState),
+		searchCat:          "issues",
+		searchScrollY:      make(map[string]float32),
+		pendingSearchY:     make(map[string]float32),
+		datePickers:        make(map[string]*datePickerState),
+		editorStates:       make(map[string]*editorSyncState),
+		editorHeights:      make(map[string]float32),
+		newProjectExpanded: make(map[int]bool),
+		newPreviewState:    &tabViewState{tab: "详情", scrollOffset: make(map[string]float32), openAttachments: make(map[int]bool)},
 	}
 	if base == "" && key == "" && fixture == nil {
 		m.restore = true
@@ -201,6 +214,12 @@ func (m *model) viewState(key string) *tabViewState {
 		}
 		if st.openAttachments == nil {
 			st.openAttachments = make(map[int]bool)
+		}
+		if st.headingOffsets == nil {
+			st.headingOffsets = make(map[string]float32)
+		}
+		if st.openCollapses == nil {
+			st.openCollapses = make(map[string]bool)
 		}
 	}
 	return st

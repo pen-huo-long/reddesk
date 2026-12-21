@@ -227,7 +227,13 @@ func updatedLabel(v string) string {
 }
 
 func sortLabel(v string) string {
+	return sortLabelWithQuery(v, false)
+}
+
+func sortLabelWithQuery(v string, hasText bool) string {
 	switch v {
+	case "updated_on:desc,id:desc":
+		return "最近更新"
 	case "created_on:desc,id:desc":
 		return "最近创建"
 	case "priority:desc,updated_on:desc":
@@ -237,6 +243,9 @@ func sortLabel(v string) string {
 	case "id:desc":
 		return "编号最新"
 	default:
+		if hasText {
+			return "按相关度"
+		}
 		return "最近更新"
 	}
 }
@@ -418,7 +427,10 @@ func (m *model) filters() {
 					})
 					components.Row(func() {
 						v.Text("排序").Width(64).Shrink(0)
-						v.Select(&q.Sort, []string{"", "created_on:desc,id:desc", "priority:desc,updated_on:desc", "due_date:asc,id:desc", "id:desc"}, sortLabel).Basis(0).Grow(1)
+						hasText := strings.TrimSpace(q.Text) != ""
+						v.Select(&q.Sort, []string{"", "updated_on:desc,id:desc", "created_on:desc,id:desc", "priority:desc,updated_on:desc", "due_date:asc,id:desc", "id:desc"}, func(s string) string {
+							return sortLabelWithQuery(s, hasText)
+						}).Basis(0).Grow(1)
 					})
 					if len(q.Projects) == 1 && m.ProjectCatalogID == q.Projects[0] {
 						if len(m.ProjectCatalog.Versions) > 0 {

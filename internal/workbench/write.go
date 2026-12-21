@@ -173,7 +173,7 @@ func parseFieldInputValue(f CustomFieldInput) any {
 	return out
 }
 
-func buildCustomFieldInputs(refs []r.Ref, defs map[int]r.CustomFieldDef) []CustomFieldInput {
+func buildCustomFieldInputs(refs []r.Ref, defs map[int]r.CustomFieldDef, schema *r.IssuePageMeta) []CustomFieldInput {
 	out := make([]CustomFieldInput, 0, len(refs))
 	for _, f := range refs {
 		if f.ID <= 0 && strings.TrimSpace(f.Name) == "" {
@@ -194,9 +194,29 @@ func buildCustomFieldInputs(refs []r.Ref, defs map[int]r.CustomFieldDef) []Custo
 			item.Format = def.Format
 			item.PossibleValues = slices.Clone(def.PossibleValues)
 			item.Options = slices.Clone(def.Options)
-			item.Required = def.Required
 			if def.Multiple {
 				item.Multiple = true
+			}
+		}
+		// 仅使用当前表单对应的 schema 必填标记，防止跨 tracker 污染
+		if schema != nil && len(schema.CustomFields) > 0 {
+			if sd, ok := schema.CustomFields[f.ID]; ok {
+				if item.Name == "" && sd.Name != "" {
+					item.Name = sd.Name
+				}
+				if item.Format == "" && sd.Format != "" {
+					item.Format = sd.Format
+				}
+				if len(item.Options) == 0 && len(sd.Options) > 0 {
+					item.Options = slices.Clone(sd.Options)
+				}
+				if len(item.PossibleValues) == 0 && len(sd.PossibleValues) > 0 {
+					item.PossibleValues = slices.Clone(sd.PossibleValues)
+				}
+				if sd.Multiple {
+					item.Multiple = true
+				}
+				item.Required = sd.Required
 			}
 		}
 		out = append(out, item)
@@ -555,31 +575,35 @@ func (m *Model) SubmitComment(issueID int) {
 // ── 工单编辑草稿（Diff + 并发冲突检测 + 动态自定义字段） ─────────────────────────
 
 type IssueEditDraft struct {
-	Open         bool
-	Base         r.Issue
-	Subject      string
-	Description  string
-	StatusID     int
-	TrackerID    int
-	PriorityID   int
-	AssignedToID int
-	AssigneeName string
-	VersionID    int
-	CategoryID   int
-	ParentID     string
-	Progress     int
-	Start        string
-	Due          string
-	Estimate     string
-	CustomFields []CustomFieldInput
-	Notes        string
-	PrivateNotes bool
-	DescMode     string
-	NotesMode    string
-	Attachments  []DraftAttachment
-	Submitting   bool
-	Err          string
-	Conflict     *r.ConflictError
+	Open            bool
+	Base            r.Issue
+	Subject         string
+	Description     string
+	StatusID        int
+	TrackerID       int
+	PriorityID      int
+	AssignedToID    int
+	AssigneeName    string
+	VersionID       int
+	CategoryID      int
+	ParentID        string
+	Progress        int
+	Start           string
+	Due             string
+	Estimate        string
+	CustomFields    []CustomFieldInput
+	AllowedStatuses []r.Ref
+	CoreFields      map[string]bool
+	RequiredCore    map[string]bool
+	SchemaKey       string
+	Notes           string
+	PrivateNotes    bool
+	DescMode        string
+	NotesMode       string
+	Attachments     []DraftAttachment
+	Submitting      bool
+	Err             string
+	Conflict        *r.ConflictError
 }
 
 func (d *IssueEditDraft) Uploading() bool {
@@ -608,7 +632,7 @@ func (m *Model) EditDraft(issueID int) *IssueEditDraft {
 	return d
 }
 
-func resetEditFields(d *IssueEditDraft, issue r.Issue, cfDefs map[int]r.CustomFieldDef) {
+func resetEditFields(d *IssueEditDraft, issue r.Issue, cfDefs map[int]r.CustomFieldDef, schema *r.IssuePageMeta) {
 	est := ""
 	if issue.Estimate != nil {
 		est = strconv.FormatFloat(*issue.Estimate, 'f', -1, 64)
@@ -632,9 +656,44 @@ func resetEditFields(d *IssueEditDraft, issue r.Issue, cfDefs map[int]r.CustomFi
 	d.Start = issue.Start
 	d.Due = issue.Due
 	d.Estimate = est
-	d.CustomFields = buildCustomFieldInputs(issue.Fields, cfDefs)
+	d.AllowedStatuses = slices.Clone(issue.Allowed)
+	if schema != nil && len(schema.AllowedStatuses) > 0 && len(d.AllowedStatuses) == 0 {
+		d.AllowedStatuses = slices.Clone(schema.AllowedStatuses)
+	}
+	d.CoreFields = nil
+	d.RequiredCore = nil
+	if schema != nil {
+		if len(schema.CoreFields) > 0 {
+			d.CoreFields = schema.CoreFields
+		}
+		if len(schema.RequiredCore) > 0 {
+			d.RequiredCore = schema.RequiredCore
+		}
+	}
+	d.SchemaKey = ""
+	d.CustomFields = buildCustomFieldInputs(issue.Fields, cfDefs, schema)
 	d.Err = ""
 	d.Conflict = nil
+}
+
+func (m *Model) schemaForEditDraft(d *IssueEditDraft) (*r.IssuePageMeta, string) {
+	if d == nil || d.Base.ID <= 0 {
+		return nil, ""
+	}
+	if d.TrackerID == d.Base.Tracker.ID {
+		if sc, ok := m.IssueSchemas[d.Base.ID]; ok && (len(sc.CustomFields) > 0 || len(sc.CoreFields) > 0) {
+			return &sc, "issue:" + strconv.Itoa(d.Base.ID)
+		}
+	}
+	exact := m.trackerSchemaKey(d.Base.Project.ID, d.TrackerID, d.StatusID)
+	if sc, ok := m.TrackerSchemas[exact]; ok && (len(sc.CustomFields) > 0 || len(sc.CoreFields) > 0 || len(sc.AllowedStatuses) > 0) {
+		return &sc, exact
+	}
+	base := m.TrackerFieldKey(d.Base.Project.ID, d.TrackerID)
+	if sc, ok := m.TrackerSchemas[base]; ok && (len(sc.CustomFields) > 0 || len(sc.CoreFields) > 0 || len(sc.AllowedStatuses) > 0) {
+		return &sc, base
+	}
+	return nil, ""
 }
 
 func (m *Model) OpenIssueEdit(issue r.Issue) {
@@ -642,18 +701,144 @@ func (m *Model) OpenIssueEdit(issue r.Issue) {
 		return
 	}
 	d := m.EditDraft(issue.ID)
+	var scPtr *r.IssuePageMeta
+	if sc, ok := m.IssueSchemas[issue.ID]; ok {
+		scPtr = &sc
+	}
 	if !d.Open && d.Base.ID != issue.ID {
 		*d = IssueEditDraft{Open: true, DescMode: "edit", NotesMode: "edit"}
-		resetEditFields(d, issue, m.Catalog.CustomFields)
+		resetEditFields(d, issue, m.Catalog.CustomFields, scPtr)
 	} else {
 		d.Open = true
 		if len(d.CustomFields) == 0 && len(issue.Fields) > 0 {
-			d.CustomFields = buildCustomFieldInputs(issue.Fields, m.Catalog.CustomFields)
+			d.CustomFields = buildCustomFieldInputs(issue.Fields, m.Catalog.CustomFields, scPtr)
 		}
 	}
 	if issue.Project.ID > 0 {
 		m.LoadProjectOptions(issue.Project.ID)
 	}
+	m.EnsureIssuePageMeta(issue.ID, issue.Project.ID, issue.Tracker.ID, false)
+	m.SyncEditDraftSchemas()
+}
+
+// SetEditIssueTracker 在编辑工单时切换跟踪类型，动态刷新下方自定义字段、必填项与允许状态。
+func (m *Model) SetEditIssueTracker(issueID, trackerID int) {
+	d := m.EditDrafts[issueID]
+	if d == nil || trackerID <= 0 || d.TrackerID == trackerID {
+		return
+	}
+	d.TrackerID = trackerID
+	d.SchemaKey = ""
+	if d.Base.Project.ID > 0 {
+		m.LoadTrackerSchema(d.Base.Project.ID, trackerID, d.StatusID)
+	}
+	m.syncSingleEditDraftSchema(d)
+}
+
+func (m *Model) SyncEditDraftSchemas() {
+	for _, d := range m.EditDrafts {
+		if d != nil && d.Open && d.Base.ID > 0 {
+			m.syncSingleEditDraftSchema(d)
+		}
+	}
+}
+
+func (m *Model) syncSingleEditDraftSchema(d *IssueEditDraft) {
+	if d == nil || d.Base.ID <= 0 {
+		return
+	}
+	sc, scKey := m.schemaForEditDraft(d)
+	if sc != nil {
+		if len(sc.CoreFields) > 0 {
+			d.CoreFields = sc.CoreFields
+		}
+		if len(sc.RequiredCore) > 0 {
+			d.RequiredCore = sc.RequiredCore
+		}
+	}
+	// 同跟踪类型：仅原位同步字段必填标记/选项/类型
+	if d.TrackerID == d.Base.Tracker.ID {
+		if len(d.AllowedStatuses) == 0 {
+			if len(d.Base.Allowed) > 0 {
+				d.AllowedStatuses = slices.Clone(d.Base.Allowed)
+			} else if sc != nil && len(sc.AllowedStatuses) > 0 {
+				d.AllowedStatuses = slices.Clone(sc.AllowedStatuses)
+			}
+		}
+		if sc == nil || d.SchemaKey == scKey {
+			return
+		}
+		d.CustomFields = buildCustomFieldInputs(refsWithDraftValues(d.Base.Fields, d.CustomFields), m.Catalog.CustomFields, sc)
+		// 恢复 OrigValue 为工单原始值，避免误判变更
+		origByID := make(map[int]string, len(d.Base.Fields))
+		for _, f := range d.Base.Fields {
+			origByID[f.ID] = formatFieldValue(f.Value)
+		}
+		for i := range d.CustomFields {
+			d.CustomFields[i].OrigValue = origByID[d.CustomFields[i].ID]
+		}
+		d.SchemaKey = scKey
+		return
+	}
+
+	// 已切换为其他跟踪类型：按目标 tracker 的字段清单重建，保留当前已输入的值
+	baseKey := m.TrackerFieldKey(d.Base.Project.ID, d.TrackerID)
+	tf, hasTF := m.TrackerFields[baseKey]
+	if !hasTF || len(tf) == 0 {
+		return
+	}
+	if sc != nil && len(sc.AllowedStatuses) > 0 {
+		d.AllowedStatuses = slices.Clone(sc.AllowedStatuses)
+		if !slices.ContainsFunc(d.AllowedStatuses, func(st r.Ref) bool { return st.ID == d.StatusID }) {
+			d.StatusID = d.AllowedStatuses[0].ID
+		}
+	}
+	targetTag := baseKey + ":" + scKey + ":" + strconv.Itoa(len(tf))
+	if d.SchemaKey == targetTag {
+		return
+	}
+	curByID := make(map[int]string, len(d.CustomFields))
+	for _, old := range d.CustomFields {
+		if old.ID > 0 {
+			curByID[old.ID] = old.Value
+		}
+	}
+	origByID := make(map[int]string, len(d.Base.Fields))
+	for _, f := range d.Base.Fields {
+		if f.ID > 0 {
+			origByID[f.ID] = formatFieldValue(f.Value)
+		}
+	}
+	next := buildCustomFieldInputs(tf, m.Catalog.CustomFields, sc)
+	for i := range next {
+		id := next[i].ID
+		if v, ok := curByID[id]; ok {
+			next[i].Value = v
+		} else if v, ok := origByID[id]; ok {
+			next[i].Value = v
+		}
+		next[i].OrigValue = origByID[id]
+	}
+	d.CustomFields = next
+	d.SchemaKey = targetTag
+}
+
+func refsWithDraftValues(orig []r.Ref, cur []CustomFieldInput) []r.Ref {
+	curMap := make(map[int]string, len(cur))
+	for _, c := range cur {
+		if c.ID > 0 {
+			curMap[c.ID] = c.Value
+		}
+	}
+	out := make([]r.Ref, len(orig))
+	for i, f := range orig {
+		cp := f
+		if v, ok := curMap[f.ID]; ok {
+			cp.Value = v
+		}
+		out[i] = cp
+	}
+	return out
 }
 
 func (m *Model) HideIssueEdit(issueID int) {
@@ -782,7 +967,7 @@ func BuildIssuePatch(d *IssueEditDraft) (r.IssuePatch, bool, error) {
 		p.Description = &desc
 		changed = true
 	}
-	if len(d.Base.Allowed) > 0 && d.StatusID > 0 && d.StatusID != d.Base.Status.ID {
+	if (len(d.Base.Allowed) > 0 || len(d.AllowedStatuses) > 0) && d.StatusID > 0 && d.StatusID != d.Base.Status.ID {
 		v := d.StatusID
 		p.StatusID = &v
 		changed = true
@@ -956,7 +1141,11 @@ func (m *Model) AcceptConflictRefresh(issueID int) {
 	if d == nil || d.Conflict == nil {
 		return
 	}
-	resetEditFields(d, d.Conflict.Issue, m.Catalog.CustomFields)
+	var scPtr *r.IssuePageMeta
+	if sc, ok := m.IssueSchemas[issueID]; ok {
+		scPtr = &sc
+	}
+	resetEditFields(d, d.Conflict.Issue, m.Catalog.CustomFields, scPtr)
 	d.Notes = ""
 	d.PrivateNotes = false
 	d.Attachments = nil
@@ -1098,6 +1287,9 @@ type NewIssueDraft struct {
 	Estimate        string
 	CustomFields    []CustomFieldInput
 	CustomFieldsKey string
+	AllowedStatuses []r.Ref
+	CoreFields      map[string]bool
+	RequiredCore    map[string]bool
 	Private         bool
 	Attachments     []DraftAttachment
 	Submitting      bool
@@ -1111,6 +1303,79 @@ func (d *NewIssueDraft) Uploading() bool {
 	return hasUploading(d.Attachments)
 }
 
+// DefaultNewProjectID 按“上次新建 → 待办高频项目（优先一级）→ 当前工单项目 → 首个一级项目”推断默认项目，
+// 不在代码中硬编码任何真实项目名。
+func (m *Model) DefaultNewProjectID() int {
+	findByID := func(id int) bool {
+		if id <= 0 {
+			return false
+		}
+		for _, p := range m.Catalog.Projects {
+			if p.ID == id {
+				return true
+			}
+		}
+		return false
+	}
+	if findByID(m.LastNewProjectID) {
+		return m.LastNewProjectID
+	}
+	if len(m.Catalog.Projects) > 0 {
+		counts := make(map[string]int)
+		for _, ws := range m.WidgetStates {
+			if ws == nil {
+				continue
+			}
+			for _, row := range ws.Rows {
+				if name := strings.TrimSpace(row.Project); name != "" {
+					counts[name]++
+				}
+			}
+		}
+		bestID, bestCount, bestRoot := 0, 0, false
+		for _, p := range m.Catalog.Projects {
+			cnt := counts[strings.TrimSpace(p.Name)]
+			if cnt <= 0 {
+				continue
+			}
+			isRoot := p.Parent == nil || p.Parent.ID <= 0
+			if cnt > bestCount || (cnt == bestCount && isRoot && !bestRoot) {
+				bestID = p.ID
+				bestCount = cnt
+				bestRoot = isRoot
+			}
+		}
+		if bestID > 0 {
+			return bestID
+		}
+	}
+	if t := m.ActiveTab(); t != nil && t.Issue.Project.ID > 0 && findByID(t.Issue.Project.ID) {
+		return t.Issue.Project.ID
+	}
+	for _, p := range m.Catalog.Projects {
+		if p.Parent == nil || p.Parent.ID <= 0 {
+			return p.ID
+		}
+	}
+	if len(m.Catalog.Projects) > 0 {
+		return m.Catalog.Projects[0].ID
+	}
+	return 0
+}
+
+func (m *Model) defaultNewStatusID() int {
+	for _, st := range m.Catalog.Statuses {
+		lower := strings.ToLower(strings.TrimSpace(st.Name))
+		if lower == "new" || lower == "新建" {
+			return st.ID
+		}
+	}
+	if len(m.Catalog.Statuses) > 0 {
+		return m.Catalog.Statuses[0].ID
+	}
+	return 0
+}
+
 func (m *Model) OpenNewIssue(parent *r.Issue) {
 	d := &NewIssueDraft{Open: true, DescMode: "edit"}
 	if parent != nil && parent.ID > 0 {
@@ -1122,14 +1387,14 @@ func (m *Model) OpenNewIssue(parent *r.Issue) {
 		d.CategoryID = parent.Category.ID
 		d.PriorityID = parent.Priority.ID
 	}
-	if d.ProjectID == 0 && len(m.Catalog.Projects) > 0 {
-		d.ProjectID = m.Catalog.Projects[0].ID
+	if d.ProjectID == 0 {
+		d.ProjectID = m.DefaultNewProjectID()
 	}
 	if d.TrackerID == 0 && len(m.Catalog.Trackers) > 0 {
 		d.TrackerID = m.Catalog.Trackers[0].ID
 	}
-	if d.StatusID == 0 && len(m.Catalog.Statuses) > 0 {
-		d.StatusID = m.Catalog.Statuses[0].ID
+	if d.StatusID == 0 {
+		d.StatusID = m.defaultNewStatusID()
 	}
 	if d.PriorityID == 0 && len(m.Catalog.Priorities) > 0 {
 		d.PriorityID = m.Catalog.Priorities[0].ID
@@ -1138,7 +1403,7 @@ func (m *Model) OpenNewIssue(parent *r.Issue) {
 	if d.ProjectID > 0 {
 		m.LoadProjectOptions(d.ProjectID)
 		if d.TrackerID > 0 {
-			m.LoadTrackerFields(d.ProjectID, d.TrackerID)
+			m.LoadTrackerSchema(d.ProjectID, d.TrackerID, d.StatusID)
 		}
 	}
 	m.SyncNewIssueCustomFields()
@@ -1150,14 +1415,20 @@ func (m *Model) SetNewIssueProject(projectID int) {
 		return
 	}
 	d.ProjectID = projectID
+	if projectID > 0 {
+		m.LastNewProjectID = projectID
+	}
 	d.AssignedToID = 0
 	d.VersionID = 0
 	d.CategoryID = 0
 	d.CustomFieldsKey = ""
+	d.AllowedStatuses = nil
+	d.CoreFields = nil
+	d.RequiredCore = nil
 	if projectID > 0 {
 		m.LoadProjectOptions(projectID)
 		if d.TrackerID > 0 {
-			m.LoadTrackerFields(projectID, d.TrackerID)
+			m.LoadTrackerSchema(projectID, d.TrackerID, d.StatusID)
 		}
 	}
 }
@@ -1169,8 +1440,11 @@ func (m *Model) SetNewIssueTracker(trackerID int) {
 	}
 	d.TrackerID = trackerID
 	d.CustomFieldsKey = ""
+	d.AllowedStatuses = nil
+	d.CoreFields = nil
+	d.RequiredCore = nil
 	if d.ProjectID > 0 && trackerID > 0 {
-		m.LoadTrackerFields(d.ProjectID, trackerID)
+		m.LoadTrackerSchema(d.ProjectID, trackerID, m.defaultNewStatusID())
 	}
 	m.SyncNewIssueCustomFields()
 }
@@ -1181,16 +1455,46 @@ func (m *Model) SyncNewIssueCustomFields() {
 		return
 	}
 	key := m.TrackerFieldKey(d.ProjectID, d.TrackerID)
+	defStatus := m.defaultNewStatusID()
+	var scPtr *r.IssuePageMeta
+	scKey := ""
+	if defStatus > 0 {
+		ek := m.trackerSchemaKey(d.ProjectID, d.TrackerID, defStatus)
+		if sc, ok := m.TrackerSchemas[ek]; ok && (len(sc.CustomFields) > 0 || len(sc.CoreFields) > 0 || len(sc.AllowedStatuses) > 0) {
+			scPtr = &sc
+			scKey = ek
+		}
+	}
+	if scPtr == nil {
+		if sc, ok := m.TrackerSchemas[key]; ok && (len(sc.CustomFields) > 0 || len(sc.CoreFields) > 0 || len(sc.AllowedStatuses) > 0) {
+			scPtr = &sc
+			scKey = key
+		}
+	}
+	if scPtr != nil {
+		if len(scPtr.CoreFields) > 0 {
+			d.CoreFields = scPtr.CoreFields
+		}
+		if len(scPtr.RequiredCore) > 0 {
+			d.RequiredCore = scPtr.RequiredCore
+		}
+		if len(scPtr.AllowedStatuses) > 0 {
+			d.AllowedStatuses = slices.Clone(scPtr.AllowedStatuses)
+			if !slices.ContainsFunc(d.AllowedStatuses, func(st r.Ref) bool { return st.ID == d.StatusID }) {
+				d.StatusID = d.AllowedStatuses[0].ID
+			}
+		}
+	}
 	var refs []r.Ref
 	sourceTag := ""
 	if tf, loaded := m.TrackerFields[key]; loaded && len(tf) > 0 {
 		refs = tf
-		sourceTag = key + ":tracker:" + strconv.Itoa(len(tf))
+		sourceTag = key + ":tracker:" + scKey + ":" + strconv.Itoa(len(tf))
 	} else if m.ProjectCatalogID == d.ProjectID && len(m.ProjectCatalog.CustomFields) > 0 {
 		refs = m.ProjectCatalog.CustomFields
-		sourceTag = key + ":project:" + strconv.Itoa(len(refs))
+		sourceTag = key + ":project:" + scKey + ":" + strconv.Itoa(len(refs))
 	} else {
-		m.LoadTrackerFields(d.ProjectID, d.TrackerID)
+		m.LoadTrackerSchema(d.ProjectID, d.TrackerID, defStatus)
 		return
 	}
 	if d.CustomFieldsKey == sourceTag {
@@ -1202,7 +1506,7 @@ func (m *Model) SyncNewIssueCustomFields() {
 			prev[old.ID] = old.Value
 		}
 	}
-	next := buildCustomFieldInputs(refs, m.Catalog.CustomFields)
+	next := buildCustomFieldInputs(refs, m.Catalog.CustomFields, scPtr)
 	for i := range next {
 		if v, ok := prev[next[i].ID]; ok {
 			next[i].Value = v
@@ -1413,6 +1717,7 @@ func (m *Model) SubmitNewIssue() {
 				}
 				return
 			}
+			m.LastNewProjectID = req.ProjectID
 			m.NewIssue = nil
 			m.Message = fmt.Sprintf("已创建工单 #%d", created.ID)
 			if created.ID > 0 {

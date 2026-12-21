@@ -158,6 +158,9 @@ func (m *model) loadMedia(state *tabViewState, a r.Attachment, p *preview, play 
 				for _, d := range state.read.docs {
 					d.Relayout()
 				}
+				if state.pinNote && state.targetNote > 0 {
+					state.jumpToNote = 5
+				}
 			}
 		})
 	}()

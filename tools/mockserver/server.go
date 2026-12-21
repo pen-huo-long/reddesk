@@ -68,10 +68,13 @@ type mockState struct {
 	uploads       map[string]mockUpload
 	attachments   map[int][]byte
 	timeEntries   []object
+	wikiText      string
+	wikiVersion   int
 }
 
-var projects = []string{"示例项目", "基础设施"}
-var projectIDs = []string{"demo", "infra"}
+var projects = []string{"示例项目", "基础设施", "备份引擎", "监控面板"}
+var projectIDs = []string{"demo", "infra", "backup-engine", "monitor-panel"}
+var projectParents = []int{0, 0, 1, 1}
 var trackers = []string{"Bug", "Task"}
 var states = []string{"处理中", "新建", "已关闭"}
 var priorities = []string{"普通", "高", "紧急", "低"}
@@ -81,7 +84,7 @@ var categories = []string{"网络", "存储"}
 var activities = []string{"开发", "测试", "沟通"}
 
 const wikiTitle = "恢复排障手册"
-const wikiBody = "检查网络重连后收到的任务事件序号，详见 #8042。"
+const wikiBody = "h1. 恢复排障手册\n\n{{>toc}}\n\nh2. 检查步骤\n\n> 检查网络重连后收到的任务事件序号，详见 #8042。\n\n+下划线提示+ 与 _*粗斜体*_。\n\n*<notextile>@</notextile>行内代码<notextile>@</notextile>* 示例[1]。\n\n{{collapse(查看排障细节)\n* 步骤一：检查心跳\n* 步骤二：验证游标\n}}\n\n|_. 阶段 |_. 状态 |\n| 重连检测 |={background:green;color:white}. 通过 |\n|\\2. 跨两列汇总 |\n\nfn1. 脚注补充说明。"
 
 func ref(id int, name string) object { return object{"id": id, "name": name} }
 func refs(names ...string) []object {
@@ -196,6 +199,8 @@ func newMockState() *mockState {
 			{"id": 102, "project": ref(1, projects[0]), "issue": object{"id": 8029}, "user": ref(1, people[0]), "activity": ref(2, "测试"), "hours": 2.0, "comments": "补充校验用例", "spent_on": todayStr},
 			{"id": 103, "project": ref(2, projects[1]), "user": ref(1, people[0]), "activity": ref(3, "沟通"), "hours": 1.5, "comments": "版本同步评审", "spent_on": todayStr},
 		},
+		wikiText:    wikiBody,
+		wikiVersion: 3,
 	}
 }
 
@@ -637,6 +642,28 @@ func (st *mockState) serve(w http.ResponseWriter, req *http.Request) {
 		return
 
 	case http.MethodPut:
+		if (strings.HasPrefix(path, "projects/1/wiki/") || strings.HasPrefix(path, "projects/demo/wiki/")) && strings.HasSuffix(path, ".json") {
+			var body struct {
+				WikiPage struct {
+					Text     string `json:"text"`
+					Comments string `json:"comments"`
+					Version  int    `json:"version"`
+				} `json:"wiki_page"`
+			}
+			if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+				w.WriteHeader(422)
+				write(object{"errors": []string{"请求体无效"}})
+				return
+			}
+			if body.WikiPage.Version > 0 && body.WikiPage.Version != st.wikiVersion {
+				w.WriteHeader(http.StatusConflict)
+				return
+			}
+			st.wikiText = body.WikiPage.Text
+			st.wikiVersion++
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
 		if strings.HasPrefix(path, "checklists/") && strings.HasSuffix(path, ".json") {
 			idStr := strings.TrimSuffix(strings.TrimPrefix(path, "checklists/"), ".json")
 			itemID, err := strconv.Atoi(idStr)
@@ -800,7 +827,12 @@ func (st *mockState) serve(w http.ResponseWriter, req *http.Request) {
 	case "projects.json":
 		projs := make([]object, 0, len(projects))
 		for i, n := range projects {
-			projs = append(projs, object{"id": i + 1, "name": n, "identifier": projectIDs[i]})
+			item := object{"id": i + 1, "name": n, "identifier": projectIDs[i]}
+			if projectParents[i] > 0 {
+				pidx := projectParents[i] - 1
+				item["parent"] = ref(projectParents[i], projects[pidx])
+			}
+			projs = append(projs, item)
 		}
 		write(object{"projects": projs, "total_count": len(projs)})
 	case "trackers.json":
@@ -861,10 +893,32 @@ func (st *mockState) serve(w http.ResponseWriter, req *http.Request) {
 			}
 		}
 		write(object{"time_entries": matched, "total_count": len(matched), "offset": 0, "limit": 100})
+	case "projects/3.json", "projects/4.json":
+		idx := 2
+		if path == "projects/4.json" {
+			idx = 3
+		}
+		write(object{"project": object{
+			"id":                  idx + 1,
+			"name":                projects[idx],
+			"identifier":          projectIDs[idx],
+			"trackers":            refs(trackers...),
+			"issue_categories":    refs(categories...),
+			"issue_custom_fields": []object{{"id": 10, "name": "分支名称"}},
+		}})
+	case "projects/3/versions.json", "projects/4/versions.json":
+		write(object{"versions": []object{
+			{"id": 1, "name": "v2.1", "status": "open", "due_date": "2027-01-15"},
+		}})
+	case "projects/3/issue_categories.json", "projects/4/issue_categories.json":
+		write(object{"issue_categories": refs(categories...)})
+	case "projects/3/memberships.json", "projects/4/memberships.json":
+		allMembers := []object{{"user": ref(1, people[0])}, {"user": ref(2, people[1])}}
+		write(object{"memberships": allMembers, "total_count": len(allMembers), "offset": 0, "limit": 100})
 	case "projects/1/wiki/index.json", "projects/demo/wiki/index.json":
 		write(object{"wiki_pages": []object{{"title": wikiTitle}}})
 	case "projects/1/wiki/" + wikiTitle + ".json", "projects/demo/wiki/" + wikiTitle + ".json":
-		write(object{"wiki_page": object{"title": wikiTitle, "text": wikiBody, "version": 3, "author": ref(1, people[0])}})
+		write(object{"wiki_page": object{"title": wikiTitle, "text": st.wikiText, "version": st.wikiVersion, "author": ref(1, people[0])}})
 	case "issues.json", "search.json", "projects/1/search.json":
 		rows := []object{}
 		key := "issues"
@@ -926,14 +980,47 @@ func (st *mockState) serve(w http.ResponseWriter, req *http.Request) {
 			}
 			if path == fmt.Sprintf("issues/%d", x.id) {
 				w.Header().Set("Content-Type", "text/html; charset=utf-8")
-				_, _ = io.WriteString(w, `<html><body>`+
-					`<select id="issue_custom_field_values_11" class="list_cf"><option value="">&nbsp;</option><option value="功能测试">功能测试</option><option value="回归测试">回归测试</option><option value="性能测试">性能测试</option></select>`+
-					`<select id="issue_custom_field_values_14" class="list_cf"><option value="">&nbsp;</option><option value="是">是</option><option value="否">否</option></select>`+
-					`<input type="checkbox" name="issue[custom_field_values][13][]" value="1">`+
-					`<input type="checkbox" name="issue[custom_field_values][13][]" value="2">`+
-					`<input type="checkbox" name="issue[custom_field_values][13][]" value="3">`+
-					`<a class="user" href="/demo/users/1">@linzhou</a>`+
-					`</body></html>`)
+				var cfHTML strings.Builder
+				cfHTML.WriteString(`<p><label for="issue_custom_field_values_10">分支名称 <span class="required">*</span></label><input id="issue_custom_field_values_10" class="string_cf" type="text"></p>`)
+				if x.tracker == 1 {
+					cfHTML.WriteString(`<p><label for="issue_custom_field_values_11">测试任务类型 <span class="required">*</span></label><select id="issue_custom_field_values_11" class="list_cf"><option value="">&nbsp;</option><option value="功能测试">功能测试</option><option value="回归测试">回归测试</option><option value="性能测试">性能测试</option></select></p>`)
+					cfHTML.WriteString(`<p><label for="issue_custom_field_values_14">兼容性测试</label><select id="issue_custom_field_values_14" class="list_cf"><option value="">&nbsp;</option><option value="是">是</option><option value="否">否</option></select></p>`)
+				} else {
+					cfHTML.WriteString(`<p><label for="issue_custom_field_values_12">实际完成日期</label><input id="issue_custom_field_values_12" class="date_cf" type="date"></p>`)
+				}
+				cfHTML.WriteString(`<p><label>指派给(多人)</label><input type="checkbox" name="issue[custom_field_values][13][]" value="1"><input type="checkbox" name="issue[custom_field_values][13][]" value="2"><input type="checkbox" name="issue[custom_field_values][13][]" value="3"></p>`)
+				var stOpts strings.Builder
+				for i, sn := range states {
+					sel := ""
+					if i+1 == x.status {
+						sel = " selected"
+					}
+					fmt.Fprintf(&stOpts, `<option value="%d"%s>%s</option>`, i+1, sel, sn)
+				}
+				var trOpts strings.Builder
+				for i, tn := range trackers {
+					sel := ""
+					if i+1 == x.tracker {
+						sel = " selected"
+					}
+					fmt.Fprintf(&trOpts, `<option value="%d"%s>%s</option>`, i+1, sel, tn)
+				}
+				fmt.Fprintf(w, `<html><body><form id="issue-form">`+
+					`<p><label for="issue_project_id">项目 <span class="required">*</span></label><select id="issue_project_id"><option value="%d" selected>%s</option></select></p>`+
+					`<p><label for="issue_tracker_id">跟踪 <span class="required">*</span></label><select id="issue_tracker_id">%s</select></p>`+
+					`<p><label for="issue_status_id">状态 <span class="required">*</span></label><select id="issue_status_id">%s</select></p>`+
+					`<p><label for="issue_subject">主题 <span class="required">*</span></label><input id="issue_subject" type="text"></p>`+
+					`<p><label for="issue_description">描述</label><textarea id="issue_description"></textarea></p>`+
+					`<p><label for="issue_assigned_to_id">指派给</label><select id="issue_assigned_to_id"></select></p>`+
+					`<p><label for="issue_fixed_version_id">目标版本</label><select id="issue_fixed_version_id"></select></p>`+
+					`<p><label for="issue_parent_issue_id">父任务</label><input id="issue_parent_issue_id" type="text"></p>`+
+					`<p><label for="issue_start_date">开始日期</label><input id="issue_start_date" type="date"></p>`+
+					`<p><label for="issue_due_date">计划完成日期</label><input id="issue_due_date" type="date"></p>`+
+					`<p><label for="issue_estimated_hours">预期时间</label><input id="issue_estimated_hours" type="text"></p>`+
+					`<p><label for="issue_done_ratio">%% 完成</label><select id="issue_done_ratio"></select></p>`+
+					`<p><label for="issue_category_id">类别</label><select id="issue_category_id"></select></p>`+
+					`%s</form><a class="user" href="/demo/users/1">@linzhou</a></body></html>`,
+					x.project, safeName(projects, x.project), trOpts.String(), stOpts.String(), cfHTML.String())
 				return
 			}
 		}

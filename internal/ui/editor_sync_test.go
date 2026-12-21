@@ -319,7 +319,7 @@ func TestConsecutiveAndPathInlineCode(t *testing.T) {
 func TestSplitRichSegmentsAndJournalTranslation(t *testing.T) {
 	src := "前文\n|_. 列A |_. 列B |\n| 1 | 2 |\n后文"
 	segs := splitRichSegments(src, false)
-	if len(segs) != 3 || segs[0].isTable || !segs[1].isTable || segs[2].isTable {
+	if len(segs) != 3 || segs[0].kind != segText || segs[1].kind != segTable || segs[2].kind != segText {
 		t.Fatalf("unexpected rich segments: %+v", segs)
 	}
 	if len(segs[1].tableRows) != 2 || len(segs[1].tableRows[0]) != 2 {

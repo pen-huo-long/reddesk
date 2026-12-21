@@ -185,3 +185,90 @@ func TestTextileAttachment(t *testing.T) {
 		t.Errorf("allowMarkdown image got %d, want 18", mdGot)
 	}
 }
+
+func TestTextileWikiGuideFeatures(t *testing.T) {
+	ctx := richContext{
+		baseURL: "https://example.invalid/redmine",
+		project: "demo",
+		attachments: []r.Attachment{
+			{ID: 55, Filename: "file name.zip"},
+		},
+		issueRefs: map[int]r.IssueBrief{
+			100: {ID: 100, Tracker: "Bug", Subject: "演示缺陷", Status: "Resolved"},
+			101: {ID: 101, Tracker: "Task", Subject: "已验证任务", Status: "Verified"},
+		},
+	}
+
+	// 1. 邮件式引用 > / >> 不应被转义
+	if got := markupWithContext("> 引用一\n>> 二级引用", ctx); got != "> 引用一\n> > 二级引用" {
+		t.Errorf("quote lines got %q", got)
+	}
+	// 2. 粗斜体组合与混合嵌套列表
+	if got := markupWithContext("_*粗斜体*_ 与 *_反序_*", ctx); got != "***粗斜体*** 与 ***反序***" {
+		t.Errorf("bold-italic got %q", got)
+	}
+	if got := markupWithContext("* 一级\n*# 二级有序\n#* 二级无序", ctx); got != "- 一级\n  1. 二级有序\n  - 二级无序" {
+		t.Errorf("mixed list got %q", got)
+	}
+	// 3. <notextile> 与嵌套 <pre><pre><code class="json">
+	if got := markupWithContext(`*<notextile>@</notextile>行内代码<notextile>@</notextile>*`, ctx); !strings.Contains(got, "**@行内代码@**") {
+		t.Errorf("notextile bold @ got %q", got)
+	}
+	nestedPre := "<pre><pre><code class=\"json\">\n{\"k\": 1}\n</code></pre></pre>"
+	if got := markupWithContext(nestedPre, ctx); !strings.Contains(got, "```json") || !strings.Contains(got, "{\"k\": 1}") || strings.Contains(got, "<pre>") {
+		t.Errorf("nested pre code got %q", got)
+	}
+	// 4. 问题宏与附件链接与图片链接与文档内锚点
+	if got := markupWithContext(`#100<code class="issue tracker id"></code>`, ctx); got != "[Bug #100: 演示缺陷](https://example.invalid/redmine/issues/100)" {
+		t.Errorf("issue macro tracker+id got %q", got)
+	}
+	if got := markupWithContext(`#101<code class="issue">自定义文字</code>`, ctx); got != "~~[自定义文字](https://example.invalid/redmine/issues/101)~~" {
+		t.Errorf("issue macro custom dimmed got %q", got)
+	}
+	if got := markupWithContext(`attachment:"file name.zip"`, ctx); got != "[file name.zip](https://example.invalid/redmine/attachments/download/55/file%20name.zip)" {
+		t.Errorf("attachment link got %q", got)
+	}
+	if got := markupWithContext(`!progress.png!:https://example.invalid/`, ctx); got != "[![progress.png](progress.png)](https://example.invalid/)" {
+		t.Errorf("image link got %q", got)
+	}
+	if got := markupWithContext(`[[#检查步骤|跳到步骤]]`, ctx); got != "[跳到步骤](reddesk-anchor:#%E6%A3%80%E6%9F%A5%E6%AD%A5%E9%AA%A4)" {
+		t.Errorf("anchor link got %q", got)
+	}
+	// 5. TOC / collapse 分段解析与 next-td-state 表格宏
+	wikiSrc := "h1. 总览\n\n{{>toc}}\n\nh2. 章节\n\n{{collapse(点我展开)\n隐藏内容\n}}\n\n|_. Issue |_. Status |\n|#100<code class=\"issue tracker id next-td-state\"></code>||"
+	segs := splitRichSegments(wikiSrc, false, ctx.issueRefs)
+	var sawTOC, sawCollapse, sawTable bool
+	for _, s := range segs {
+		switch s.kind {
+		case segTOC:
+			sawTOC = true
+		case segCollapse:
+			sawCollapse = s.collapseTitle == "点我展开" && strings.TrimSpace(s.collapseBody) == "隐藏内容"
+		case segTable:
+			if len(s.tableRows) == 2 && s.tableRows[1][1].text == "Resolved" {
+				sawTable = true
+			}
+		}
+	}
+	if !sawTOC || !sawCollapse || !sawTable {
+		t.Fatalf("expected TOC/collapse/next-td-state segments: toc=%v collapse=%v table=%v segs=%+v", sawTOC, sawCollapse, sawTable, segs)
+	}
+	// 6. 表格颜色/背景色/跨列/跨行解析
+	tbl := parseRichTableBlockWithRefs([]string{
+		`|_. 列1 |_. 列2 |`,
+		`|{color:red}. 红字 |={background:green}. 绿底 |`,
+		`|\2. 跨两列 |`,
+		`|/2. 跨两行 | A |`,
+		`| B |`,
+	}, false, nil)
+	if len(tbl) != 5 || !tbl[1][0].hasColor || !tbl[1][1].hasBg || tbl[2][0].colspan != 2 || !tbl[2][1].covered || tbl[3][0].rowspan != 2 || !tbl[4][0].covTop {
+		t.Fatalf("unexpected advanced table matrix: %+v", tbl)
+	}
+	// 7. 脚注与下划线提取
+	if fn := markupWithContext("fn1. 补充说明", ctx); fn != "**[1]** 补充说明" {
+		t.Errorf("footnote def got %q", fn)
+	}
+	if us := extractUnderlineSpans("这是 +下划线文本+ 示例"); len(us) != 1 || us[0] != "下划线文本" {
+		t.Errorf("underline spans got %+v", us)
+	}
+}
