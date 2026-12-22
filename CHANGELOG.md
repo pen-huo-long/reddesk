@@ -2,6 +2,17 @@
 
 本文件记录 RedDesk 各正式版本的变更内容，格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本（`vMAJOR.MINOR.PATCH`）。
 
+## [v0.3.16] - 2026-12-22
+
+### 修复
+- **修复悬停非工单控件时的整屏脏区与停顿**：引入 `components.TransparentSlot` 稳定背景矩形槽位不变量；`Hand()` 对全仓 `.Ghost()` 按钮自动挂载 `ghostButtonRecipe`、`Hoverable()` 自动补齐占位背景，标题栏永久标签及 `tabStrip` 未选中标签/关闭按钮均保持固定背景矩形槽位，消除 Hover 时插删矩形导致的整屏级联脏区与文字层全量重传。
+- **修复全站 `Page.paintKept()` 悬停快路径失效**：将标题栏「搜索 / 快速跳转」按钮重构为独立 `quickJumpTrigger`（`v.Control` 指针回调），移除每帧声明期读取 `searchBtn.State().Hovered` 触发的 `noteVolatile()`，恢复 Viva 原生零声明零布局悬停快路径。
+- **修复快速跳转浮层无法用 Escape 关闭**：`NoDismiss: true` 的 Popover 内补齐 `SetEscapeTarget` 处理，聚焦在快速跳转输入框时按 `Escape` 可正常关闭并在移开再移入后重新弹出。
+
+### 优化
+- **借鉴 Motty 重构统一图标按钮组件**：新增 `components.IconButton` 与 `IconButtonSpec`，在 `ButtonBase` 内直接挂载单个 `v.Icon` 并固定背景槽位与 `SkipFocus: true`，移除多余的两层 `v.Row()` 与闭包 `Draw` 嵌套；统一重构标题栏、工作台卡片及详情页图标按钮。
+- **恢复合理的 Tooltip 驻留延迟**：将 `Theme.TooltipDelay` 从 `0` 调整为 `350ms`（保留 `Transition` 为零实现即时高亮变色），避免鼠标快速划过按钮即刻构建 Tooltip 并引发文本层重建。
+
 ## [v0.3.15] - 2026-12-22
 
 ### 修复

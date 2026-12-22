@@ -462,7 +462,7 @@ func (s *tabStrip) draw(d *v.DrawContext) {
 	dragIdx := -1
 	var dragSlotRect gfx.Rect
 
-	drawTabBody := func(tab *workbench.Tab, r gfx.Rect, ink gfx.Color, weight float32, closeHovered bool) {
+	drawTabBody := func(tab *workbench.Tab, r gfx.Rect, ink gfx.Color, weight float32, closeBg gfx.Color) {
 		x := r.X + tabPadX
 		switch {
 		case tab.Permanent():
@@ -491,9 +491,7 @@ func (s *tabStrip) draw(d *v.DrawContext) {
 				Width:  tabCloseSize,
 				Height: tabCloseSize,
 			}
-			if closeHovered {
-				canvas.Rounded(btn, 4, th.Hover)
-			}
+			canvas.Rounded(btn, 4, closeBg)
 			canvas.DrawIcon(tabCloseIcon, gfx.Rect{X: btn.X + 3, Y: btn.Y + 3, Width: tabCloseSize - 6, Height: tabCloseSize - 6}, ink)
 		}
 	}
@@ -526,11 +524,20 @@ func (s *tabStrip) draw(d *v.DrawContext) {
 			return
 		}
 
+		tabBg := theme.Faint
 		if selected {
-			canvas.Rounded(r, 7, theme.White)
+			tabBg = theme.White
+			canvas.Rounded(r, 7, tabBg)
 			canvas.RoundedBorder(r, 7, 1, th.Border, gfx.Color{})
-		} else if hovered {
-			canvas.Rounded(r, 7, theme.Blue)
+		} else {
+			if hovered {
+				tabBg = theme.Blue
+			}
+			canvas.Rounded(r, 7, tabBg)
+		}
+		closeBg := tabBg
+		if s.hoverPart == 2*i+1 {
+			closeBg = th.Hover
 		}
 
 		ink := th.MutedForeground
@@ -543,7 +550,7 @@ func (s *tabStrip) draw(d *v.DrawContext) {
 		if selected {
 			weight = gfx.WeightSemibold
 		}
-		drawTabBody(tab, r, ink, weight, s.hoverPart == 2*i+1)
+		drawTabBody(tab, r, ink, weight, closeBg)
 
 		canvas.HitWithOptions(parts.At(2*i), r, title, gfx.HitOptions{
 			Role:     gfx.RoleTab,
@@ -621,7 +628,7 @@ func (s *tabStrip) draw(d *v.DrawContext) {
 		shadow := gfx.Rect{X: floatRect.X, Y: floatRect.Y + 2, Width: floatRect.Width, Height: floatRect.Height}
 		canvas.Rounded(shadow, 7, theme.Shadow)
 		canvas.RoundedBorder(floatRect, 7, 1.5, theme.Accent, theme.White)
-		drawTabBody(dragTab, floatRect, theme.Accent, gfx.WeightSemibold, false)
+		drawTabBody(dragTab, floatRect, theme.Accent, gfx.WeightSemibold, theme.White)
 	}
 	canvas.Unclip()
 
@@ -763,12 +770,125 @@ func pointInQuickJumpCorridor(p gfx.Point, anchor, panel gfx.Rect) bool {
 		p.Y >= bridgeTop && p.Y <= bridgeBottom
 }
 
+type quickJumpTrigger struct {
+	handlers         v.Handlers
+	drawFn           func(*v.DrawContext)
+	prepared         bool
+	rect             gfx.Rect
+	anchorOut        *gfx.Rect
+	dismissedOut     *bool
+	active           bool
+	canHoverOpen     bool
+	pressed          bool
+	hoverOpenPending bool
+	clickPending     bool
+}
+
+func newQuickJumpTrigger() *quickJumpTrigger {
+	return &quickJumpTrigger{}
+}
+
+func (t *quickJumpTrigger) prepare() {
+	if t.prepared {
+		return
+	}
+	t.prepared = true
+	t.handlers.Role = gfx.RoleButton
+	t.handlers.Pointer = t.pointer
+	t.drawFn = t.draw
+}
+
+func (t *quickJumpTrigger) pointer(event gfx.PointerEvent) gfx.EventResult {
+	switch event.Kind {
+	case gfx.PointerMove:
+		if !t.pressed && t.canHoverOpen {
+			t.hoverOpenPending = true
+			return gfx.EventResult{Repaint: true}
+		}
+		return gfx.EventResult{}
+	case gfx.PointerDown:
+		if event.Button != gfx.PointerButtonPrimary {
+			return gfx.EventResult{}
+		}
+		t.pressed = true
+		t.hoverOpenPending = false
+		return gfx.EventResult{Handled: true, Repaint: true}
+	case gfx.PointerUp:
+		if event.Button != gfx.PointerButtonPrimary || !t.pressed {
+			return gfx.EventResult{}
+		}
+		t.pressed = false
+		if pointInRectPad(gfx.Point{X: event.X, Y: event.Y}, t.rect, 0) {
+			t.clickPending = true
+		}
+		return gfx.EventResult{Handled: true, Repaint: true}
+	case gfx.PointerExit:
+		if !t.pressed {
+			return gfx.EventResult{}
+		}
+		t.pressed = false
+		return gfx.EventResult{Repaint: true}
+	}
+	return gfx.EventResult{}
+}
+
+func (t *quickJumpTrigger) draw(d *v.DrawContext) {
+	t.rect = d.Rect
+	if t.anchorOut != nil {
+		*t.anchorOut = d.Rect
+	}
+	hovered := d.Canvas.Hovered() == d.Node.ID
+	pressed := t.pressed || d.Canvas.Pressed() == d.Node.ID
+	if t.dismissedOut != nil && *t.dismissedOut && !hovered {
+		*t.dismissedOut = false
+	}
+	bg := theme.Faint
+	ink := theme.InkMuted
+	if t.active {
+		bg = theme.Blue
+		ink = theme.Accent
+		if pressed {
+			bg = theme.Press
+		} else if hovered {
+			bg = theme.BlueHover
+		}
+	} else {
+		if pressed {
+			bg = theme.Press
+		} else if hovered {
+			bg = theme.Hover
+		}
+	}
+	d.Canvas.Rounded(d.Rect, 6, bg)
+	iconRect := gfx.Rect{
+		X:      d.Rect.X + (d.Rect.Width-16)/2,
+		Y:      d.Rect.Y + (d.Rect.Height-16)/2,
+		Width:  16,
+		Height: 16,
+	}
+	d.Canvas.DrawIcon(titleSearchIcon, iconRect, ink)
+}
+
+func (t *quickJumpTrigger) takeEvents() (hoverOpen, clicked bool) {
+	hoverOpen, clicked = t.hoverOpenPending, t.clickPending
+	t.hoverOpenPending, t.clickPending = false, false
+	return hoverOpen, clicked
+}
+
+func (t *quickJumpTrigger) View(active, canHoverOpen bool, anchorOut *gfx.Rect, dismissedOut *bool) v.Box {
+	t.prepare()
+	t.active = active
+	t.canHoverOpen = canHoverOpen
+	t.anchorOut = anchorOut
+	t.dismissedOut = dismissedOut
+	return v.Control("搜索", &t.handlers).Size(28, 28).Shrink(0).Draw(t.drawFn)
+}
+
 func (m *model) titlebar() {
 	leading, trailing := v.TitlebarInsets()
 	padL := max(float32(14), leading+10)
 	padR := max(float32(14), trailing+10)
 	var quickJumpAnchor v.Box
-	var quickJumpBtnHovered bool
 
 	v.Row().FillWidth().Height(titlebarHeight).Background(theme.Faint).PadLeft(padL).PadRight(padR).Items(v.Center).Gap(8).MovesWindow().Children(func() {
 		if !m.Connected() {
@@ -810,7 +930,7 @@ func (m *model) titlebar() {
 		for i := range permCount {
 			pt := m.Tabs[i]
 			selected := pt.Key == activeKey
-			bg := gfx.Color{}
+			bg := theme.Faint
 			hoverBg := theme.Blue
 			ink := theme.InkMuted
 			if selected {
@@ -854,15 +974,18 @@ func (m *model) titlebar() {
 		// 2. 向左滚动箭头（未到最左才显示，否则不占空间）
 		otherTabs := m.Tabs[permCount:]
 		if m.strip.canScrollLeft() {
-			leftBtn := components.Hoverable(
-				v.ButtonBase("向左滚动标签").Size(24, 28).Radius(6).Tooltip("向左滚动一个标签"),
-				theme.Hover, theme.Press,
-			).Children(func() {
-				v.Row().Fill().Items(v.Center).Justify(v.Center).Children(func() {
-					v.Row().Size(14, 14).Draw(func(d *v.DrawContext) {
-						d.Canvas.DrawIcon(titleChevronLeftIcon, d.Rect, theme.InkMuted)
-					})
-				})
+			leftBtn := components.IconButton(components.IconButtonSpec{
+				Label:     "向左滚动标签",
+				Icon:      titleChevronLeftIcon,
+				Width:     24,
+				Height:    28,
+				IconSize:  14,
+				Bg:        theme.Faint,
+				HoverBg:   theme.Hover,
+				PressBg:   theme.Press,
+				Ink:       theme.InkMuted,
+				Tooltip:   "向左滚动一个标签",
+				SkipFocus: true,
 			})
 			if leftBtn.Clicked() {
 				m.strip.scrollBy(-180)
@@ -874,15 +997,18 @@ func (m *model) titlebar() {
 
 		// 4. 向右滚动箭头（未到最右才显示，否则不占空间）
 		if m.strip.canScrollRight() {
-			rightBtn := components.Hoverable(
-				v.ButtonBase("向右滚动标签").Size(24, 28).Radius(6).Tooltip("向右滚动一个标签"),
-				theme.Hover, theme.Press,
-			).Children(func() {
-				v.Row().Fill().Items(v.Center).Justify(v.Center).Children(func() {
-					v.Row().Size(14, 14).Draw(func(d *v.DrawContext) {
-						d.Canvas.DrawIcon(titleChevronRightIcon, d.Rect, theme.InkMuted)
-					})
-				})
+			rightBtn := components.IconButton(components.IconButtonSpec{
+				Label:     "向右滚动标签",
+				Icon:      titleChevronRightIcon,
+				Width:     24,
+				Height:    28,
+				IconSize:  14,
+				Bg:        theme.Faint,
+				HoverBg:   theme.Hover,
+				PressBg:   theme.Press,
+				Ink:       theme.InkMuted,
+				Tooltip:   "向右滚动一个标签",
+				SkipFocus: true,
 			})
 			if rightBtn.Clicked() {
 				m.strip.scrollBy(180)
@@ -890,7 +1016,7 @@ func (m *model) titlebar() {
 		}
 
 		if m.strip.overflow() {
-			allBg := gfx.Color{}
+			allBg := theme.Faint
 			allHover := theme.Hover
 			allInk := theme.InkMuted
 			if m.allTabsMenu {
@@ -898,15 +1024,17 @@ func (m *model) titlebar() {
 				allHover = theme.BlueHover
 				allInk = theme.Accent
 			}
-			allTabsBtn := components.Hoverable(
-				v.ButtonBase("全部标签").Size(28, 28).Radius(6).Background(allBg).Tooltip("全部标签"),
-				allHover, theme.Press,
-			).Children(func() {
-				v.Row().Fill().Items(v.Center).Justify(v.Center).Children(func() {
-					v.Row().Size(16, 16).Draw(func(d *v.DrawContext) {
-						d.Canvas.DrawIcon(titleChevronDownIcon, d.Rect, allInk)
-					})
-				})
+			allTabsBtn := components.IconButton(components.IconButtonSpec{
+				Label:     "全部标签",
+				Icon:      titleChevronDownIcon,
+				Size:      28,
+				IconSize:  16,
+				Bg:        allBg,
+				HoverBg:   allHover,
+				PressBg:   theme.Press,
+				Ink:       allInk,
+				Tooltip:   "全部标签",
+				SkipFocus: true,
 			})
 			if allTabsBtn.Clicked() {
 				m.allTabsMenu = !m.allTabsMenu
@@ -937,7 +1065,7 @@ func (m *model) titlebar() {
 		}
 
 		newActive := m.NewIssue != nil && m.NewIssue.Open && !m.updates.modalOpen && !m.updates.settingsOpen
-		newBg := gfx.Color{}
+		newBg := theme.Faint
 		newHover := theme.Hover
 		newInk := theme.InkMuted
 		newTip := "新建工单"
@@ -947,15 +1075,17 @@ func (m *model) titlebar() {
 			newInk = theme.Accent
 			newTip = "关闭新建工单"
 		}
-		newBtn := components.Hoverable(
-			v.ButtonBase("新建工单").Size(28, 28).Radius(6).Background(newBg).Tooltip(newTip),
-			newHover, theme.Press,
-		).Children(func() {
-			v.Row().Fill().Items(v.Center).Justify(v.Center).Children(func() {
-				v.Row().Size(16, 16).Draw(func(d *v.DrawContext) {
-					d.Canvas.DrawIcon(titlePlusIcon, d.Rect, newInk)
-				})
-			})
+		newBtn := components.IconButton(components.IconButtonSpec{
+			Label:     "新建工单",
+			Icon:      titlePlusIcon,
+			Size:      28,
+			IconSize:  16,
+			Bg:        newBg,
+			HoverBg:   newHover,
+			PressBg:   theme.Press,
+			Ink:       newInk,
+			Tooltip:   newTip,
+			SkipFocus: true,
 		})
 		if newBtn.Clicked() {
 			m.updates.modalOpen = false
@@ -968,38 +1098,19 @@ func (m *model) titlebar() {
 		}
 
 		searchActive := m.IsSearchActive() && !newActive && !m.updates.modalOpen && !m.updates.settingsOpen
-		searchBg := gfx.Color{}
-		searchHover := theme.Hover
-		searchInk := theme.InkMuted
-		if searchActive {
-			searchBg = theme.Blue
-			searchHover = theme.BlueHover
-			searchInk = theme.Accent
+		if m.quickJumpCtrl == nil {
+			m.quickJumpCtrl = newQuickJumpTrigger()
 		}
-		// 移除黑框 Tooltip，避免与快速跳转浮层重叠
-		searchBtn := components.Hoverable(
-			v.ButtonBase("搜索").Size(28, 28).Radius(6).Background(searchBg),
-			searchHover, theme.Press,
-		).Draw(func(d *v.DrawContext) {
-			m.quickJumpAnchorRect = d.Rect
-		}).Children(func() {
-			v.Row().Fill().Items(v.Center).Justify(v.Center).Children(func() {
-				v.Row().Size(16, 16).Draw(func(d *v.DrawContext) {
-					d.Canvas.DrawIcon(titleSearchIcon, d.Rect, searchInk)
-				})
-			})
-		})
-		quickJumpAnchor = searchBtn
-		quickJumpBtnHovered = searchBtn.State().Hovered
-		if !quickJumpBtnHovered {
-			m.quickJumpDismissed = false
-		} else if !m.quickJumpOpen && !m.quickJumpDismissed && !m.IsSearchActive() {
+		canHoverOpen := !m.quickJumpOpen && !m.quickJumpDismissed && !m.IsSearchActive()
+		hoverOpenSearch, clickedSearch := m.quickJumpCtrl.takeEvents()
+		if hoverOpenSearch && canHoverOpen {
 			m.quickJumpOpen = true
 			m.quickJumpFocusFrames = 2
 			m.quickJumpLeaveAt = 0
 			m.quickJumpErr = ""
+			canHoverOpen = false
 		}
-		if searchBtn.Clicked() {
+		if clickedSearch {
 			m.quickJumpOpen = false
 			m.quickJumpDismissed = true
 			m.quickJumpFocusFrames = 0
@@ -1015,10 +1126,13 @@ func (m *model) titlebar() {
 				}
 				m.navigateToSearch()
 			}
+			canHoverOpen = false
 		}
+		// 移除黑框 Tooltip，避免与快速跳转浮层重叠；使用 v.Control 避免声明期读取 Hovered() 破坏全站 paintKept()
+		quickJumpAnchor = m.quickJumpCtrl.View(searchActive, canHoverOpen, &m.quickJumpAnchorRect, &m.quickJumpDismissed)
 
 		if len(m.ClosedTabs) > 0 {
-			recentBg := gfx.Color{}
+			recentBg := theme.Faint
 			recentHover := theme.Hover
 			recentInk := theme.InkMuted
 			if m.recentMenu {
@@ -1026,16 +1140,17 @@ func (m *model) titlebar() {
 				recentHover = theme.BlueHover
 				recentInk = theme.Accent
 			}
-			recentBtn := components.Hoverable(
-				v.ButtonBase("最近关闭").Size(28, 28).Radius(6).Background(recentBg).
-					Tooltip(fmt.Sprintf("最近关闭 %d 个标签 (Ctrl+Shift+T)", len(m.ClosedTabs))),
-				recentHover, theme.Press,
-			).Children(func() {
-				v.Row().Fill().Items(v.Center).Justify(v.Center).Children(func() {
-					v.Row().Size(16, 16).Draw(func(d *v.DrawContext) {
-						d.Canvas.DrawIcon(titleHistoryIcon, d.Rect, recentInk)
-					})
-				})
+			recentBtn := components.IconButton(components.IconButtonSpec{
+				Label:     "最近关闭",
+				Icon:      titleHistoryIcon,
+				Size:      28,
+				IconSize:  16,
+				Bg:        recentBg,
+				HoverBg:   recentHover,
+				PressBg:   theme.Press,
+				Ink:       recentInk,
+				Tooltip:   fmt.Sprintf("最近关闭 %d 个标签 (Ctrl+Shift+T)", len(m.ClosedTabs)),
+				SkipFocus: true,
 			})
 			if recentBtn.Clicked() {
 				m.recentMenu = !m.recentMenu
@@ -1086,29 +1201,33 @@ func (m *model) titlebar() {
 			themeTip = "切换浅色模式"
 			themeIcon = titleSunIcon
 		}
-		themeBtn := components.Hoverable(
-			v.ButtonBase("切换主题").Size(28, 28).Radius(6).Tooltip(themeTip),
-			theme.Hover, theme.Press,
-		).Children(func() {
-			v.Row().Fill().Items(v.Center).Justify(v.Center).Children(func() {
-				v.Row().Size(16, 16).Draw(func(d *v.DrawContext) {
-					d.Canvas.DrawIcon(themeIcon, d.Rect, theme.InkMuted)
-				})
-			})
+		themeBtn := components.IconButton(components.IconButtonSpec{
+			Label:     "切换主题",
+			Icon:      themeIcon,
+			Size:      28,
+			IconSize:  16,
+			Bg:        theme.Faint,
+			HoverBg:   theme.Hover,
+			PressBg:   theme.Press,
+			Ink:       theme.InkMuted,
+			Tooltip:   themeTip,
+			SkipFocus: true,
 		})
 		if themeBtn.Clicked() {
 			m.setDarkMode(!m.darkMode, true)
 		}
 
-		githubBtn := components.Hoverable(
-			v.ButtonBase("GitHub").Size(28, 28).Radius(6).Tooltip("RedDesk GitHub 主页"),
-			theme.Hover, theme.Press,
-		).Children(func() {
-			v.Row().Fill().Items(v.Center).Justify(v.Center).Children(func() {
-				v.Row().Size(16, 16).Draw(func(d *v.DrawContext) {
-					d.Canvas.DrawIcon(titleGitHubIcon, d.Rect, theme.InkMuted)
-				})
-			})
+		githubBtn := components.IconButton(components.IconButtonSpec{
+			Label:     "GitHub",
+			Icon:      titleGitHubIcon,
+			Size:      28,
+			IconSize:  16,
+			Bg:        theme.Faint,
+			HoverBg:   theme.Hover,
+			PressBg:   theme.Press,
+			Ink:       theme.InkMuted,
+			Tooltip:   "RedDesk GitHub 主页",
+			SkipFocus: true,
 		})
 		if githubBtn.Clicked() {
 			m.openExternal("https://github.com/pen-huo-long/reddesk")
@@ -1179,8 +1298,18 @@ func (m *model) titlebar() {
 				}
 				m.navigateToRow(r.Row{ID: id, Note: note}, true)
 			}
+			escapeID := v.ID()
+			if canvas := v.Canvas(); canvas != nil && canvas.Clicked(escapeID) {
+				m.quickJumpOpen = false
+				m.quickJumpDismissed = true
+				m.quickJumpFocusFrames = 0
+				m.quickJumpLeaveAt = 0
+				m.quickJumpErr = ""
+				return
+			}
 			panel := v.Column().FillWidth().Gap(6).Draw(func(d *v.DrawContext) {
 				m.quickJumpPanelRect = d.Rect
+				d.Canvas.SetEscapeTarget(escapeID)
 			})
 			panelHovered := panel.StateWithin().Hovered
 			panelFocused := panel.StateWithin().Focused
@@ -1216,7 +1345,8 @@ func (m *model) titlebar() {
 				return
 			}
 			page := v.CurrentPage()
-			inCorridor := quickJumpBtnHovered || panelHovered
+			onAnchor := page != nil && page.GetPointerIn() && pointInRectPad(page.GetPointer(), m.quickJumpAnchorRect, 2)
+			inCorridor := onAnchor || panelHovered
 			if !inCorridor && page != nil && page.GetPointerIn() {
 				inCorridor = pointInQuickJumpCorridor(page.GetPointer(), m.quickJumpAnchorRect, m.quickJumpPanelRect)
 			}
@@ -1227,7 +1357,7 @@ func (m *model) titlebar() {
 			}
 			if inCorridor || strings.TrimSpace(m.quickJumpText) != "" {
 				m.quickJumpLeaveAt = 0
-			} else if !panelFocused || !quickJumpBtnHovered {
+			} else if !panelFocused || !onAnchor {
 				if m.quickJumpLeaveAt == 0 {
 					m.quickJumpLeaveAt = now
 					if m.quickJumpLeaveAt == 0 {

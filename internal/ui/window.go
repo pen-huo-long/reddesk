@@ -174,6 +174,7 @@ func (m *model) resetUIOnDisconnect() {
 		Model:                 m.Model,
 		updates:               m.updates,
 		strip:                 m.strip,
+		quickJumpCtrl:         m.quickJumpCtrl,
 		grid:                  m.grid,
 		darkMode:              m.darkMode,
 		gfxTheme:              m.gfxTheme,

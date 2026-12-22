@@ -50,15 +50,23 @@ var (
 )
 
 func detailIconAction(icon gfx.Icon, label string, disabled bool) v.Box {
-	b := v.ButtonBase(label).Size(30, 30).Radius(6).Disabled(disabled).Tooltip(label)
-	return components.Hoverable(b, theme.Hover, theme.Press).Children(func() {
-		v.Row().Fill().Items(v.Center).Justify(v.Center).Children(func() {
-			color := theme.InkMuted
-			if disabled {
-				color = theme.Border
-			}
-			v.Icon(icon).Size(16, 16).Color(color)
-		})
+	color := theme.InkMuted
+	if disabled {
+		color = theme.Border
+	}
+	return components.IconButton(components.IconButtonSpec{
+		Label:     label,
+		Icon:      icon,
+		Size:      30,
+		IconSize:  16,
+		Radius:    6,
+		Bg:        theme.White,
+		HoverBg:   theme.Hover,
+		PressBg:   theme.Press,
+		Ink:       color,
+		Tooltip:   label,
+		Disabled:  disabled,
+		SkipFocus: true,
 	})
 }
 

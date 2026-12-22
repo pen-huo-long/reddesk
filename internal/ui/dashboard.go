@@ -560,7 +560,7 @@ func (m *model) widgetCardBox(w store.Widget, x, y, width, height float32) {
 				if w.Kind == store.WidgetAssigned {
 					hasFilter := w.Sort != "" || len(w.Statuses) > 0
 					isOpen := m.widgetSettingsOpen && m.widgetSettingsID == w.ID
-					btnBg := gfx.Color{}
+					btnBg := theme.Faint
 					btnHover := theme.Hover
 					iconColor := theme.InkMuted
 					if hasFilter || isOpen {
@@ -568,13 +568,17 @@ func (m *model) widgetCardBox(w store.Widget, x, y, width, height float32) {
 						btnHover = theme.BlueHover
 						iconColor = theme.Accent
 					}
-					setBtn := components.Hoverable(
-						v.ButtonBase("设置 "+w.Title).Size(26, 26).Radius(6).Background(btnBg).Tooltip("排序与状态筛选"),
-						btnHover, theme.Press,
-					).Children(func() {
-						v.Row().Fill().Items(v.Center).Justify(v.Center).Children(func() {
-							v.Icon(widgetSettingsIcon).Size(14, 14).Color(iconColor)
-						})
+					setBtn := components.IconButton(components.IconButtonSpec{
+						Label:     "设置 " + w.Title,
+						Icon:      widgetSettingsIcon,
+						Size:      26,
+						IconSize:  14,
+						Bg:        btnBg,
+						HoverBg:   btnHover,
+						PressBg:   theme.Press,
+						Ink:       iconColor,
+						Tooltip:   "排序与状态筛选",
+						SkipFocus: true,
 					})
 					if setBtn.Clicked() {
 						if isOpen {
@@ -596,17 +600,22 @@ func (m *model) widgetCardBox(w store.Widget, x, y, width, height float32) {
 						})
 					}
 				}
-				refreshBtn := components.Hoverable(
-					v.ButtonBase("刷新 "+w.Title).Size(26, 26).Radius(6).Disabled(ws.Busy).Tooltip("刷新"),
-					theme.Hover, theme.Press,
-				).Children(func() {
-					v.Row().Fill().Items(v.Center).Justify(v.Center).Children(func() {
-						color := theme.InkMuted
-						if ws.Busy {
-							color = theme.Border
-						}
-						v.Icon(detailRefreshIcon).Size(14, 14).Color(color)
-					})
+				refreshColor := theme.InkMuted
+				if ws.Busy {
+					refreshColor = theme.Border
+				}
+				refreshBtn := components.IconButton(components.IconButtonSpec{
+					Label:     "刷新 " + w.Title,
+					Icon:      detailRefreshIcon,
+					Size:      26,
+					IconSize:  14,
+					Bg:        theme.Faint,
+					HoverBg:   theme.Hover,
+					PressBg:   theme.Press,
+					Ink:       refreshColor,
+					Tooltip:   "刷新",
+					Disabled:  ws.Busy,
+					SkipFocus: true,
 				})
 				if refreshBtn.Clicked() {
 					m.RefreshWidget(w.ID)
@@ -878,7 +887,7 @@ func (m *model) weekTimeBody(ws *workbench.WidgetData) {
 					}
 					label := fmt.Sprintf("#%d %s", e.IssueID, title)
 					linkBtn := components.Hoverable(
-						v.ButtonBase(label).Basis(0).Grow(1).Height(22).PadX(4).Radius(4).Tooltip(label),
+						v.ButtonBase(label).Basis(0).Grow(1).Height(22).PadX(4).Radius(4).Background(theme.White).Tooltip(label),
 						theme.Blue, theme.BlueHover,
 					).Children(func() {
 						v.Row().Fill().Items(v.Center).Children(func() {
@@ -891,7 +900,7 @@ func (m *model) weekTimeBody(ws *workbench.WidgetData) {
 				} else {
 					v.Text(value(e.Project.Name)).FontSize(12).Bold().Color(theme.Text).Ellipsis().Basis(0).Grow(1)
 				}
-				editBg := gfx.Color{}
+				editBg := theme.White
 				editHover := theme.Hover
 				editIconColor := theme.InkMuted
 				if editing {
@@ -899,13 +908,18 @@ func (m *model) weekTimeBody(ws *workbench.WidgetData) {
 					editHover = theme.BlueHover
 					editIconColor = theme.Accent
 				}
-				editBtn := components.Hoverable(
-					v.ButtonBase(fmt.Sprintf("编辑工时 %d", e.ID)).Size(24, 24).Radius(5).Background(editBg).Tooltip("编辑工时"),
-					editHover, theme.Press,
-				).Children(func() {
-					v.Row().Fill().Items(v.Center).Justify(v.Center).Children(func() {
-						v.Icon(detailEditIcon).Size(13, 13).Color(editIconColor)
-					})
+				editBtn := components.IconButton(components.IconButtonSpec{
+					Label:     fmt.Sprintf("编辑工时 %d", e.ID),
+					Icon:      detailEditIcon,
+					Size:      24,
+					IconSize:  13,
+					Radius:    5,
+					Bg:        editBg,
+					HoverBg:   editHover,
+					PressBg:   theme.Press,
+					Ink:       editIconColor,
+					Tooltip:   "编辑工时",
+					SkipFocus: true,
 				})
 				if editBtn.Clicked() {
 					if editing {

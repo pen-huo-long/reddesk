@@ -121,6 +121,7 @@ type model struct {
 	updates               *updates
 	restore, auto         bool
 	strip                 *tabStrip
+	quickJumpCtrl         *quickJumpTrigger
 	views                 map[string]*tabViewState
 	recentMenu            bool
 	allTabsMenu           bool
@@ -229,6 +230,7 @@ func buildConfig(ctx context.Context, base, key string, fixture *r.Client) (*mod
 		Model:              workbench.New(ctx, delivery.Post, base, key, fixture),
 		auto:               key != "" || fixture != nil,
 		strip:              newTabStrip(),
+		quickJumpCtrl:      newQuickJumpTrigger(),
 		grid:               newDashboardGrid(),
 		views:              make(map[string]*tabViewState),
 		searchCat:          "issues",

@@ -1,6 +1,10 @@
 package theme
 
-import "github.com/vivaui/viva/gfx"
+import (
+	"time"
+
+	"github.com/vivaui/viva/gfx"
+)
 
 var (
 	Dark            bool
@@ -88,8 +92,8 @@ func GfxTheme() gfx.Theme {
 	} else {
 		t = gfx.LightTheme()
 	}
-	// 关闭默认 150ms 状态过渡动画与 Tooltip 驻留延迟，悬停即时反馈且不占用过渡槽内存
+	// 关闭默认 150ms 状态过渡动画保证悬停即时变色；Tooltip 保留 350ms 驻留延迟避免滑过按钮即刻重建文本层
 	t.Transition = gfx.Motion{}
-	t.TooltipDelay = 0
+	t.TooltipDelay = 350 * time.Millisecond
 	return t
 }
