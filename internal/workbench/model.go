@@ -49,6 +49,7 @@ type reader interface {
 	UpdateIssue(context.Context, int, string, r.IssuePatch) error
 	CreateIssue(context.Context, r.CreateIssueRequest) (r.Issue, error)
 	CreateTimeEntry(context.Context, r.CreateTimeEntryRequest) (r.TimeEntry, error)
+	UpdateTimeEntry(context.Context, r.UpdateTimeEntryRequest) error
 	UpdateWiki(context.Context, r.UpdateWikiRequest) error
 	FetchIssuePageMeta(context.Context, int) (r.IssuePageMeta, error)
 	ToggleChecklistItem(context.Context, int, int, string, bool) error
@@ -167,6 +168,7 @@ type Model struct {
 	EditDrafts                      map[int]*IssueEditDraft
 	WikiDrafts                      map[string]*WikiEditDraft
 	TimeDrafts                      map[int]*TimeEntryDraft
+	TimeEdit                        *TimeEntryEditDraft
 	NewIssue                        *NewIssueDraft
 	uploadSeq                       uint64
 }

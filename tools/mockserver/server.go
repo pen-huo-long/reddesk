@@ -665,6 +665,56 @@ func (st *mockState) serve(w http.ResponseWriter, req *http.Request) {
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
+		if strings.HasPrefix(path, "time_entries/") && strings.HasSuffix(path, ".json") {
+			idStr := strings.TrimSuffix(strings.TrimPrefix(path, "time_entries/"), ".json")
+			entryID, err := strconv.Atoi(idStr)
+			if err != nil || entryID <= 0 {
+				w.WriteHeader(404)
+				return
+			}
+			var body struct {
+				Entry map[string]any `json:"time_entry"`
+			}
+			if err := json.NewDecoder(req.Body).Decode(&body); err != nil || body.Entry == nil {
+				w.WriteHeader(422)
+				write(object{"errors": []string{"请求体无效"}})
+				return
+			}
+			hrs, okHrs := asFloat(body.Entry["hours"])
+			actID, _ := asInt(body.Entry["activity_id"])
+			if !okHrs || hrs <= 0 || actID <= 0 {
+				w.WriteHeader(422)
+				write(object{"errors": []string{"工时与活动不能为空"}})
+				return
+			}
+			for i := range st.timeEntries {
+				eid, _ := asInt(st.timeEntries[i]["id"])
+				if eid != entryID {
+					continue
+				}
+				oldHrs, _ := asFloat(st.timeEntries[i]["hours"])
+				st.timeEntries[i]["hours"] = hrs
+				st.timeEntries[i]["activity"] = ref(actID, safeName(activities, actID))
+				if spentOn, ok := body.Entry["spent_on"].(string); ok && strings.TrimSpace(spentOn) != "" {
+					st.timeEntries[i]["spent_on"] = strings.TrimSpace(spentOn)
+				}
+				if comments, ok := body.Entry["comments"].(string); ok {
+					st.timeEntries[i]["comments"] = comments
+				}
+				if issObj, ok := st.timeEntries[i]["issue"].(object); ok {
+					if issID, _ := asInt(issObj["id"]); issID > 0 {
+						if x := st.findIssue(issID); x != nil {
+							x.spent += hrs - oldHrs
+							x.updated = st.nextTimestamp()
+						}
+					}
+				}
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+			w.WriteHeader(404)
+			return
+		}
 		if strings.HasPrefix(path, "checklists/") && strings.HasSuffix(path, ".json") {
 			idStr := strings.TrimSuffix(strings.TrimPrefix(path, "checklists/"), ".json")
 			itemID, err := strconv.Atoi(idStr)

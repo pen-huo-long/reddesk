@@ -40,7 +40,7 @@ func NormalizeWindowState(st WindowState) WindowState {
 		st.Height = DefaultWindowHeight
 	}
 	if st.HasOrigin {
-		if st.X < -2000 || st.X > 10000 || st.Y < -200 || st.Y > 6000 {
+		if st.X < -16000 || st.X > 16000 || st.Y < -16000 || st.Y > 16000 {
 			st.HasOrigin = false
 			st.X, st.Y = 0, 0
 		}

@@ -3,6 +3,8 @@ package ui
 
 import (
 	"context"
+	"math"
+	"sync"
 	"time"
 
 	"github.com/vivaui/viva/app"
@@ -75,83 +77,108 @@ type tabViewState struct {
 
 type model struct {
 	*workbench.Model
-	updates              *updates
-	restore, auto        bool
-	strip                *tabStrip
-	views                map[string]*tabViewState
-	recentMenu           bool
-	allTabsMenu          bool
-	focusSearch          bool
-	quickJumpOpen        bool
-	quickJumpDismissed   bool
-	quickJumpText        string
-	quickJumpFocusFrames int
-	quickJumpErr         string
-	quickJumpAnchorRect  gfx.Rect
-	quickJumpPanelRect   gfx.Rect
-	quickJumpInputID     gfx.ID
-	quickJumpLeaveAt     time.Duration
-	lastContentKey       string
-	darkMode             bool
-	gfxTheme             gfx.Theme
-	userMenu             bool
-	tabCtxMenu           bool
-	tabCtxRect           gfx.Rect
-	tabCtxKey            string
-	customizeOpen        bool
-	addWidgetMenu        bool
-	grid                 *dashboardGrid
-	selectedTimeDay      string
-	searchCat            string
-	searchPanel          string
-	searchScrollY        map[string]float32
-	pendingSearchY       map[string]float32
-	presetName           string
-	editing              int
-	deleting             int
-	filterSearch         string
-	filterOpens          filterOpens
-	issueListVer         uint64
-	wikiListVer          uint64
-	issueList            v.ListState
-	wikiList             v.ListState
-	newPreviewState      *tabViewState
-	editAssigneeOpen     bool
-	editAssigneeSearch   string
-	newAssigneeOpen      bool
-	newAssigneeSearch    string
-	newProjectOpen       bool
-	newProjectSearch     string
-	newProjectExpanded   map[int]bool
-	datePickers          map[string]*datePickerState
-	editorStates         map[string]*editorSyncState
-	editorHeights        map[string]float32
-	editorResizeID       string
-	editorResizeStartY   float32
-	editorResizeStartH   float32
-	localBitmapSeq       uint64
-	pasteSeq             uint64
-	avatarVer            int
-	avatarBitmap         gfx.Bitmap
-	tableModal           tableModalState
-	multiAssigneeModal   multiAssigneeModalState
-	msgLastText          string
-	msgShownAt           time.Duration
-	msgShownPage         string
-	winState             store.WindowState
-	persistWindow        bool
-	widgetSettingsID     string
-	widgetSettingsOpen   bool
+	updates               *updates
+	restore, auto         bool
+	strip                 *tabStrip
+	views                 map[string]*tabViewState
+	recentMenu            bool
+	allTabsMenu           bool
+	focusSearch           bool
+	quickJumpOpen         bool
+	quickJumpDismissed    bool
+	quickJumpText         string
+	quickJumpFocusFrames  int
+	quickJumpErr          string
+	quickJumpAnchorRect   gfx.Rect
+	quickJumpPanelRect    gfx.Rect
+	quickJumpInputID      gfx.ID
+	quickJumpLeaveAt      time.Duration
+	lastContentKey        string
+	darkMode              bool
+	gfxTheme              gfx.Theme
+	userMenu              bool
+	tabCtxMenu            bool
+	tabCtxRect            gfx.Rect
+	tabCtxKey             string
+	customizeOpen         bool
+	addWidgetMenu         bool
+	grid                  *dashboardGrid
+	selectedTimeDay       string
+	searchCat             string
+	searchPanel           string
+	searchScrollY         map[string]float32
+	pendingSearchY        map[string]float32
+	presetName            string
+	editing               int
+	deleting              int
+	filterSearch          string
+	filterOpens           filterOpens
+	issueListVer          uint64
+	wikiListVer           uint64
+	issueList             v.ListState
+	wikiList              v.ListState
+	newPreviewState       *tabViewState
+	editAssigneeOpen      bool
+	editAssigneeSearch    string
+	newAssigneeOpen       bool
+	newAssigneeSearch     string
+	newProjectOpen        bool
+	newProjectSearch      string
+	newProjectExpanded    map[int]bool
+	datePickers           map[string]*datePickerState
+	editorStates          map[string]*editorSyncState
+	editorHeights         map[string]float32
+	editorResizeID        string
+	editorResizeStartY    float32
+	editorResizeStartH    float32
+	localBitmapSeq        uint64
+	pasteSeq              uint64
+	avatarVer             int
+	avatarBitmap          gfx.Bitmap
+	tableModal            tableModalState
+	multiAssigneeModal    multiAssigneeModalState
+	msgLastText           string
+	msgShownAt            time.Duration
+	msgShownPage          string
+	winState              store.WindowState
+	persistWindow         bool
+	win                   *app.Window
+	winSaveMu             sync.Mutex
+	winSaveTimer          *time.Timer
+	restoreOriginActive   bool
+	restoreOriginTarget   gfx.Point
+	restoreOriginAttempts int
+	restoreOriginDeadline time.Time
+	widgetSettingsID      string
+	widgetSettingsOpen    bool
 }
 
 func Run(base, key string, fixture *r.Client) error {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	var canvas gfx.Canvas
-	return app.RunCanvas(config(ctx, base, key, fixture), &canvas)
+	m, appCfg, pageCfg := buildConfig(ctx, base, key, fixture)
+	return app.RunApplication(func(application *app.Application) error {
+		win, err := desktop.OpenWindow(application, appCfg, pageCfg)
+		if err != nil {
+			return err
+		}
+		m.win = win
+		if m.restoreOriginActive {
+			tx := int(math.Round(float64(m.restoreOriginTarget.X)))
+			ty := int(math.Round(float64(m.restoreOriginTarget.Y)))
+			m.restoreOriginAttempts = 1
+			_ = win.SetPosition(tx, ty)
+		}
+		return nil
+	})
 }
 
 func config(ctx context.Context, base, key string, fixture *r.Client) app.Config {
+	_, appCfg, pageCfg := buildConfig(ctx, base, key, fixture)
+	return desktop.Configure(v.NewPage(pageCfg), appCfg)
+}
+
+func buildConfig(ctx context.Context, base, key string, fixture *r.Client) (*model, app.Config, v.PageConfig) {
 	delivery := &app.Delivery{}
 	m := &model{
 		Model:              workbench.New(ctx, delivery.Post, base, key, fixture),
@@ -175,6 +202,7 @@ func config(ctx context.Context, base, key string, fixture *r.Client) app.Config
 		ctx:  ctx,
 		post: delivery.Post,
 		beforeInstall: func() {
+			m.captureCurrentWindowFrame()
 			m.saveWindowState()
 			_ = m.SaveTabsForUpdate()
 		},
@@ -185,17 +213,22 @@ func config(ctx context.Context, base, key string, fixture *r.Client) app.Config
 		m.persistWindow = true
 	}
 	m.winState = ws
+	if m.persistWindow && ws.HasOrigin && !ws.Maximized {
+		m.restoreOriginActive = true
+		m.restoreOriginTarget = gfx.Point{X: ws.X, Y: ws.Y}
+		m.restoreOriginDeadline = time.Now().Add(800 * time.Millisecond)
+	}
 	savedDark := updater.Load().DarkMode
 	theme.Apply(savedDark)
 	m.darkMode = savedDark
 	m.gfxTheme = theme.GfxTheme()
-	page := v.NewPage(v.PageConfig{View: m.page, Theme: &m.gfxTheme})
+	pageCfg := v.PageConfig{View: m.page, Theme: &m.gfxTheme}
 	var origin *gfx.Point
 	if ws.HasOrigin {
 		pt := gfx.Point{X: ws.X, Y: ws.Y}
 		origin = &pt
 	}
-	return desktop.Configure(page, app.Config{
+	appCfg := app.Config{
 		Title:          buildinfo.Title,
 		Width:          ws.Width,
 		Height:         ws.Height,
@@ -206,22 +239,60 @@ func config(ctx context.Context, base, key string, fixture *r.Client) app.Config
 		WindowMode:     app.WindowCustomTitlebar,
 		TitlebarHeight: titlebarHeight,
 		OnFrameChange: func(frame gfx.Rect) {
-			if !m.winState.Maximized && frame.Width >= store.MinWindowWidth && frame.Height >= store.MinWindowHeight {
+			if m.winState.Maximized {
+				return
+			}
+			if m.restoreOriginActive {
+				dx := frame.X - m.restoreOriginTarget.X
+				if dx < 0 {
+					dx = -dx
+				}
+				dy := frame.Y - m.restoreOriginTarget.Y
+				if dy < 0 {
+					dy = -dy
+				}
+				if (dx <= 4 && dy <= 4) || time.Now().After(m.restoreOriginDeadline) {
+					m.restoreOriginActive = false
+				} else {
+					if m.restoreOriginAttempts < 2 && m.win != nil {
+						m.restoreOriginAttempts++
+						win := m.win
+						tx := int(math.Round(float64(m.restoreOriginTarget.X)))
+						ty := int(math.Round(float64(m.restoreOriginTarget.Y)))
+						time.AfterFunc(60*time.Millisecond, func() {
+							_ = win.SetPosition(tx, ty)
+						})
+					}
+					return
+				}
+			}
+			if frame.Width >= store.MinWindowWidth && frame.Height >= store.MinWindowHeight {
 				m.winState.HasOrigin = true
 				m.winState.X = frame.X
 				m.winState.Y = frame.Y
 				m.winState.Width = int(frame.Width)
 				m.winState.Height = int(frame.Height)
+				m.scheduleSaveWindowState()
 			}
 		},
 		OnResize: func(size gfx.Size) {
 			if !m.winState.Maximized && size.Width >= store.MinWindowWidth && size.Height >= store.MinWindowHeight {
 				m.winState.Width = int(size.Width)
 				m.winState.Height = int(size.Height)
+				m.scheduleSaveWindowState()
 			}
 		},
 		OnMaximize: func(maximized bool) {
 			m.winState.Maximized = maximized
+			if maximized {
+				m.restoreOriginActive = false
+			}
+			m.scheduleSaveWindowState()
+		},
+		OnCloseRequest: func(closeWin func()) {
+			m.captureCurrentWindowFrame()
+			m.saveWindowState()
+			closeWin()
 		},
 		OnClosed: func() {
 			m.saveWindowState()
@@ -246,13 +317,48 @@ func config(ctx context.Context, base, key string, fixture *r.Client) app.Config
 			}
 		},
 		Delivery: delivery,
+	}
+	return m, appCfg, pageCfg
+}
+
+func (m *model) captureCurrentWindowFrame() {
+	if !m.persistWindow || m.win == nil || m.winState.Maximized || m.restoreOriginActive {
+		return
+	}
+	if rect, ok := m.win.Frame(); ok && rect.Width >= store.MinWindowWidth && rect.Height >= store.MinWindowHeight {
+		m.winState.HasOrigin = true
+		m.winState.X = rect.X
+		m.winState.Y = rect.Y
+		m.winState.Width = int(rect.Width)
+		m.winState.Height = int(rect.Height)
+	}
+}
+
+func (m *model) scheduleSaveWindowState() {
+	if !m.persistWindow {
+		return
+	}
+	snap := m.winState
+	m.winSaveMu.Lock()
+	if m.winSaveTimer != nil {
+		m.winSaveTimer.Stop()
+	}
+	m.winSaveTimer = time.AfterFunc(400*time.Millisecond, func() {
+		_ = store.SaveWindowState(snap)
 	})
+	m.winSaveMu.Unlock()
 }
 
 func (m *model) saveWindowState() {
 	if !m.persistWindow {
 		return
 	}
+	m.winSaveMu.Lock()
+	if m.winSaveTimer != nil {
+		m.winSaveTimer.Stop()
+		m.winSaveTimer = nil
+	}
+	m.winSaveMu.Unlock()
 	_ = store.SaveWindowState(m.winState)
 }
 

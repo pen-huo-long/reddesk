@@ -1264,6 +1264,121 @@ func (m *Model) SubmitTimeEntry(issueID int) {
 	}()
 }
 
+// ── 编辑已有工时记录 ──────────────────────────────────────────────────────────
+
+type TimeEntryEditDraft struct {
+	Open        bool
+	EntryID     int
+	IssueID     int
+	ProjectName string
+	Subject     string
+	SpentOn     string
+	Hours       string
+	ActivityID  int
+	Comments    string
+	Submitting  bool
+	Err         string
+}
+
+func (m *Model) OpenTimeEntryEdit(e r.TimeEntry) {
+	if e.ID <= 0 {
+		return
+	}
+	actID := e.Activity.ID
+	if actID == 0 && len(m.Catalog.Activities) > 0 {
+		actID = m.Catalog.Activities[0].ID
+	}
+	spent := strings.TrimSpace(e.SpentOn)
+	if spent == "" {
+		spent = time.Now().Format("2006-01-02")
+	}
+	m.TimeEdit = &TimeEntryEditDraft{
+		Open:        true,
+		EntryID:     e.ID,
+		IssueID:     e.IssueID,
+		ProjectName: e.Project.Name,
+		Subject:     e.Subject,
+		SpentOn:     spent,
+		Hours:       fmt.Sprintf("%g", e.Hours),
+		ActivityID:  actID,
+		Comments:    e.Comments,
+	}
+}
+
+func (m *Model) CloseTimeEntryEdit() {
+	if m.TimeEdit == nil || m.TimeEdit.Submitting {
+		return
+	}
+	m.TimeEdit = nil
+}
+
+func (m *Model) SubmitTimeEntryEdit() {
+	d := m.TimeEdit
+	if d == nil || !d.Open || d.Submitting || m.client == nil {
+		return
+	}
+	hrs, err := ParseHours(d.Hours)
+	if err != nil {
+		d.Err = err.Error()
+		return
+	}
+	spentOn := strings.TrimSpace(d.SpentOn)
+	if spentOn == "" {
+		spentOn = time.Now().Format("2006-01-02")
+	} else if _, err := time.Parse("2006-01-02", spentOn); err != nil {
+		d.Err = "日期格式应为 YYYY-MM-DD"
+		return
+	}
+	if d.ActivityID <= 0 {
+		d.Err = "请选择工时活动"
+		return
+	}
+	entryID := d.EntryID
+	issueID := d.IssueID
+	req := r.UpdateTimeEntryRequest{
+		ID:         entryID,
+		SpentOn:    spentOn,
+		Hours:      hrs,
+		ActivityID: d.ActivityID,
+		Comments:   strings.TrimSpace(d.Comments),
+	}
+	d.Submitting = true
+	d.Err = ""
+	c := m.client
+	ctx := m.ctx
+	post := m.post
+	go func() {
+		err := c.UpdateTimeEntry(ctx, req)
+		post(func() {
+			if m.client != c {
+				return
+			}
+			cur := m.TimeEdit
+			if cur != nil && cur.EntryID == entryID {
+				cur.Submitting = false
+			}
+			if err != nil {
+				if errors.Is(err, r.Status(401)) {
+					m.Logout(err.Error())
+					return
+				}
+				if cur != nil && cur.EntryID == entryID {
+					cur.Err = err.Error()
+				}
+				return
+			}
+			if cur != nil && cur.EntryID == entryID {
+				m.TimeEdit = nil
+			}
+			m.Message = fmt.Sprintf("已更新工时 %.2g h", hrs)
+			m.RefreshWeekTimeWidgets()
+			if issueID > 0 && m.findTab(fmt.Sprintf("issue:%d", issueID)) != nil {
+				m.ReloadTab(fmt.Sprintf("issue:%d", issueID))
+			}
+		})
+	}()
+}
+
 // ── 新建工单 / 建子任务草稿（精确动态自定义字段） ────────────────────────────────
 
 type NewIssueDraft struct {

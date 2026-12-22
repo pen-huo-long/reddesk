@@ -25,9 +25,14 @@ func TestWindowStatePersistenceAndBounds(t *testing.T) {
 		t.Fatalf("loaded = %+v, want %+v", got, want)
 	}
 	// 越界尺寸与坐标回退安全默认
-	norm := NormalizeWindowState(WindowState{Width: 200, Height: 99999, HasOrigin: true, X: 99999, Y: -999})
+	norm := NormalizeWindowState(WindowState{Width: 200, Height: 99999, HasOrigin: true, X: 99999, Y: -99999})
 	if norm.Width != DefaultWindowWidth || norm.Height != DefaultWindowHeight || norm.HasOrigin {
 		t.Fatalf("unexpected normalized state: %+v", norm)
+	}
+	// 多屏合理负坐标保留
+	multi := NormalizeWindowState(WindowState{Width: 1280, Height: 800, HasOrigin: true, X: -2560, Y: -1080})
+	if !multi.HasOrigin || multi.X != -2560 || multi.Y != -1080 {
+		t.Fatalf("expected valid multi-monitor negative origin preserved, got %+v", multi)
 	}
 }
 

@@ -157,21 +157,35 @@ func (m *model) page() {
 }
 
 func (m *model) resetUIOnDisconnect() {
+	m.winSaveMu.Lock()
+	oldTimer := m.winSaveTimer
+	m.winSaveTimer = nil
+	m.winSaveMu.Unlock()
+	if oldTimer != nil {
+		oldTimer.Stop()
+	}
 	*m = model{
-		Model:           m.Model,
-		updates:         m.updates,
-		strip:           m.strip,
-		grid:            m.grid,
-		darkMode:        m.darkMode,
-		gfxTheme:        m.gfxTheme,
-		views:           make(map[string]*tabViewState),
-		searchCat:       "issues",
-		searchScrollY:   make(map[string]float32),
-		pendingSearchY:  make(map[string]float32),
-		datePickers:     make(map[string]*datePickerState),
-		editorStates:    make(map[string]*editorSyncState),
-		editorHeights:   make(map[string]float32),
-		newPreviewState: &tabViewState{tab: "详情", scrollOffset: make(map[string]float32), openAttachments: make(map[int]bool), jumpToHeadingIdx: -1, highlightHeadingIdx: -1},
+		Model:                 m.Model,
+		updates:               m.updates,
+		strip:                 m.strip,
+		grid:                  m.grid,
+		darkMode:              m.darkMode,
+		gfxTheme:              m.gfxTheme,
+		winState:              m.winState,
+		persistWindow:         m.persistWindow,
+		win:                   m.win,
+		restoreOriginActive:   m.restoreOriginActive,
+		restoreOriginTarget:   m.restoreOriginTarget,
+		restoreOriginAttempts: m.restoreOriginAttempts,
+		restoreOriginDeadline: m.restoreOriginDeadline,
+		views:                 make(map[string]*tabViewState),
+		searchCat:             "issues",
+		searchScrollY:         make(map[string]float32),
+		pendingSearchY:        make(map[string]float32),
+		datePickers:           make(map[string]*datePickerState),
+		editorStates:          make(map[string]*editorSyncState),
+		editorHeights:         make(map[string]float32),
+		newPreviewState:       &tabViewState{tab: "详情", scrollOffset: make(map[string]float32), openAttachments: make(map[int]bool), jumpToHeadingIdx: -1, highlightHeadingIdx: -1},
 	}
 }
 

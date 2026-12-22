@@ -1274,9 +1274,9 @@ func (m *model) contentView(tab *workbench.Tab) {
 						m.commentComposer(state, x, rctx)
 					} else {
 						v.Row().FillWidth().Background(theme.Faint).Radius(8).PadX(12).PadY(10).Items(v.Center).Gap(10).Children(func() {
-							components.Small("按 Ctrl/Shift 或点击右侧按钮即可回复评论")
+							components.Small("点击右侧按钮展开评论输入区")
 							v.Spacer()
-							if components.Hand(components.LabelButton("+ 写评论", "展开写评论").Outline().Height(28).PadX(12)).Clicked() {
+							if detailIconTextAction(detailCommentIcon, "评论", "展开写评论", false).Clicked() {
 								state.commentComposerOpen = true
 								state.scrollToBottom = 3
 							}
@@ -1555,7 +1555,7 @@ func (m *model) relationsSection(state *tabViewState, x *r.Issue) {
 				state.childrenOpen = !state.childrenOpen
 			}
 			v.Spacer()
-			if components.Hand(components.LabelButton("+ 新增", "添加子任务").Outline()).Clicked() {
+			if detailIconTextAction(titlePlusIcon, "新增", "添加子任务", false).Clicked() {
 				m.OpenNewIssue(x)
 			}
 		})
@@ -1580,7 +1580,7 @@ func (m *model) relationsSection(state *tabViewState, x *r.Issue) {
 				state.relationsOpen = !state.relationsOpen
 			}
 			v.Spacer()
-			if components.Hand(components.LabelButton("+ 新增", "添加相关问题").Outline()).Clicked() {
+			if detailIconTextAction(titlePlusIcon, "新增", "添加相关问题", relDraft.Open).Clicked() {
 				relDraft.Open = !relDraft.Open
 				relDraft.Err = ""
 				if relDraft.Open {

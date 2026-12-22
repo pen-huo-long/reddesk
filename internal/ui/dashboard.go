@@ -528,17 +528,18 @@ func hasWidget(items []store.Widget, id string) bool {
 	return false
 }
 
-var widgetSettingsIcon = gfx.Icon{ViewBox: 24, Stroke: 1.9, Cap: gfx.CapRound, Join: gfx.JoinRound, Commands: []gfx.PathCommand{
-	gfx.MoveTo(12, 8.5), gfx.QuadTo(15.5, 8.5, 15.5, 12), gfx.QuadTo(15.5, 15.5, 12, 15.5),
-	gfx.QuadTo(8.5, 15.5, 8.5, 12), gfx.QuadTo(8.5, 8.5, 12, 8.5),
-	gfx.MoveTo(12, 2.5), gfx.LineTo(12, 5.2),
-	gfx.MoveTo(12, 18.8), gfx.LineTo(12, 21.5),
-	gfx.MoveTo(2.5, 12), gfx.LineTo(5.2, 12),
-	gfx.MoveTo(18.8, 12), gfx.LineTo(21.5, 12),
-	gfx.MoveTo(5.3, 5.3), gfx.LineTo(7.2, 7.2),
-	gfx.MoveTo(16.8, 16.8), gfx.LineTo(18.7, 18.7),
-	gfx.MoveTo(18.7, 5.3), gfx.LineTo(16.8, 7.2),
-	gfx.MoveTo(7.2, 16.8), gfx.LineTo(5.3, 18.7),
+var widgetSettingsIcon = gfx.Icon{ViewBox: 24, Stroke: 1.75, Cap: gfx.CapRound, Join: gfx.JoinRound, Commands: []gfx.PathCommand{
+	gfx.MoveTo(10.5, 4.8), gfx.LineTo(10.8, 2.0), gfx.LineTo(13.2, 2.0), gfx.LineTo(13.5, 4.8),
+	gfx.LineTo(16.0, 5.9), gfx.LineTo(18.2, 4.1), gfx.LineTo(19.9, 5.8), gfx.LineTo(18.1, 8.0),
+	gfx.LineTo(19.2, 10.5), gfx.LineTo(22.0, 10.8), gfx.LineTo(22.0, 13.2), gfx.LineTo(19.2, 13.5),
+	gfx.LineTo(18.1, 16.0), gfx.LineTo(19.9, 18.2), gfx.LineTo(18.2, 19.9), gfx.LineTo(16.0, 18.1),
+	gfx.LineTo(13.5, 19.2), gfx.LineTo(13.2, 22.0), gfx.LineTo(10.8, 22.0), gfx.LineTo(10.5, 19.2),
+	gfx.LineTo(8.0, 18.1), gfx.LineTo(5.8, 19.9), gfx.LineTo(4.1, 18.2), gfx.LineTo(5.9, 16.0),
+	gfx.LineTo(4.8, 13.5), gfx.LineTo(2.0, 13.2), gfx.LineTo(2.0, 10.8), gfx.LineTo(4.8, 10.5),
+	gfx.LineTo(5.9, 8.0), gfx.LineTo(4.1, 5.8), gfx.LineTo(5.8, 4.1), gfx.LineTo(8.0, 5.9),
+	gfx.ClosePath(),
+	gfx.MoveTo(12, 9.0), gfx.QuadTo(15.0, 9.0, 15.0, 12), gfx.QuadTo(15.0, 15.0, 12, 15.0),
+	gfx.QuadTo(9.0, 15.0, 9.0, 12), gfx.QuadTo(9.0, 9.0, 12, 9.0),
 }}
 
 func (m *model) widgetCardBox(w store.Widget, x, y, width, height float32) {
@@ -659,6 +660,13 @@ func (m *model) widgetCardBox(w store.Widget, x, y, width, height float32) {
 	})
 }
 
+func visibleFilterStatuses(statuses []r.Ref) []r.Ref {
+	if len(statuses) > 6 {
+		return statuses[:len(statuses)-6]
+	}
+	return statuses
+}
+
 func (m *model) widgetSettingsContent(w store.Widget) {
 	type sortOpt struct {
 		key   string
@@ -666,10 +674,8 @@ func (m *model) widgetSettingsContent(w store.Widget) {
 	}
 	sortOpts := []sortOpt{
 		{"", "最近更新"},
-		{"status", "状态顺序"},
-		{"created_desc", "创建时间 ↓"},
-		{"created_asc", "创建时间 ↑"},
-		{"done_desc", "完成度 ↓"},
+		{"status", "状态排序"},
+		{"created_desc", "最近创建"},
 		{"done_asc", "完成度 ↑"},
 	}
 	v.Column().FillWidth().Gap(10).Children(func() {
@@ -715,12 +721,13 @@ func (m *model) widgetSettingsContent(w store.Widget) {
 		v.Divider()
 		v.Column().FillWidth().Gap(6).Children(func() {
 			components.Small("状态筛选（多选，不选则显示全部未关闭）")
-			if len(m.Catalog.Statuses) == 0 {
+			visibleStatuses := visibleFilterStatuses(m.Catalog.Statuses)
+			if len(visibleStatuses) == 0 {
 				components.Small("正在读取状态列表…")
 				return
 			}
 			v.Flow().FillWidth().Gap(6).Children(func() {
-				for _, st := range m.Catalog.Statuses {
+				for _, st := range visibleStatuses {
 					checked := slices.Contains(w.Statuses, st.ID)
 					bg := theme.Faint
 					fg := theme.Text
@@ -764,6 +771,7 @@ func (m *model) issueCompactRow(row r.Row, layout issueRowLayout) {
 func (m *model) weekTimeBody(ws *workbench.WidgetData) {
 	if m.selectedTimeDay != "" && (m.selectedTimeDay < ws.WeekFrom || m.selectedTimeDay > ws.WeekTo) {
 		m.selectedTimeDay = ""
+		m.CloseTimeEntryEdit()
 	}
 	var total float64
 	byDay := make(map[string]float64)
@@ -822,6 +830,7 @@ func (m *model) weekTimeBody(ws *workbench.WidgetData) {
 					} else {
 						m.selectedTimeDay = d
 					}
+					m.CloseTimeEntryEdit()
 				}
 			}
 		})
@@ -848,28 +857,137 @@ func (m *model) weekTimeBody(ws *workbench.WidgetData) {
 	}
 	for _, e := range dayEntries {
 		v.KeyInt(e.ID)
-		v.Column().FillWidth().Background(theme.White).Radius(7).Pad(10).Gap(4).Children(func() {
-			components.Row(func() {
-				v.Text(fmt.Sprintf("%g h", e.Hours)).FontSize(13).Bold().Color(theme.Accent)
-				components.Small(nonemptyJoin(" · ", e.Activity.Name, e.Project.Name))
-				v.Spacer()
-				components.Small(e.SpentOn)
+		editing := m.TimeEdit != nil && m.TimeEdit.Open && m.TimeEdit.EntryID == e.ID
+		cardBorder := theme.Border
+		if editing {
+			cardBorder = theme.Accent
+		}
+		v.Column().FillWidth().Background(theme.White).Border(1, cardBorder).Radius(7).PadX(10).PadY(7).Gap(3).Children(func() {
+			// 第一行：工时 + 活动标签 + 工单标题/项目 + 编辑图标按钮
+			v.Row().FillWidth().Items(v.Center).Gap(6).Children(func() {
+				v.Text(fmt.Sprintf("%g h", e.Hours)).FontSize(13).Bold().Color(theme.Accent).Shrink(0)
+				if e.Activity.Name != "" {
+					v.Text(e.Activity.Name).FontSize(11).Color(theme.InkMuted).Background(theme.Faint).Radius(4).PadX(5).PadY(1).Shrink(0)
+				}
+				if e.IssueID > 0 {
+					title := e.Subject
+					if title == "" {
+						title = fmt.Sprintf("工单 #%d", e.IssueID)
+					}
+					label := fmt.Sprintf("#%d %s", e.IssueID, title)
+					linkBtn := components.Hoverable(
+						v.ButtonBase(label).Basis(0).Grow(1).Height(22).PadX(4).Radius(4).Tooltip(label),
+						theme.Blue, theme.BlueHover,
+					).Children(func() {
+						v.Row().Fill().Items(v.Center).Children(func() {
+							v.Text(label).FontSize(12).Bold().Color(theme.Text).Ellipsis().Basis(0).Grow(1)
+						})
+					})
+					if linkBtn.Clicked() {
+						m.OpenRow(r.Row{ID: e.IssueID, Title: e.Subject, Project: e.Project.Name}, false)
+					}
+				} else {
+					v.Text(value(e.Project.Name)).FontSize(12).Bold().Color(theme.Text).Ellipsis().Basis(0).Grow(1)
+				}
+				editBg := gfx.Color{}
+				editHover := theme.Hover
+				editIconColor := theme.InkMuted
+				if editing {
+					editBg = theme.Blue
+					editHover = theme.BlueHover
+					editIconColor = theme.Accent
+				}
+				editBtn := components.Hoverable(
+					v.ButtonBase(fmt.Sprintf("编辑工时 %d", e.ID)).Size(24, 24).Radius(5).Background(editBg).Tooltip("编辑工时"),
+					editHover, theme.Press,
+				).Children(func() {
+					v.Row().Fill().Items(v.Center).Justify(v.Center).Children(func() {
+						v.Icon(detailEditIcon).Size(13, 13).Color(editIconColor)
+					})
+				})
+				if editBtn.Clicked() {
+					if editing {
+						m.CloseTimeEntryEdit()
+					} else {
+						m.OpenTimeEntryEdit(e)
+					}
+				}
 			})
+			// 第二行：项目/备注单行摘要 + 日期
+			var summary string
 			if e.IssueID > 0 {
-				title := e.Subject
-				if title == "" {
-					title = fmt.Sprintf("工单 #%d", e.IssueID)
-				}
-				label := fmt.Sprintf("#%d %s", e.IssueID, title)
-				if components.Hand(v.Button(label).Ghost().FillWidth()).Clicked() {
-					m.OpenRow(r.Row{ID: e.IssueID, Title: e.Subject, Project: e.Project.Name}, false)
-				}
+				summary = nonemptyJoin(" · ", e.Project.Name, strings.TrimSpace(e.Comments))
+			} else {
+				summary = strings.TrimSpace(e.Comments)
 			}
-			if e.Comments != "" {
-				v.Wrap(e.Comments).FillWidth().FontSize(13).Muted()
+			if summary == "" {
+				summary = "无备注"
+			}
+			v.Row().FillWidth().Items(v.Center).Gap(8).Children(func() {
+				v.Text(summary).FontSize(12).Muted().Ellipsis().Basis(0).Grow(1)
+				v.Text(e.SpentOn).FontSize(11).Muted().Shrink(0)
+			})
+		})
+		if editing {
+			m.weekTimeEditPanel(e.ID)
+		}
+	}
+}
+
+func (m *model) weekTimeEditPanel(entryID int) {
+	ed := m.TimeEdit
+	if ed == nil || !ed.Open || ed.EntryID != entryID {
+		return
+	}
+	if ed.ActivityID == 0 && len(m.Catalog.Activities) > 0 {
+		ed.ActivityID = m.Catalog.Activities[0].ID
+	}
+	v.Column().FillWidth().Background(theme.Faint).Border(1, theme.Accent).Radius(7).Pad(10).Gap(8).Children(func() {
+		v.Row().FillWidth().Gap(8).Items(v.End).Children(func() {
+			v.Column().Width(88).Shrink(0).Gap(3).Children(func() {
+				components.Small("耗时")
+				v.TextField(&ed.Hours, "编辑工时耗时", "1.5 或 1:30").FillWidth()
+			})
+			v.Column().Width(142).Shrink(0).Gap(3).Children(func() {
+				components.Small("日期")
+				m.datePicker(fmt.Sprintf("weektime-edit:%d", entryID), "编辑工时日期", &ed.SpentOn, "选择日期", false, false)
+			})
+			v.Column().Basis(0).Grow(1).Gap(3).Children(func() {
+				components.Small("活动")
+				selectRef("编辑工时活动", &ed.ActivityID, m.Catalog.Activities, false, "选择活动", len(m.Catalog.Activities) == 0)
+			})
+		})
+		if strings.TrimSpace(ed.Hours) != "" {
+			if hrs, err := workbench.ParseHours(ed.Hours); err == nil {
+				v.Text(fmt.Sprintf("= %.2g h", hrs)).FontSize(12).Bold().Color(theme.Success)
+			} else {
+				v.Text(err.Error()).FontSize(12).Color(theme.Warn)
+			}
+		}
+		v.Column().FillWidth().Gap(3).Children(func() {
+			components.Small("备注")
+			tf := v.TextField(&ed.Comments, "编辑工时备注", "填写工作内容说明").FillWidth()
+			if tf.Submitted() {
+				m.SubmitTimeEntryEdit()
 			}
 		})
-	}
+		if ed.Err != "" {
+			v.Wrap(ed.Err).FillWidth().FontSize(12).Color(theme.Warn)
+		}
+		components.Row(func() {
+			v.Spacer()
+			if components.Hand(components.LabelButton("取消", "取消编辑工时").Outline().Height(26).PadX(10).Disabled(ed.Submitting)).Clicked() {
+				m.CloseTimeEntryEdit()
+			}
+			saveTxt := "保存"
+			if ed.Submitting {
+				saveTxt = "保存中…"
+			}
+			if components.Hand(components.LabelButton(saveTxt, "保存工时").Primary().Height(26).PadX(12).Disabled(ed.Submitting)).Clicked() {
+				m.SubmitTimeEntryEdit()
+			}
+		})
+	})
 }
 
 func nonemptyJoin(sep string, ss ...string) string {

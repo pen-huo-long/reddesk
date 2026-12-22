@@ -17,15 +17,18 @@ import (
 )
 
 type stub struct {
-	mu         sync.Mutex
-	commentErr error
-	commentHit int
-	updateErr  error
-	updateHit  int
-	createErr  error
-	createHit  int
-	timeErr    error
-	timeHit    int
+	mu             sync.Mutex
+	commentErr     error
+	commentHit     int
+	updateErr      error
+	updateHit      int
+	createErr      error
+	createHit      int
+	timeErr        error
+	timeHit        int
+	timeUpdateErr  error
+	timeUpdateHit  int
+	lastTimeUpdate r.UpdateTimeEntryRequest
 }
 
 func (*stub) Issue(_ context.Context, id int) (r.Issue, error) {
@@ -149,6 +152,14 @@ func (s *stub) CreateTimeEntry(_ context.Context, req r.CreateTimeEntryRequest) 
 		return r.TimeEntry{}, s.timeErr
 	}
 	return r.TimeEntry{ID: 501, IssueID: req.IssueID, Hours: req.Hours}, nil
+}
+
+func (s *stub) UpdateTimeEntry(_ context.Context, req r.UpdateTimeEntryRequest) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.timeUpdateHit++
+	s.lastTimeUpdate = req
+	return s.timeUpdateErr
 }
 
 func (*stub) FetchIssuePageMeta(context.Context, int) (r.IssuePageMeta, error) {
@@ -910,5 +921,65 @@ func TestUpdateWidgetFilterAndRestoreTabs(t *testing.T) {
 	}
 	if tab := m2.findTab("issue:8042"); tab == nil || !tab.Pinned {
 		t.Fatalf("expected issue:8042 pinned after restore: %+v", tab)
+	}
+	// 旧排序选项 created_asc / done_desc 归一化为空（最近更新）
+	if !m.UpdateWidgetFilter("assigned", "created_asc", nil) {
+		t.Fatal("UpdateWidgetFilter legacy created_asc failed")
+	}
+	take()()
+	if m.Widgets[0].Sort != "" {
+		t.Fatalf("expected legacy sort created_asc normalized to empty, got %q", m.Widgets[0].Sort)
+	}
+	if !m.UpdateWidgetFilter("assigned", "done_desc", nil) {
+		t.Fatal("UpdateWidgetFilter legacy done_desc failed")
+	}
+	take()()
+	if m.Widgets[0].Sort != "" {
+		t.Fatalf("expected legacy sort done_desc normalized to empty, got %q", m.Widgets[0].Sort)
+	}
+}
+
+func TestTimeEntryEditFlow(t *testing.T) {
+	m, take := setup(t)
+	s := m.client.(*stub)
+	m.Catalog.Activities = []r.Ref{{ID: 1, Name: "开发"}, {ID: 2, Name: "测试"}}
+	m.Widgets = []store.Widget{{ID: "weektime", Kind: store.WidgetWeekTime, Title: "本周工时", ColSpan: 6, RowSpan: 2}}
+
+	entry := r.TimeEntry{
+		ID:       101,
+		IssueID:  8042,
+		Project:  r.Ref{ID: 1, Name: "示例项目"},
+		Activity: r.Ref{ID: 1, Name: "开发"},
+		Hours:    3.5,
+		Comments: "旧备注",
+		SpentOn:  "2026-12-22",
+	}
+	m.OpenTimeEntryEdit(entry)
+	if m.TimeEdit == nil || !m.TimeEdit.Open || m.TimeEdit.EntryID != 101 || m.TimeEdit.Hours != "3.5" {
+		t.Fatalf("unexpected TimeEdit draft: %+v", m.TimeEdit)
+	}
+	// 非法工时拦截
+	m.TimeEdit.Hours = "0"
+	m.SubmitTimeEntryEdit()
+	if m.TimeEdit.Err == "" {
+		t.Fatal("expected validation error for 0 hours")
+	}
+	// 正常提交并刷新本周工时
+	m.TimeEdit.Hours = "2:30"
+	m.TimeEdit.ActivityID = 2
+	m.TimeEdit.Comments = "新备注"
+	m.SubmitTimeEntryEdit()
+	m.SubmitTimeEntryEdit() // 防重复
+	take()()
+	take()() // RefreshWeekTimeWidgets
+	s.mu.Lock()
+	hits := s.timeUpdateHit
+	last := s.lastTimeUpdate
+	s.mu.Unlock()
+	if hits != 1 || m.TimeEdit != nil || m.Message != "已更新工时 2.5 h" {
+		t.Fatalf("unexpected edit result: hits=%d draft=%+v msg=%q", hits, m.TimeEdit, m.Message)
+	}
+	if last.ID != 101 || last.Hours != 2.5 || last.ActivityID != 2 || last.Comments != "新备注" {
+		t.Fatalf("unexpected UpdateTimeEntryRequest: %+v", last)
 	}
 }

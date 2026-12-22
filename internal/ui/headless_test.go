@@ -1691,12 +1691,41 @@ func TestProjectTreeWikiTocAndEdit(t *testing.T) {
 	// 验证「指派给我的问题」排序与状态筛选弹窗
 	click("设置 指派给我的问题")
 	expect("排序方式")
-	click("排序 状态顺序")
+	expect("状态排序")
+	expect("最近创建")
+	expect("完成度 ↑")
+	for _, tx := range w.Snapshot().Texts {
+		if tx.Value == "创建时间 ↑" || tx.Value == "完成度 ↓" || tx.Value == "状态顺序" {
+			t.Fatalf("unexpected removed sort option: %q", tx.Value)
+		}
+	}
+	click("排序 状态排序")
 	click("筛选状态 新建")
 	expect("#8031")
 	click("重置待办筛选")
 	expect("#8042")
 	check(w.Keys("escape"))
+	// 验证「本周工时」展开紧凑条目与编辑工时图标按钮
+	click("周一")
+	expect("排查重连进度同步")
+	click("编辑工时 101")
+	expect("= 3.5 h")
+	click("编辑工时耗时")
+	_, err := w.Driver().ShortcutChord(keymap.Primary, 'a')
+	check(err)
+	check(w.Type("4.5"))
+	expect("= 4.5 h")
+	// 若保存按钮被滚动容器裁切在底部，向下滚动后再点击
+	if _, err := w.Locate("保存工时"); err != nil {
+		if hf, ferr := w.Locate("编辑工时耗时"); ferr == nil {
+			check(w.Scroll(gfx.ScrollEvent{X: hf.Bounds.X + 20, Y: hf.Bounds.Y + 20, DeltaY: 300}))
+		}
+	}
+	click("保存工时")
+	expect("已更新工时 4.5 h")
+	expect("再点一次收起")
+	expect("4.5 h")
+	click("周一")
 	click("新建工单")
 	expect("新建工单")
 	click("新建工单")
@@ -1747,6 +1776,34 @@ func TestProjectTreeWikiTocAndEdit(t *testing.T) {
 	if _, err := w.Locate("回到顶部"); err != nil {
 		t.Fatalf("expected floating back-to-top button after scrolling: %v", err)
 	}
+	expect("点击右侧按钮展开评论输入区")
+	for _, tx := range w.Snapshot().Texts {
+		if strings.Contains(tx.Value, "按 Ctrl/Shift") {
+			t.Fatalf("stale comment hint should be removed, got %q", tx.Value)
+		}
+	}
+	for range 8 {
+		if _, err := w.Locate("展开写评论"); err == nil {
+			break
+		}
+		check(w.Scroll(gfx.ScrollEvent{X: 600, Y: 500, DeltaY: 500}))
+		check(w.Frame())
+	}
+	click("展开写评论")
+	expect("发表评论")
 	click("回到顶部")
 	expect("复现步骤")
+	// 验证子任务/相关问题右侧统一后的「新增」按钮可点击
+	for range 8 {
+		if _, err := w.Locate("添加相关问题"); err == nil {
+			break
+		}
+		check(w.Scroll(gfx.ScrollEvent{X: 600, Y: 500, DeltaY: 420}))
+		check(w.Frame())
+	}
+	click("添加相关问题")
+	expect("输入工单号，如 8026")
+	click("取消添加关联")
+	click("添加子任务")
+	expect("新建子任务")
 }

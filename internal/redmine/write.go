@@ -95,6 +95,14 @@ type CreateTimeEntryRequest struct {
 	Comments   string
 }
 
+type UpdateTimeEntryRequest struct {
+	ID         int
+	SpentOn    string
+	Hours      float64
+	ActivityID int
+	Comments   string
+}
+
 type UpdateWikiRequest struct {
 	Project  string
 	Title    string
@@ -529,6 +537,28 @@ func (c *Client) CreateTimeEntry(ctx context.Context, req CreateTimeEntryRequest
 		SpentOn:   d.TimeEntry.SpentOn,
 		CreatedOn: d.TimeEntry.CreatedOn,
 	}, nil
+}
+
+// UpdateTimeEntry 更新一条已登记的工时记录（PUT time_entries/{id}.json）。
+func (c *Client) UpdateTimeEntry(ctx context.Context, req UpdateTimeEntryRequest) error {
+	if req.ID <= 0 {
+		return errors.New("无效的工时记录编号")
+	}
+	if req.Hours <= 0 {
+		return errors.New("工时必须大于 0")
+	}
+	if req.ActivityID <= 0 {
+		return errors.New("请选择工时活动")
+	}
+	entry := map[string]any{
+		"hours":       req.Hours,
+		"activity_id": req.ActivityID,
+		"comments":    strings.TrimSpace(req.Comments),
+	}
+	if spent := strings.TrimSpace(req.SpentOn); spent != "" {
+		entry["spent_on"] = spent
+	}
+	return c.doJSON(ctx, http.MethodPut, fmt.Sprintf("time_entries/%d.json", req.ID), map[string]any{"time_entry": entry}, nil)
 }
 
 func (c *Client) readChecklistDone(ctx context.Context, issueID, itemID int) (done bool, ok bool) {

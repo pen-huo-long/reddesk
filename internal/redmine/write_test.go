@@ -334,3 +334,52 @@ func TestUpdateWikiAndConflict(t *testing.T) {
 		t.Fatalf("expected conflict message, got %v", err)
 	}
 }
+
+func TestUpdateTimeEntry(t *testing.T) {
+	var gotMethod, gotPath string
+	var gotPayload map[string]any
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		gotMethod = req.Method
+		gotPath = req.URL.Path
+		if req.Method == http.MethodPut && req.URL.Path == "/prefix/time_entries/101.json" {
+			_ = json.NewDecoder(req.Body).Decode(&gotPayload)
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+	base, err := url.Parse(srv.URL + "/prefix")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &Client{base: base, key: "k", http: srv.Client()}
+	if err := c.UpdateTimeEntry(t.Context(), UpdateTimeEntryRequest{
+		ID:         101,
+		SpentOn:    "2026-12-22",
+		Hours:      2.5,
+		ActivityID: 3,
+		Comments:   "",
+	}); err != nil {
+		t.Fatalf("UpdateTimeEntry failed: %v", err)
+	}
+	if gotMethod != http.MethodPut || gotPath != "/prefix/time_entries/101.json" {
+		t.Fatalf("unexpected request: %s %s", gotMethod, gotPath)
+	}
+	entry, ok := gotPayload["time_entry"].(map[string]any)
+	if !ok || entry["hours"] != float64(2.5) || int(entry["activity_id"].(float64)) != 3 || entry["spent_on"] != "2026-12-22" {
+		t.Fatalf("unexpected time_entry payload: %+v", gotPayload)
+	}
+	if _, hasComments := entry["comments"]; !hasComments || entry["comments"] != "" {
+		t.Fatalf("expected empty comments field preserved for clearing, got %+v", entry)
+	}
+	if err := c.UpdateTimeEntry(t.Context(), UpdateTimeEntryRequest{ID: 0, Hours: 1, ActivityID: 1}); err == nil {
+		t.Fatal("expected invalid ID error")
+	}
+	if err := c.UpdateTimeEntry(t.Context(), UpdateTimeEntryRequest{ID: 101, Hours: 0, ActivityID: 1}); err == nil {
+		t.Fatal("expected invalid hours error")
+	}
+	if err := c.UpdateTimeEntry(t.Context(), UpdateTimeEntryRequest{ID: 101, Hours: 1, ActivityID: 0}); err == nil {
+		t.Fatal("expected invalid activity error")
+	}
+}

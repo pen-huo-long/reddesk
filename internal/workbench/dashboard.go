@@ -39,10 +39,6 @@ func widgetSortParam(sort string) string {
 		return "status:asc,updated_on:desc,id:desc"
 	case "created_desc":
 		return "created_on:desc,id:desc"
-	case "created_asc":
-		return "created_on:asc,id:asc"
-	case "done_desc":
-		return "done_ratio:desc,updated_on:desc,id:desc"
 	case "done_asc":
 		return "done_ratio:asc,updated_on:desc,id:desc"
 	default:
@@ -52,7 +48,7 @@ func widgetSortParam(sort string) string {
 
 func normalizeWidgetSort(sort string) string {
 	switch sort {
-	case "status", "created_desc", "created_asc", "done_desc", "done_asc":
+	case "status", "created_desc", "done_asc":
 		return sort
 	default:
 		return ""
