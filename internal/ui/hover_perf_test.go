@@ -9,6 +9,8 @@ import (
 
 	"github.com/vivaui/viva/gfx"
 	v "github.com/vivaui/viva/ui"
+
+	"reddesk/internal/ui/theme"
 )
 
 func TestHoverZeroStructuralChurnAndTooltips(t *testing.T) {
@@ -33,6 +35,13 @@ func TestHoverZeroStructuralChurnAndTooltips(t *testing.T) {
 	baseLabels := len(baseSnap.Labels)
 	if baseRects == 0 || baseLabels == 0 {
 		t.Fatalf("unexpected empty baseline snapshot: rects=%d labels=%d", baseRects, baseLabels)
+	}
+	if baseRects > 550 {
+		t.Fatalf("expected baseline primitive count <= 550 after icon simplification, got %d", baseRects)
+	}
+	baseColors := make([]gfx.Color, baseRects)
+	for i, p := range baseSnap.Primitives {
+		baseColors[i] = p.Color
 	}
 
 	tooltipText := func() string {
@@ -89,7 +98,98 @@ func TestHoverZeroStructuralChurnAndTooltips(t *testing.T) {
 		if len(snap.Labels) != baseLabels {
 			t.Fatalf("hovering %q changed label count: got %d, want %d", name, len(snap.Labels), baseLabels)
 		}
+
+		// 移回空白区域后实例数、文本数与全部图元颜色均应立即恢复基线，无高亮残留
+		check(w.Move(300, 120))
+		check(w.Frame())
+		if tip := tooltipText(); tip != "" {
+			t.Fatalf("leaving %q left tooltip visible: %q", name, tip)
+		}
+		leaveSnap := w.Snapshot()
+		if len(leaveSnap.Primitives) != baseRects || len(leaveSnap.Labels) != baseLabels {
+			t.Fatalf("leaving %q changed counts: primitives=%d/%d labels=%d/%d",
+				name, len(leaveSnap.Primitives), baseRects, len(leaveSnap.Labels), baseLabels)
+		}
+		for i, p := range leaveSnap.Primitives {
+			if p.Color != baseColors[i] {
+				t.Fatalf("leaving %q left primitive %d color mismatch: got %+v, want %+v", name, i, p.Color, baseColors[i])
+			}
+		}
 	}
+
+	// 打开 #8042 标签页后切回「我的工作台」，验证 tabStrip 移入高亮与移走立即消退（无 hoverPart 残留）
+	check(w.ClickLabel("#8042 网络重连后进度未更新"))
+	check(w.Frame())
+	expect("示例项目")
+	check(w.ClickLabel("我的工作台"))
+	check(w.Frame())
+	expect("指派给我的问题")
+
+	var tab8042 gfx.Hit
+	for _, h := range w.Snapshot().Hits {
+		if h.Role == gfx.RoleTab && strings.HasPrefix(h.Label, "#8042") {
+			tab8042 = h
+			break
+		}
+	}
+	if tab8042.Bounds.Width <= 0 {
+		t.Fatal("missing #8042 tab hit")
+	}
+	tabBgAt := func(bounds gfx.Rect) (gfx.Color, bool) {
+		for _, p := range w.Snapshot().Primitives {
+			if p.Bounds == bounds {
+				return p.Color, true
+			}
+		}
+		return gfx.Color{}, false
+	}
+	check(w.Move(300, 200))
+	check(w.Frame())
+	if bg, ok := tabBgAt(tab8042.Bounds); !ok || bg != theme.Faint {
+		t.Fatalf("expected resting #8042 tab background %+v, got ok=%v bg=%+v", theme.Faint, ok, bg)
+	}
+	tx := tab8042.Bounds.X + tab8042.Bounds.Width/3
+	ty := tab8042.Bounds.Y + tab8042.Bounds.Height/2
+	check(w.Move(tx, ty))
+	check(w.Frame())
+	if bg, ok := tabBgAt(tab8042.Bounds); !ok || bg != theme.Blue {
+		t.Fatalf("expected hovered #8042 tab background %+v, got ok=%v bg=%+v", theme.Blue, ok, bg)
+	}
+	check(w.Move(300, 200))
+	check(w.Frame())
+	if bg, ok := tabBgAt(tab8042.Bounds); !ok || bg != theme.Faint {
+		t.Fatalf("expected #8042 tab background restored to %+v after leaving to dashboard, got ok=%v bg=%+v", theme.Faint, ok, bg)
+	}
+	// 短/长标签停留检查：未截断不弹多余 Tooltip；若截断则移走后立即消失
+	check(w.Move(tx, ty))
+	check(w.Driver().Advance(400 * time.Millisecond))
+	check(w.Frame())
+	truncated8042 := false
+	for _, txItem := range w.Snapshot().Texts {
+		if strings.HasPrefix(txItem.Value, "#8042") && strings.Contains(txItem.Value, "…") {
+			truncated8042 = true
+			break
+		}
+	}
+	if !truncated8042 {
+		if tip := tooltipText(); tip != "" {
+			t.Fatalf("expected no tooltip for untruncated #8042 tab, got %q", tip)
+		}
+	} else {
+		check(w.Move(300, 200))
+		check(w.Frame())
+		if tip := tooltipText(); tip != "" {
+			t.Fatalf("expected truncated tab tooltip dismissed after leaving, got %q", tip)
+		}
+	}
+	// 关闭 #8042 标签（标题栏会新增「最近关闭」图标按钮）后记录新的基线再测 Tooltip 与快速跳转
+	check(w.ClickLabel("关闭 #8042 网络重连后进度未更新"))
+	check(w.Frame())
+	check(w.Move(300, 120))
+	check(w.Frame())
+	baseSnapAfterClose := w.Snapshot()
+	baseRectsAfterClose := len(baseSnapAfterClose.Primitives)
+	baseLabelsAfterClose := len(baseSnapAfterClose.Labels)
 
 	// 停留在 GitHub 按钮上超过 350ms 后，Tooltip 应正常出现
 	ghHit := locatePrefix("GitHub")
@@ -111,14 +211,28 @@ func TestHoverZeroStructuralChurnAndTooltips(t *testing.T) {
 		t.Fatalf("expected tooltip dismissed after moving away, got %q", tip)
 	}
 	afterSnap := w.Snapshot()
-	if len(afterSnap.Primitives) != baseRects || len(afterSnap.Labels) != baseLabels {
+	if len(afterSnap.Primitives) != baseRectsAfterClose || len(afterSnap.Labels) != baseLabelsAfterClose {
 		t.Fatalf("counts did not return to baseline: primitives=%d/%d labels=%d/%d",
-			len(afterSnap.Primitives), baseRects, len(afterSnap.Labels), baseLabels)
+			len(afterSnap.Primitives), baseRectsAfterClose, len(afterSnap.Labels), baseLabelsAfterClose)
 	}
 
-	// 悬停「搜索」弹出快速跳转 -> Escape 关闭 -> 移开再移回仍可重新弹出 -> 点击进入搜索页
+	// 悬停「搜索」弹出快速跳转 -> 直接移向 GitHub 按钮立即关闭（无需等待延迟）
 	sHit := locatePrefix("搜索")
 	sx, sy := sHit.Bounds.X+sHit.Bounds.Width/2, sHit.Bounds.Y+sHit.Bounds.Height/2
+	check(w.Move(sx, sy))
+	check(w.Frame())
+	expect("快速跳转（点击图标打开搜索）")
+
+	ghHit = locatePrefix("GitHub")
+	check(w.Move(ghHit.Bounds.X+ghHit.Bounds.Width/2, ghHit.Bounds.Y+ghHit.Bounds.Height/2))
+	check(w.Frame())
+	for _, tx := range w.Snapshot().Texts {
+		if tx.Value == "快速跳转（点击图标打开搜索）" {
+			t.Fatal("expected quick jump closed immediately after moving to another button")
+		}
+	}
+
+	// 再次悬停「搜索」弹出快速跳转 -> Escape 关闭 -> 移开再移回仍可重新弹出 -> 点击进入搜索页
 	check(w.Move(sx, sy))
 	check(w.Frame())
 	expect("快速跳转（点击图标打开搜索）")

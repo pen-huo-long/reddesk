@@ -19,79 +19,82 @@ import (
 )
 
 var (
-	tabCloseIcon = gfx.Icon{ViewBox: 24, Stroke: 2.5, Cap: gfx.CapRound, Join: gfx.JoinRound, Commands: []gfx.PathCommand{
+	tabCloseIcon = gfx.Icon{ViewBox: 24, Stroke: 2.5, Cap: gfx.CapButt, Join: gfx.JoinMiter, Commands: []gfx.PathCommand{
 		gfx.MoveTo(18, 6), gfx.LineTo(6, 18), gfx.MoveTo(6, 6), gfx.LineTo(18, 18),
 	}}
-	tabPinIcon = gfx.Icon{ViewBox: 24, Stroke: 2, Cap: gfx.CapRound, Join: gfx.JoinRound, Commands: []gfx.PathCommand{
+	tabPinIcon = gfx.Icon{ViewBox: 24, Stroke: 2, Cap: gfx.CapButt, Join: gfx.JoinMiter, Commands: []gfx.PathCommand{
 		gfx.MoveTo(12, 17), gfx.LineTo(12, 22),
 		gfx.MoveTo(9, 4), gfx.LineTo(15, 4),
 		gfx.LineTo(14, 10), gfx.LineTo(17, 13),
 		gfx.LineTo(7, 13), gfx.LineTo(10, 10), gfx.ClosePath(),
 	}}
-	tabHomeIcon = gfx.Icon{ViewBox: 24, Stroke: 2, Cap: gfx.CapRound, Join: gfx.JoinRound, Commands: []gfx.PathCommand{
+	tabHomeIcon = gfx.Icon{ViewBox: 24, Stroke: 2, Cap: gfx.CapButt, Join: gfx.JoinMiter, Commands: []gfx.PathCommand{
 		gfx.MoveTo(3, 10.5), gfx.LineTo(12, 3), gfx.LineTo(21, 10.5),
 		gfx.MoveTo(5.5, 9.5), gfx.LineTo(5.5, 20), gfx.LineTo(18.5, 20), gfx.LineTo(18.5, 9.5),
 		gfx.MoveTo(9.5, 20), gfx.LineTo(9.5, 14), gfx.LineTo(14.5, 14), gfx.LineTo(14.5, 20),
 	}}
-	titleSearchIcon = gfx.Icon{ViewBox: 24, Stroke: 2.2, Cap: gfx.CapRound, Join: gfx.JoinRound, Commands: []gfx.PathCommand{
-		gfx.MoveTo(10.5, 4), gfx.QuadTo(17, 4, 17, 10.5), gfx.QuadTo(17, 17, 10.5, 17),
-		gfx.QuadTo(4, 17, 4, 10.5), gfx.QuadTo(4, 4, 10.5, 4),
+	titleSearchIcon = gfx.Icon{ViewBox: 24, Stroke: 2.2, Cap: gfx.CapButt, Join: gfx.JoinBevel, Commands: []gfx.PathCommand{
+		gfx.MoveTo(10.5, 4), gfx.LineTo(15.1, 5.9), gfx.LineTo(17, 10.5),
+		gfx.LineTo(15.1, 15.1), gfx.LineTo(10.5, 17), gfx.LineTo(5.9, 15.1),
+		gfx.LineTo(4, 10.5), gfx.LineTo(5.9, 5.9), gfx.ClosePath(),
 		gfx.MoveTo(15.2, 15.2), gfx.LineTo(20, 20),
 	}}
-	titleHistoryIcon = gfx.Icon{ViewBox: 24, Stroke: 2, Cap: gfx.CapRound, Join: gfx.JoinRound, Commands: []gfx.PathCommand{
-		gfx.MoveTo(4, 12), gfx.QuadTo(4, 5, 12, 5), gfx.QuadTo(19, 5, 19, 12),
-		gfx.QuadTo(19, 19, 12, 19), gfx.QuadTo(7.5, 19, 5.5, 16),
+	titleHistoryIcon = gfx.Icon{ViewBox: 24, Stroke: 2, Cap: gfx.CapButt, Join: gfx.JoinBevel, Commands: []gfx.PathCommand{
+		gfx.MoveTo(4, 12), gfx.LineTo(6.3, 7), gfx.LineTo(12, 5), gfx.LineTo(17.1, 7.1),
+		gfx.LineTo(19, 12), gfx.LineTo(17.1, 16.9), gfx.LineTo(12, 19), gfx.LineTo(5.5, 16),
 		gfx.MoveTo(3.5, 7.5), gfx.LineTo(4, 12), gfx.LineTo(8.5, 11),
 		gfx.MoveTo(12, 8.5), gfx.LineTo(12, 12.5), gfx.LineTo(15, 14.5),
 	}}
-	titlePlusIcon = gfx.Icon{ViewBox: 24, Stroke: 2.3, Cap: gfx.CapRound, Join: gfx.JoinRound, Commands: []gfx.PathCommand{
+	titlePlusIcon = gfx.Icon{ViewBox: 24, Stroke: 2.3, Cap: gfx.CapButt, Join: gfx.JoinMiter, Commands: []gfx.PathCommand{
 		gfx.MoveTo(12, 5), gfx.LineTo(12, 19),
 		gfx.MoveTo(5, 12), gfx.LineTo(19, 12),
 	}}
-	titleChevronDownIcon = gfx.Icon{ViewBox: 24, Stroke: 2.3, Cap: gfx.CapRound, Join: gfx.JoinRound, Commands: []gfx.PathCommand{
+	titleChevronDownIcon = gfx.Icon{ViewBox: 24, Stroke: 2.3, Cap: gfx.CapButt, Join: gfx.JoinMiter, Commands: []gfx.PathCommand{
 		gfx.MoveTo(6, 9), gfx.LineTo(12, 15), gfx.LineTo(18, 9),
 	}}
-	titleChevronLeftIcon = gfx.Icon{ViewBox: 24, Stroke: 2.3, Cap: gfx.CapRound, Join: gfx.JoinRound, Commands: []gfx.PathCommand{
+	titleChevronLeftIcon = gfx.Icon{ViewBox: 24, Stroke: 2.3, Cap: gfx.CapButt, Join: gfx.JoinMiter, Commands: []gfx.PathCommand{
 		gfx.MoveTo(15, 6), gfx.LineTo(9, 12), gfx.LineTo(15, 18),
 	}}
-	titleChevronRightIcon = gfx.Icon{ViewBox: 24, Stroke: 2.3, Cap: gfx.CapRound, Join: gfx.JoinRound, Commands: []gfx.PathCommand{
+	titleChevronRightIcon = gfx.Icon{ViewBox: 24, Stroke: 2.3, Cap: gfx.CapButt, Join: gfx.JoinMiter, Commands: []gfx.PathCommand{
 		gfx.MoveTo(9, 6), gfx.LineTo(15, 12), gfx.LineTo(9, 18),
 	}}
-	titleGitHubIcon = gfx.Icon{ViewBox: 24, Stroke: 1.9, Cap: gfx.CapRound, Join: gfx.JoinRound, Commands: []gfx.PathCommand{
-		gfx.MoveTo(12, 3), gfx.QuadTo(21, 3, 21, 12), gfx.QuadTo(21, 21, 12, 21),
-		gfx.QuadTo(3, 21, 3, 12), gfx.QuadTo(3, 3, 12, 3),
-		gfx.MoveTo(9.5, 20.4), gfx.LineTo(9.5, 17), gfx.QuadTo(9.5, 15.6, 10.6, 15),
-		gfx.QuadTo(7.4, 14.5, 7.4, 11.4), gfx.QuadTo(7.4, 9.8, 8.3, 8.8),
-		gfx.QuadTo(8.1, 7.6, 8.6, 6.7), gfx.QuadTo(9.8, 6.7, 10.8, 7.6),
-		gfx.QuadTo(12, 7.3, 13.2, 7.6), gfx.QuadTo(14.2, 6.7, 15.4, 6.7),
-		gfx.QuadTo(15.9, 7.6, 15.7, 8.8), gfx.QuadTo(16.6, 9.8, 16.6, 11.4),
-		gfx.QuadTo(16.6, 14.5, 13.4, 15), gfx.QuadTo(14.5, 15.6, 14.5, 17),
-		gfx.LineTo(14.5, 20.4),
-		gfx.MoveTo(9.5, 17.5), gfx.QuadTo(7.5, 18.2, 6.6, 16.8),
+	titleGitHubIcon = gfx.Icon{ViewBox: 24, Stroke: 1.9, Cap: gfx.CapButt, Join: gfx.JoinBevel, Commands: []gfx.PathCommand{
+		gfx.MoveTo(12, 3), gfx.LineTo(18.4, 5.6), gfx.LineTo(21, 12),
+		gfx.LineTo(18.4, 18.4), gfx.LineTo(12, 21), gfx.LineTo(5.6, 18.4),
+		gfx.LineTo(3, 12), gfx.LineTo(5.6, 5.6), gfx.ClosePath(),
+		gfx.MoveTo(9.5, 20.4), gfx.LineTo(9.5, 16), gfx.LineTo(10.5, 15),
+		gfx.LineTo(7.8, 13.8), gfx.LineTo(7.5, 10.6), gfx.LineTo(8.5, 7.0),
+		gfx.LineTo(10.5, 8.0), gfx.LineTo(13.5, 8.0), gfx.LineTo(15.5, 7.0),
+		gfx.LineTo(16.5, 10.6), gfx.LineTo(16.2, 13.8), gfx.LineTo(13.5, 15),
+		gfx.LineTo(14.5, 16), gfx.LineTo(14.5, 20.4),
+		gfx.MoveTo(9.5, 17.6), gfx.LineTo(6.6, 16.8),
 	}}
-	logoCheckIcon = gfx.Icon{ViewBox: 128, Stroke: 11, Cap: gfx.CapRound, Join: gfx.JoinRound, Commands: []gfx.PathCommand{
+	logoCheckIcon = gfx.Icon{ViewBox: 128, Stroke: 11, Cap: gfx.CapButt, Join: gfx.JoinMiter, Commands: []gfx.PathCommand{
 		gfx.MoveTo(47, 64), gfx.LineTo(59, 76), gfx.LineTo(82, 51),
 	}}
-	titleUpdateIcon = gfx.Icon{ViewBox: 24, Stroke: 2.3, Cap: gfx.CapRound, Join: gfx.JoinRound, Commands: []gfx.PathCommand{
+	titleUpdateIcon = gfx.Icon{ViewBox: 24, Stroke: 2.3, Cap: gfx.CapButt, Join: gfx.JoinMiter, Commands: []gfx.PathCommand{
 		gfx.MoveTo(12, 4), gfx.LineTo(12, 15),
 		gfx.MoveTo(7.5, 10.5), gfx.LineTo(12, 15), gfx.LineTo(16.5, 10.5),
 		gfx.MoveTo(5, 19), gfx.LineTo(19, 19),
 	}}
-	titleMoonIcon = gfx.Icon{ViewBox: 24, Stroke: 2, Cap: gfx.CapRound, Join: gfx.JoinRound, Commands: []gfx.PathCommand{
-		gfx.MoveTo(19.5, 14.2), gfx.QuadTo(16, 15.2, 12.8, 12), gfx.QuadTo(9.8, 8.8, 10.8, 4.5),
-		gfx.QuadTo(4.5, 5.8, 4.5, 12), gfx.QuadTo(4.5, 19.5, 12, 19.5), gfx.QuadTo(17.5, 19.5, 19.5, 14.2),
+	titleMoonIcon = gfx.Icon{ViewBox: 24, Stroke: 2, Cap: gfx.CapButt, Join: gfx.JoinBevel, Commands: []gfx.PathCommand{
+		gfx.MoveTo(19.5, 14.2), gfx.LineTo(15.6, 13.8), gfx.LineTo(12.2, 11.4),
+		gfx.LineTo(10.6, 8.0), gfx.LineTo(10.8, 4.5), gfx.LineTo(6.4, 7.2),
+		gfx.LineTo(4.5, 12), gfx.LineTo(6.7, 17.3), gfx.LineTo(12, 19.5),
+		gfx.LineTo(16.8, 17.7), gfx.ClosePath(),
 	}}
-	titleSunIcon = gfx.Icon{ViewBox: 24, Stroke: 2, Cap: gfx.CapRound, Join: gfx.JoinRound, Commands: []gfx.PathCommand{
-		gfx.MoveTo(12, 8), gfx.QuadTo(16, 8, 16, 12), gfx.QuadTo(16, 16, 12, 16),
-		gfx.QuadTo(8, 16, 8, 12), gfx.QuadTo(8, 8, 12, 8),
-		gfx.MoveTo(12, 2.5), gfx.LineTo(12, 4.5),
-		gfx.MoveTo(12, 19.5), gfx.LineTo(12, 21.5),
-		gfx.MoveTo(2.5, 12), gfx.LineTo(4.5, 12),
-		gfx.MoveTo(19.5, 12), gfx.LineTo(21.5, 12),
-		gfx.MoveTo(5.3, 5.3), gfx.LineTo(6.7, 6.7),
-		gfx.MoveTo(17.3, 17.3), gfx.LineTo(18.7, 18.7),
-		gfx.MoveTo(18.7, 5.3), gfx.LineTo(17.3, 6.7),
-		gfx.MoveTo(6.7, 17.3), gfx.LineTo(5.3, 18.7),
+	titleSunIcon = gfx.Icon{ViewBox: 24, Stroke: 2, Cap: gfx.CapButt, Join: gfx.JoinBevel, Commands: []gfx.PathCommand{
+		gfx.MoveTo(12, 8), gfx.LineTo(14.8, 9.2), gfx.LineTo(16, 12),
+		gfx.LineTo(14.8, 14.8), gfx.LineTo(12, 16), gfx.LineTo(9.2, 14.8),
+		gfx.LineTo(8, 12), gfx.LineTo(9.2, 9.2), gfx.ClosePath(),
+		gfx.MoveTo(12, 2.5), gfx.LineTo(12, 4.8),
+		gfx.MoveTo(12, 19.2), gfx.LineTo(12, 21.5),
+		gfx.MoveTo(2.5, 12), gfx.LineTo(4.8, 12),
+		gfx.MoveTo(19.2, 12), gfx.LineTo(21.5, 12),
+		gfx.MoveTo(5.3, 5.3), gfx.LineTo(6.9, 6.9),
+		gfx.MoveTo(17.1, 17.1), gfx.LineTo(18.7, 18.7),
+		gfx.MoveTo(18.7, 5.3), gfx.LineTo(17.1, 6.9),
+		gfx.MoveTo(6.9, 17.1), gfx.LineTo(5.3, 18.7),
 	}}
 )
 
@@ -135,7 +138,6 @@ type tabStrip struct {
 	offset     float32
 	maxOffset  float32
 	width      float32
-	hoverPart  int
 	rects      []gfx.Rect
 	pending    tabStripEvent
 	widthCache map[tabWidthKey]float32
@@ -152,7 +154,7 @@ type tabStrip struct {
 }
 
 func newTabStrip() *tabStrip {
-	return &tabStrip{hoverPart: -1}
+	return &tabStrip{}
 }
 
 func (s *tabStrip) prepare() {
@@ -319,12 +321,6 @@ func (s *tabStrip) pointer(event gfx.PointerEvent) gfx.EventResult {
 	parts := s.handlers.Parts()
 	part, on := event.Target.In(parts)
 	switch event.Kind {
-	case gfx.PointerExit:
-		if s.hoverPart == -1 {
-			return gfx.EventResult{}
-		}
-		s.hoverPart = -1
-		return gfx.EventResult{Repaint: true}
 	case gfx.PointerMove:
 		if s.pressKey != "" {
 			if !s.dragging && math.Abs(float64(event.X-s.pressX)) >= 4 {
@@ -353,15 +349,7 @@ func (s *tabStrip) pointer(event gfx.PointerEvent) gfx.EventResult {
 				return gfx.EventResult{Handled: true, Repaint: true}
 			}
 		}
-		hover := -1
-		if on {
-			hover = part
-		}
-		if hover == s.hoverPart {
-			return gfx.EventResult{}
-		}
-		s.hoverPart = hover
-		return gfx.EventResult{Repaint: true}
+		return gfx.EventResult{}
 	case gfx.PointerUp:
 		if s.pressKey != "" {
 			wasDrag := s.dragging
@@ -462,7 +450,7 @@ func (s *tabStrip) draw(d *v.DrawContext) {
 	dragIdx := -1
 	var dragSlotRect gfx.Rect
 
-	drawTabBody := func(tab *workbench.Tab, r gfx.Rect, ink gfx.Color, weight float32, closeBg gfx.Color) {
+	drawTabBody := func(tab *workbench.Tab, r gfx.Rect, ink gfx.Color, weight float32, closeBg gfx.Color) bool {
 		x := r.X + tabPadX
 		switch {
 		case tab.Permanent():
@@ -494,6 +482,12 @@ func (s *tabStrip) draw(d *v.DrawContext) {
 			canvas.Rounded(btn, 4, closeBg)
 			canvas.DrawIcon(tabCloseIcon, gfx.Rect{X: btn.X + 3, Y: btn.Y + 3, Width: tabCloseSize - 6, Height: tabCloseSize - 6}, ink)
 		}
+		return shown != title
+	}
+
+	hoverPart := -1
+	if p, ok := canvas.Hovered().In(parts); ok {
+		hoverPart = p
 	}
 
 	drawOneTab := func(i int, r gfx.Rect) {
@@ -501,7 +495,7 @@ func (s *tabStrip) draw(d *v.DrawContext) {
 		s.rects = append(s.rects, r)
 		endX = max(endX, r.X+r.Width+4)
 		selected := tab.Key == s.activeKey
-		hovered := s.hoverPart == 2*i || s.hoverPart == 2*i+1
+		hovered := hoverPart == 2*i || hoverPart == 2*i+1
 		draggingThis := s.dragging && s.pressKey == tab.Key
 		if !draggingThis && (r.X+r.Width < d.Rect.X || r.X > d.Rect.X+d.Rect.Width) {
 			return
@@ -536,7 +530,7 @@ func (s *tabStrip) draw(d *v.DrawContext) {
 			canvas.Rounded(r, 7, tabBg)
 		}
 		closeBg := tabBg
-		if s.hoverPart == 2*i+1 {
+		if hoverPart == 2*i+1 {
 			closeBg = th.Hover
 		}
 
@@ -550,13 +544,15 @@ func (s *tabStrip) draw(d *v.DrawContext) {
 		if selected {
 			weight = gfx.WeightSemibold
 		}
-		drawTabBody(tab, r, ink, weight, closeBg)
+		truncated := drawTabBody(tab, r, ink, weight, closeBg)
 
 		canvas.HitWithOptions(parts.At(2*i), r, title, gfx.HitOptions{
 			Role:     gfx.RoleTab,
 			Selected: selected,
 		})
-		canvas.HoverHint(0, r, title, parts.At(2*i))
+		if truncated {
+			canvas.HoverHint(0, r, title, parts.At(2*i))
+		}
 
 		if !tab.Permanent() && !tab.Pinned {
 			btn := gfx.Rect{
@@ -774,6 +770,7 @@ type quickJumpTrigger struct {
 	handlers         v.Handlers
 	drawFn           func(*v.DrawContext)
 	prepared         bool
+	nodeID           gfx.ID
 	rect             gfx.Rect
 	anchorOut        *gfx.Rect
 	dismissedOut     *bool
@@ -833,6 +830,7 @@ func (t *quickJumpTrigger) pointer(event gfx.PointerEvent) gfx.EventResult {
 }
 
 func (t *quickJumpTrigger) draw(d *v.DrawContext) {
+	t.nodeID = d.Node.ID
 	t.rect = d.Rect
 	if t.anchorOut != nil {
 		*t.anchorOut = d.Rect
@@ -943,7 +941,7 @@ func (m *model) titlebar() {
 				pLabel = pt.Key
 			}
 			pBtn := components.Hoverable(
-				v.ButtonBase(pLabel).Height(tabStripHeight-4).PadX(10).Radius(7).Background(bg).Tooltip(pLabel),
+				v.ButtonBase(pLabel).Height(tabStripHeight-4).PadX(10).Radius(7).Background(bg),
 				hoverBg, theme.BlueHover,
 			)
 			if selected {
@@ -1345,12 +1343,13 @@ func (m *model) titlebar() {
 				return
 			}
 			page := v.CurrentPage()
-			onAnchor := page != nil && page.GetPointerIn() && pointInRectPad(page.GetPointer(), m.quickJumpAnchorRect, 2)
+			canvas := v.Canvas()
+			pointerIn := page != nil && page.GetPointerIn()
+			onAnchor := pointerIn && pointInRectPad(page.GetPointer(), m.quickJumpAnchorRect, 2)
 			inCorridor := onAnchor || panelHovered
-			if !inCorridor && page != nil && page.GetPointerIn() {
+			if !inCorridor && pointerIn {
 				inCorridor = pointInQuickJumpCorridor(page.GetPointer(), m.quickJumpAnchorRect, m.quickJumpPanelRect)
 			}
-			canvas := v.Canvas()
 			var now time.Duration
 			if canvas != nil {
 				now = canvas.Now()
@@ -1358,19 +1357,34 @@ func (m *model) titlebar() {
 			if inCorridor || strings.TrimSpace(m.quickJumpText) != "" {
 				m.quickJumpLeaveAt = 0
 			} else if !panelFocused || !onAnchor {
-				if m.quickJumpLeaveAt == 0 {
-					m.quickJumpLeaveAt = now
-					if m.quickJumpLeaveAt == 0 {
-						m.quickJumpLeaveAt = time.Nanosecond
-					}
+				var hovered gfx.ID
+				if canvas != nil {
+					hovered = canvas.Hovered()
 				}
-				const closeDelay = 120 * time.Millisecond
-				if elapsed := now - m.quickJumpLeaveAt; elapsed >= closeDelay {
+				var anchorID gfx.ID
+				if m.quickJumpCtrl != nil {
+					anchorID = m.quickJumpCtrl.nodeID
+				}
+				movedToOther := !hovered.IsZero() && hovered != anchorID && !panelHovered
+				if !pointerIn || movedToOther {
 					m.quickJumpOpen = false
 					m.quickJumpFocusFrames = 0
 					m.quickJumpLeaveAt = 0
-				} else if canvas != nil {
-					canvas.RequestFrameIn(closeDelay - elapsed)
+				} else {
+					if m.quickJumpLeaveAt == 0 {
+						m.quickJumpLeaveAt = now
+						if m.quickJumpLeaveAt == 0 {
+							m.quickJumpLeaveAt = time.Nanosecond
+						}
+					}
+					const closeDelay = 60 * time.Millisecond
+					if elapsed := now - m.quickJumpLeaveAt; elapsed >= closeDelay {
+						m.quickJumpOpen = false
+						m.quickJumpFocusFrames = 0
+						m.quickJumpLeaveAt = 0
+					} else if canvas != nil {
+						canvas.RequestFrameIn(closeDelay - elapsed)
+					}
 				}
 			}
 		})

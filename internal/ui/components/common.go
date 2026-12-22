@@ -51,8 +51,11 @@ func Hoverable(b v.Box, hoverBg, pressBg gfx.Color) v.Box {
 }
 
 func HoverCard(b v.Box) v.Box {
+	if b.N().Background.Alpha <= 0 {
+		b = b.Background(TransparentSlot)
+	}
 	return Hand(b).
-		Border(1, gfx.Color{}).
+		Border(1, TransparentSlot).
 		Hover(v.Look{}.Background(theme.Blue).Border(theme.Accent)).
 		Pressed(v.Look{}.Background(theme.BlueHover).Border(theme.Accent))
 }

@@ -17,33 +17,31 @@ import (
 )
 
 var (
-	detailRefreshIcon = gfx.Icon{ViewBox: 24, Stroke: 2.1, Cap: gfx.CapRound, Join: gfx.JoinRound, Commands: []gfx.PathCommand{
-		gfx.MoveTo(20, 12), gfx.QuadTo(20, 4, 12, 4), gfx.QuadTo(5.8, 4, 4.4, 9.2),
-		gfx.MoveTo(4, 12), gfx.QuadTo(4, 20, 12, 20), gfx.QuadTo(18.2, 20, 19.6, 14.8),
+	detailRefreshIcon = gfx.Icon{ViewBox: 24, Stroke: 2.1, Cap: gfx.CapButt, Join: gfx.JoinBevel, Commands: []gfx.PathCommand{
+		gfx.MoveTo(20, 12), gfx.LineTo(17.7, 6.3), gfx.LineTo(12, 4), gfx.LineTo(6.8, 5.8), gfx.LineTo(4.4, 9.2),
+		gfx.MoveTo(4, 12), gfx.LineTo(6.3, 17.7), gfx.LineTo(12, 20), gfx.LineTo(17.2, 18.2), gfx.LineTo(19.6, 14.8),
 		gfx.MoveTo(4.4, 5), gfx.LineTo(4.4, 9.2), gfx.LineTo(8.5, 9.2),
 		gfx.MoveTo(19.6, 19), gfx.LineTo(19.6, 14.8), gfx.LineTo(15.5, 14.8),
 	}}
-	detailExternalIcon = gfx.Icon{ViewBox: 24, Stroke: 2.1, Cap: gfx.CapRound, Join: gfx.JoinRound, Commands: []gfx.PathCommand{
+	detailExternalIcon = gfx.Icon{ViewBox: 24, Stroke: 2.1, Cap: gfx.CapButt, Join: gfx.JoinMiter, Commands: []gfx.PathCommand{
 		gfx.MoveTo(14, 4), gfx.LineTo(20, 4), gfx.LineTo(20, 10),
 		gfx.MoveTo(20, 4), gfx.LineTo(10, 14),
-		gfx.MoveTo(17, 13), gfx.LineTo(17, 19), gfx.QuadTo(17, 20, 16, 20),
-		gfx.LineTo(5, 20), gfx.QuadTo(4, 20, 4, 19), gfx.LineTo(4, 8), gfx.QuadTo(4, 7, 5, 7), gfx.LineTo(11, 7),
+		gfx.MoveTo(17, 13), gfx.LineTo(17, 19.5), gfx.LineTo(4.5, 19.5), gfx.LineTo(4.5, 7), gfx.LineTo(11, 7),
 	}}
-	detailEditIcon = gfx.Icon{ViewBox: 24, Stroke: 2, Cap: gfx.CapRound, Join: gfx.JoinRound, Commands: []gfx.PathCommand{
+	detailEditIcon = gfx.Icon{ViewBox: 24, Stroke: 2, Cap: gfx.CapButt, Join: gfx.JoinMiter, Commands: []gfx.PathCommand{
 		gfx.MoveTo(4, 20), gfx.LineTo(5, 15.5), gfx.LineTo(16.2, 4.3), gfx.LineTo(19.7, 7.8), gfx.LineTo(8.5, 19), gfx.ClosePath(),
 		gfx.MoveTo(14, 6.5), gfx.LineTo(17.5, 10),
 	}}
-	detailClockIcon = gfx.Icon{ViewBox: 24, Stroke: 2, Cap: gfx.CapRound, Join: gfx.JoinRound, Commands: []gfx.PathCommand{
-		gfx.MoveTo(12, 3.5), gfx.QuadTo(20.5, 3.5, 20.5, 12), gfx.QuadTo(20.5, 20.5, 12, 20.5),
-		gfx.QuadTo(3.5, 20.5, 3.5, 12), gfx.QuadTo(3.5, 3.5, 12, 3.5),
+	detailClockIcon = gfx.Icon{ViewBox: 24, Stroke: 2, Cap: gfx.CapButt, Join: gfx.JoinBevel, Commands: []gfx.PathCommand{
+		gfx.MoveTo(12, 3.5), gfx.LineTo(18, 6), gfx.LineTo(20.5, 12), gfx.LineTo(18, 18),
+		gfx.LineTo(12, 20.5), gfx.LineTo(6, 18), gfx.LineTo(3.5, 12), gfx.LineTo(6, 6), gfx.ClosePath(),
 		gfx.MoveTo(12, 7.5), gfx.LineTo(12, 12), gfx.LineTo(15.5, 14),
 	}}
-	detailCommentIcon = gfx.Icon{ViewBox: 24, Stroke: 2, Cap: gfx.CapRound, Join: gfx.JoinRound, Commands: []gfx.PathCommand{
-		gfx.MoveTo(4, 6), gfx.QuadTo(4, 4.5, 5.5, 4.5), gfx.LineTo(18.5, 4.5), gfx.QuadTo(20, 4.5, 20, 6),
-		gfx.LineTo(20, 15), gfx.QuadTo(20, 16.5, 18.5, 16.5), gfx.LineTo(9, 16.5),
-		gfx.LineTo(4.5, 20), gfx.LineTo(4.5, 16.5), gfx.LineTo(4, 15), gfx.ClosePath(),
+	detailCommentIcon = gfx.Icon{ViewBox: 24, Stroke: 2, Cap: gfx.CapButt, Join: gfx.JoinMiter, Commands: []gfx.PathCommand{
+		gfx.MoveTo(4, 4.5), gfx.LineTo(20, 4.5), gfx.LineTo(20, 16.5), gfx.LineTo(9, 16.5),
+		gfx.LineTo(4.5, 20), gfx.LineTo(4.5, 16.5), gfx.LineTo(4, 16.5), gfx.ClosePath(),
 	}}
-	detailTopIcon = gfx.Icon{ViewBox: 24, Stroke: 2.2, Cap: gfx.CapRound, Join: gfx.JoinRound, Commands: []gfx.PathCommand{
+	detailTopIcon = gfx.Icon{ViewBox: 24, Stroke: 2.2, Cap: gfx.CapButt, Join: gfx.JoinMiter, Commands: []gfx.PathCommand{
 		gfx.MoveTo(12, 19), gfx.LineTo(12, 5),
 		gfx.MoveTo(5, 12), gfx.LineTo(12, 5), gfx.LineTo(19, 12),
 	}}

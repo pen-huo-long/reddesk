@@ -54,7 +54,6 @@ type dashboardGrid struct {
 	totalRows int
 	origin    gfx.Point
 	cellW     float32
-	hoverPart int
 
 	mode            gridDragMode
 	orig            store.Widget
@@ -72,7 +71,7 @@ type dashboardGrid struct {
 }
 
 func newDashboardGrid() *dashboardGrid {
-	return &dashboardGrid{hoverPart: -1}
+	return &dashboardGrid{}
 }
 
 func (g *dashboardGrid) prepare() {
@@ -112,12 +111,6 @@ func (g *dashboardGrid) pointer(event gfx.PointerEvent) gfx.EventResult {
 	parts := g.handlers.Parts()
 	part, on := event.Target.In(parts)
 	switch event.Kind {
-	case gfx.PointerExit:
-		if g.hoverPart == -1 {
-			return gfx.EventResult{}
-		}
-		g.hoverPart = -1
-		return gfx.EventResult{Repaint: true}
 	case gfx.PointerDown:
 		if event.Button != gfx.PointerButtonPrimary || !on {
 			return gfx.EventResult{}
@@ -179,15 +172,7 @@ func (g *dashboardGrid) pointer(event gfx.PointerEvent) gfx.EventResult {
 			}
 			return gfx.EventResult{Handled: true, Repaint: true}
 		}
-		hover := -1
-		if on {
-			hover = part
-		}
-		if hover == g.hoverPart {
-			return gfx.EventResult{}
-		}
-		g.hoverPart = hover
-		return gfx.EventResult{Repaint: true}
+		return gfx.EventResult{}
 	case gfx.PointerUp:
 		if g.mode == gridDragNone {
 			return gfx.EventResult{}
@@ -224,6 +209,11 @@ func (g *dashboardGrid) draw(d *v.DrawContext) {
 		return
 	}
 
+	hoverPart := -1
+	if p, ok := canvas.Hovered().In(parts); ok {
+		hoverPart = p
+	}
+
 	// 顶层仅绘制透明填充的边框与操作手柄，确保下方模块内容始终清晰可见
 	displayWidgets := g.widgets
 	if g.mode == gridDragResize && len(g.previewWidgets) > 0 {
@@ -231,9 +221,9 @@ func (g *dashboardGrid) draw(d *v.DrawContext) {
 	}
 	for i, w := range displayWidgets {
 		r := g.rectFor(g.origin, g.cellW, w.Col, w.Row, w.ColSpan, w.RowSpan)
-		moveHovered := g.hoverPart == 3*i
-		resizeHovered := g.hoverPart == 3*i+1
-		removeHovered := g.hoverPart == 3*i+2
+		moveHovered := hoverPart == 3*i
+		resizeHovered := hoverPart == 3*i+1
+		removeHovered := hoverPart == 3*i+2
 		draggingThis := g.mode != gridDragNone && g.orig.ID == w.ID
 
 		borderColor := theme.AccentSoft
@@ -270,7 +260,7 @@ func (g *dashboardGrid) draw(d *v.DrawContext) {
 		if resizeHovered || (draggingThis && g.mode == gridDragResize) {
 			gripColor = theme.White
 		}
-		canvas.DrawIcon(gfx.Icon{ViewBox: 24, Stroke: 2.2, Cap: gfx.CapRound, Commands: []gfx.PathCommand{
+		canvas.DrawIcon(gfx.Icon{ViewBox: 24, Stroke: 2.2, Cap: gfx.CapButt, Commands: []gfx.PathCommand{
 			gfx.MoveTo(18, 10), gfx.LineTo(10, 18),
 			gfx.MoveTo(18, 15), gfx.LineTo(15, 18),
 		}}, handle, gripColor)
@@ -528,7 +518,7 @@ func hasWidget(items []store.Widget, id string) bool {
 	return false
 }
 
-var widgetSettingsIcon = gfx.Icon{ViewBox: 24, Stroke: 1.75, Cap: gfx.CapRound, Join: gfx.JoinRound, Commands: []gfx.PathCommand{
+var widgetSettingsIcon = gfx.Icon{ViewBox: 24, Stroke: 1.75, Cap: gfx.CapButt, Join: gfx.JoinBevel, Commands: []gfx.PathCommand{
 	gfx.MoveTo(10.5, 4.8), gfx.LineTo(10.8, 2.0), gfx.LineTo(13.2, 2.0), gfx.LineTo(13.5, 4.8),
 	gfx.LineTo(16.0, 5.9), gfx.LineTo(18.2, 4.1), gfx.LineTo(19.9, 5.8), gfx.LineTo(18.1, 8.0),
 	gfx.LineTo(19.2, 10.5), gfx.LineTo(22.0, 10.8), gfx.LineTo(22.0, 13.2), gfx.LineTo(19.2, 13.5),
@@ -538,8 +528,9 @@ var widgetSettingsIcon = gfx.Icon{ViewBox: 24, Stroke: 1.75, Cap: gfx.CapRound, 
 	gfx.LineTo(4.8, 13.5), gfx.LineTo(2.0, 13.2), gfx.LineTo(2.0, 10.8), gfx.LineTo(4.8, 10.5),
 	gfx.LineTo(5.9, 8.0), gfx.LineTo(4.1, 5.8), gfx.LineTo(5.8, 4.1), gfx.LineTo(8.0, 5.9),
 	gfx.ClosePath(),
-	gfx.MoveTo(12, 9.0), gfx.QuadTo(15.0, 9.0, 15.0, 12), gfx.QuadTo(15.0, 15.0, 12, 15.0),
-	gfx.QuadTo(9.0, 15.0, 9.0, 12), gfx.QuadTo(9.0, 9.0, 12, 9.0),
+	gfx.MoveTo(12, 9.0), gfx.LineTo(14.1, 9.9), gfx.LineTo(15.0, 12),
+	gfx.LineTo(14.1, 14.1), gfx.LineTo(12, 15.0), gfx.LineTo(9.9, 14.1),
+	gfx.LineTo(9.0, 12), gfx.LineTo(9.9, 9.9), gfx.ClosePath(),
 }}
 
 func (m *model) widgetCardBox(w store.Widget, x, y, width, height float32) {
@@ -645,9 +636,7 @@ func (m *model) widgetCardBox(w store.Widget, x, y, width, height float32) {
 		scroll.Children(func() {
 			for _, row := range ws.Rows {
 				v.Key(row.Key())
-				v.MemoOn(makeIssueRowMemoKey(row, layout, theme.Dark), func() {
-					m.issueCompactRow(row, layout)
-				}).FillWidth()
+				m.issueCompactRow(row, layout)
 			}
 			if ws.LoadingMore {
 				v.Row().FillWidth().Justify(v.Center).PadY(4).Children(func() {
