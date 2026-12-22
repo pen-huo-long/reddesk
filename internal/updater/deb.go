@@ -3,10 +3,12 @@ package updater
 import (
 	"bytes"
 	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"os/exec"
 	"strings"
 	"unicode/utf8"
@@ -15,6 +17,8 @@ import (
 const systemPath = "/usr/bin/reddesk"
 const helperPath = "/usr/lib/reddesk/reddesk-update"
 const maxHelperErr = 4096
+
+var debStreamMagic = []byte("REDDESK2")
 
 type limitedBuffer struct {
 	buf bytes.Buffer
@@ -25,19 +29,6 @@ func (b *limitedBuffer) Write(p []byte) (int, error) {
 		b.buf.Write(p[:min(len(p), rem)])
 	}
 	return len(p), nil
-}
-
-func SystemInstall() bool {
-	path, err := os.Executable()
-	return err == nil && path == systemPath
-}
-
-func installDeb(tag string, payload []byte) error {
-	var stderr limitedBuffer
-	cmd := exec.Command("/usr/bin/pkexec", "--disable-internal-agent", helperPath, tag)
-	cmd.Stdin = bytes.NewReader(payload)
-	cmd.Stderr = &stderr
-	return finishDebWithDetail(tag, cmd.Run(), stderr.buf.String(), InstalledVersion, start)
 }
 
 func finishDeb(tag string, err error, installed func() string, launch func(string) error) error {
@@ -98,12 +89,16 @@ func finishDebWithDetail(tag string, err error, stderr string, installed func() 
 	return nil
 }
 
-func InstalledVersion() string {
-	out, err := exec.Command("/usr/bin/dpkg-query", "-W", "-f=${db:Status-Status} ${Version}", "reddesk:amd64").Output()
-	if err != nil || !strings.HasPrefix(string(out), "installed ") {
-		return ""
-	}
-	return "v" + strings.TrimPrefix(string(out), "installed ")
+func packDebPayload(sums, sig, data []byte) []byte {
+	var header [12]byte
+	copy(header[:8], debStreamMagic)
+	binary.BigEndian.PutUint32(header[8:12], uint32(len(sums)))
+	out := make([]byte, 0, len(header)+ed25519.SignatureSize+len(sums)+len(data))
+	out = append(out, header[:]...)
+	out = append(out, sig...)
+	out = append(out, sums...)
+	out = append(out, data...)
+	return out
 }
 
 // ReadDeb verifies the stream again after authorization. No user-selected path,
@@ -112,16 +107,47 @@ func ReadDeb(in io.Reader, tag, current string) ([]byte, error) {
 	if !Newer(tag, current) {
 		return nil, errors.New("not a newer RedDesk version")
 	}
-	sig := make([]byte, ed25519.SignatureSize)
-	if _, err := io.ReadFull(in, sig); err != nil {
+	head := make([]byte, ed25519.SignatureSize)
+	if _, err := io.ReadFull(in, head); err != nil {
 		return nil, err
 	}
+	r := Release{Tag: tag, deb: true}
+	if bytes.Equal(head[:8], debStreamMagic) {
+		sumsLen := binary.BigEndian.Uint32(head[8:12])
+		if sumsLen == 0 || sumsLen > maxSumsSize {
+			return nil, errors.New("invalid checksum manifest size")
+		}
+		rem := make([]byte, 12+int(sumsLen))
+		if _, err := io.ReadFull(in, rem); err != nil {
+			return nil, err
+		}
+		sig := make([]byte, ed25519.SignatureSize)
+		copy(sig[:52], head[12:])
+		copy(sig[52:], rem[:12])
+		sums := rem[12:]
+		if err := verifySignature(sums, sig); err != nil {
+			return nil, err
+		}
+		wantHex, ok := lookupChecksum(sums, r.archive())
+		if !ok {
+			return nil, errors.New("checksum entry missing")
+		}
+		data, err := io.ReadAll(io.LimitReader(in, maxArchive+1))
+		if err != nil || len(data) == 0 || len(data) > maxArchive {
+			return nil, errors.New("invalid package size")
+		}
+		sum := sha256.Sum256(data)
+		if hex.EncodeToString(sum[:]) != wantHex {
+			return nil, errors.New("checksum mismatch")
+		}
+		return data, nil
+	}
+	// Legacy stream format: 64-byte signature over single-line checksum + package bytes.
 	data, err := io.ReadAll(io.LimitReader(in, maxArchive+1))
 	if err != nil || len(data) == 0 || len(data) > maxArchive {
 		return nil, errors.New("invalid package size")
 	}
-	r := Release{Tag: tag, deb: true}
-	if err := verifySignature(r.checksum(data), sig); err != nil {
+	if err := verifySignature(r.checksum(data), head); err != nil {
 		return nil, err
 	}
 	return data, nil

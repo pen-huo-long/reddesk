@@ -61,20 +61,27 @@ func TestSignedUpdate(t *testing.T) {
 	tw.Close()
 	gz.Close()
 	archive := name + ".tar.gz"
-	hash := []byte(fmt.Sprintf("%x  %s\n", sha256.Sum256(data.Bytes()), archive))
-	url := Releases + "/download/v1.2.3/" + archive
+	sums := []byte(fmt.Sprintf("%x  %s\n%x  reddesk-v1.2.3-windows-amd64.zip\n",
+		sha256.Sum256(data.Bytes()), archive, sha256.Sum256([]byte("winzip"))))
+	sig := ed25519.Sign(priv, sums)
+	baseURL := Releases + "/download/v1.2.3/"
+	url := baseURL + archive
 	files := map[string][]byte{
-		latest: fmt.Appendf(nil, `{"tag_name":"v1.2.3","assets":[{"name":"%[1]s","size":%[2]d},{"name":"%[1]s.sha256","size":100},{"name":"%[1]s.sha256.sig","size":64}]}`, archive, data.Len()),
-		url:    data.Bytes(), url + ".sha256": hash, url + ".sha256.sig": ed25519.Sign(priv, hash),
+		latest: fmt.Appendf(nil,
+			`{"tag_name":"v1.2.3","assets":[{"name":"%s","size":%d},{"name":"reddesk-v1.2.3-windows-amd64.zip","size":6},{"name":"SHA256SUMS","size":%d},{"name":"SHA256SUMS.sig","size":64}]}`,
+			archive, data.Len(), len(sums)),
+		url:                   data.Bytes(),
+		baseURL + sumsFile:    sums,
+		baseURL + sumsSigFile: sig,
 	}
 	client.Transport = transport(func(req *http.Request) (*http.Response, error) {
 		b, ok := files[req.URL.String()]
 		if !ok || req.Header.Get("Authorization") != "" || req.Header.Get("X-Redmine-API-Key") != "" {
-			t.Fatal("unexpected request")
+			t.Fatal("unexpected request", req.URL)
 		}
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(b))}, nil
 	})
-	r, err := Latest(t.Context(), false)
+	r, err := parseReleaseWithOS(files[latest], false, "linux")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,18 +89,33 @@ func TestSignedUpdate(t *testing.T) {
 	if err != nil || string(got) != "new" {
 		t.Fatal(err)
 	}
-	for _, suffix := range []string{".sha256.sig", ".sha256", ""} {
-		files[url+suffix][0] ^= 1
+	if wr, err := parseReleaseWithOS(files[latest], false, "windows"); err != nil || wr.archive() != "reddesk-v1.2.3-windows-amd64.zip" {
+		t.Fatalf("unexpected windows release parse: err=%v archive=%s", err, wr.archive())
+	}
+	for _, key := range []string{baseURL + sumsSigFile, baseURL + sumsFile, url} {
+		files[key][0] ^= 1
 		if _, err = r.Download(t.Context(), "v1.0.0", nil); err == nil {
-			t.Fatalf("accepted corruption: %s", suffix)
+			t.Fatalf("accepted corruption: %s", key)
 		}
-		files[url+suffix][0] ^= 1
+		files[key][0] ^= 1
 	}
 	if _, err = r.Download(t.Context(), "v1.2.4", nil); err == nil {
 		t.Fatal("downgrade")
 	}
-	if _, err = parseRelease([]byte(strings.Replace(string(files[latest]), "{", `{"draft":true,`, 1)), false); err == nil {
+	if _, err = parseReleaseWithOS([]byte(strings.Replace(string(files[latest]), "{", `{"draft":true,`, 1)), false, "linux"); err == nil {
 		t.Fatal("draft")
+	}
+	// 兼容旧版单包 .sha256 / .sha256.sig 格式
+	legacyHash := []byte(fmt.Sprintf("%x  %s\n", sha256.Sum256(data.Bytes()), archive))
+	legacyMeta := fmt.Appendf(nil, `{"tag_name":"v1.2.3","assets":[{"name":"%[1]s","size":%[2]d},{"name":"%[1]s.sha256","size":%[3]d},{"name":"%[1]s.sha256.sig","size":64}]}`, archive, data.Len(), len(legacyHash))
+	files[url+".sha256"] = legacyHash
+	files[url+".sha256.sig"] = ed25519.Sign(priv, legacyHash)
+	lr, err := parseReleaseWithOS(legacyMeta, false, "linux")
+	if err != nil {
+		t.Fatal("legacy parse failed:", err)
+	}
+	if got, err = lr.Download(t.Context(), "v1.0.0", nil); err != nil || string(got) != "new" {
+		t.Fatal("legacy download failed:", err)
 	}
 }
 

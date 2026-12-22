@@ -134,10 +134,14 @@ func IconButton(spec IconButtonSpec) v.Box {
 	}
 	btn = btn.Children(func() {
 		glyph := v.Icon(spec.Icon).Size(iconSize, iconSize).Color(ink)
-		if spec.HoverInk.Alpha > 0 && !spec.Disabled {
+		if !spec.Disabled {
+			hoverInk := spec.HoverInk
+			if hoverInk.Alpha <= 0 {
+				hoverInk = theme.Text
+			}
 			glyph.StateFrom(btn).
-				Hover(v.Look{}.Color(spec.HoverInk)).
-				Pressed(v.Look{}.Color(spec.HoverInk))
+				Hover(v.Look{}.Color(hoverInk)).
+				Pressed(v.Look{}.Color(hoverInk))
 		}
 	})
 	return btn
@@ -154,4 +158,8 @@ func LabelButton(text, hitLabel string) v.Box {
 
 func Secondary(s string) bool { return SecondaryBox(s).Clicked() }
 
-func SecondaryBox(s string) v.Box { return Hand(v.Button(s).Outline()) }
+func SecondaryBox(s string) v.Box {
+	return Hand(v.Button(s).Outline()).
+		Hover(v.Look{}.Background(theme.Hover).Border(theme.Accent)).
+		Pressed(v.Look{}.Background(theme.Press).Border(theme.Accent))
+}

@@ -50,6 +50,7 @@ type reader interface {
 	CreateIssue(context.Context, r.CreateIssueRequest) (r.Issue, error)
 	CreateTimeEntry(context.Context, r.CreateTimeEntryRequest) (r.TimeEntry, error)
 	UpdateTimeEntry(context.Context, r.UpdateTimeEntryRequest) error
+	DeleteTimeEntry(context.Context, int) error
 	UpdateWiki(context.Context, r.UpdateWikiRequest) error
 	FetchIssuePageMeta(context.Context, int) (r.IssuePageMeta, error)
 	ToggleChecklistItem(context.Context, int, int, string, bool) error
@@ -109,6 +110,7 @@ type Model struct {
 	post                            postFunc
 	ctx                             context.Context
 	connect, projectOpt, trackerOpt task
+	timeEditLookup                  task
 	fixture                         *r.Client
 	client                          reader
 	Base, Key, Username, Err        string
@@ -237,6 +239,7 @@ func (m *Model) Disconnect(msg string) {
 	m.connect.stop()
 	m.projectOpt.stop()
 	m.trackerOpt.stop()
+	m.timeEditLookup.stop()
 	if m.issueRefTimer != nil {
 		m.issueRefTimer.Stop()
 		m.issueRefTimer = nil
@@ -259,6 +262,7 @@ func (m *Model) Disconnect(msg string) {
 		connect:             m.connect,
 		projectOpt:          m.projectOpt,
 		trackerOpt:          m.trackerOpt,
+		timeEditLookup:      m.timeEditLookup,
 		WidgetStates:        make(map[string]*WidgetData),
 		SearchSnapshots:     make(map[string]SearchSnapshot),
 		CommentDrafts:       make(map[int]*CommentDraft),

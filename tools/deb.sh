@@ -8,7 +8,7 @@ version=${VERSION#v}
 if [[ $VERSION == snapshot ]]; then version='0~snapshot'; fi
 name="reddesk-$VERSION-linux-amd64"
 deb="reddesk_${version}_amd64.deb"
-(cd dist && sha256sum -c "$name.tar.gz.sha256")
+test -f "dist/$name.tar.gz"
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 root="$stage/root"
@@ -42,4 +42,4 @@ dpkg-deb --extract "dist/$deb" "$stage/check"
 cmp "$stage/check/usr/bin/reddesk" "$stage/$name/reddesk"
 cmp "$stage/check/usr/lib/reddesk/reddesk-update" "$stage/reddesk-update"
 test "$(stat -c %a "$stage/check/usr/lib/reddesk/reddesk-update")" = 755
-(cd dist && sha256sum "$deb" > "$deb.sha256" && sha256sum -c "$deb.sha256")
+test -f "dist/$deb"

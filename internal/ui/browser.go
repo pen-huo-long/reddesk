@@ -19,11 +19,16 @@ func defaultOpenURL(raw string) error {
 	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil {
 		return errors.New("仅支持在浏览器中打开安全的 HTTPS 链接")
 	}
-	if runtime.GOOS != "linux" {
+	switch runtime.GOOS {
+	case "linux":
+		return exec.Command("xdg-open", u.String()).Start()
+	case "windows":
+		return exec.Command("rundll32", "url.dll,FileProtocolHandler", u.String()).Start()
+	case "darwin":
+		return exec.Command("open", u.String()).Start()
+	default:
 		return errors.New("当前平台暂不支持自动打开浏览器")
 	}
-	cmd := exec.Command("xdg-open", u.String())
-	return cmd.Start()
 }
 
 func (m *model) openExternal(raw string) {

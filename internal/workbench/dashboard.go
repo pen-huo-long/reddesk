@@ -20,6 +20,7 @@ type WidgetData struct {
 	More             bool
 	Entries          []r.TimeEntry
 	WeekFrom, WeekTo string
+	ListVersion      uint64
 	query            r.Query
 }
 
@@ -221,6 +222,7 @@ func (m *Model) RefreshWidget(id string) {
 			ws.Total = total
 			ws.Offset = p.Next
 			ws.More = p.More && p.Next > 0 && len(p.Rows) > 0
+			ws.ListVersion++
 			m.CacheRows(p.Rows)
 		})
 	}()
@@ -286,6 +288,7 @@ func (m *Model) LoadMoreWidget(id string) {
 			ws.More = p.More && p.Next > offset && len(p.Rows) > 0
 			ws.Total = max(max(ws.Total, p.Total), len(ws.Rows))
 			if len(added) > 0 {
+				ws.ListVersion++
 				m.CacheRows(added)
 			}
 		})

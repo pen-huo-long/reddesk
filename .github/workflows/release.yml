@@ -35,7 +35,7 @@ jobs:
           git update-ref "refs/tags/$VERSION" "$(git rev-parse FETCH_HEAD)"
       - run: go mod download
       - run: make check
-      - run: make deb
+      - run: make release-assets
       - name: Verify local signature against rebuilt package
         run: bash tools/sign.sh verify
       - name: Publish signed release
@@ -44,10 +44,10 @@ jobs:
         run: |
           archive="dist/reddesk-$VERSION-linux-amd64.tar.gz"
           deb="dist/reddesk_${VERSION#v}_amd64.deb"
+          win="dist/reddesk-$VERSION-windows-amd64.zip"
           notes_flag="--generate-notes"
           if bash tools/changelog.sh "$VERSION" > /tmp/release-notes.md && [[ -s /tmp/release-notes.md ]]; then
             notes_flag="--notes-file /tmp/release-notes.md"
           fi
           gh release create "$VERSION" --verify-tag --title "RedDesk $VERSION" $notes_flag \
-            "$archive" "$archive.sha256" "$archive.sha256.sig" \
-            "$deb" "$deb.sha256" "$deb.sha256.sig"
+            "$archive" "$deb" "$win" "dist/SHA256SUMS" "dist/SHA256SUMS.sig"

@@ -97,6 +97,8 @@ type CreateTimeEntryRequest struct {
 
 type UpdateTimeEntryRequest struct {
 	ID         int
+	IssueID    int
+	ProjectID  int
 	SpentOn    string
 	Hours      float64
 	ActivityID int
@@ -555,10 +557,26 @@ func (c *Client) UpdateTimeEntry(ctx context.Context, req UpdateTimeEntryRequest
 		"activity_id": req.ActivityID,
 		"comments":    strings.TrimSpace(req.Comments),
 	}
+	if req.IssueID > 0 {
+		entry["issue_id"] = req.IssueID
+		if req.ProjectID > 0 {
+			entry["project_id"] = req.ProjectID
+		}
+	} else if req.ProjectID > 0 {
+		entry["project_id"] = req.ProjectID
+	}
 	if spent := strings.TrimSpace(req.SpentOn); spent != "" {
 		entry["spent_on"] = spent
 	}
 	return c.doJSON(ctx, http.MethodPut, fmt.Sprintf("time_entries/%d.json", req.ID), map[string]any{"time_entry": entry}, nil)
+}
+
+// DeleteTimeEntry 删除一条已登记的工时记录（DELETE time_entries/{id}.json）。
+func (c *Client) DeleteTimeEntry(ctx context.Context, id int) error {
+	if id <= 0 {
+		return errors.New("无效的工时记录编号")
+	}
+	return c.doJSON(ctx, http.MethodDelete, fmt.Sprintf("time_entries/%d.json", id), nil, nil)
 }
 
 func (c *Client) readChecklistDone(ctx context.Context, issueID, itemID int) (done bool, ok bool) {

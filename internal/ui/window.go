@@ -157,6 +157,7 @@ func (m *model) page() {
 	})
 	m.tableModalView()
 	m.multiAssigneeModalView()
+	m.timeEntryEditModalView()
 }
 
 func (m *model) resetUIOnDisconnect() {
@@ -192,6 +193,8 @@ func (m *model) resetUIOnDisconnect() {
 		datePickers:           make(map[string]*datePickerState),
 		editorStates:          make(map[string]*editorSyncState),
 		editorHeights:         make(map[string]float32),
+		widgetLists:           make(map[string]*v.ListState),
+		widgetListVers:        make(map[string]uint64),
 		mediaCache:            newMediaBitmapCache(maxMediaCacheBytes),
 		newPreviewState:       &tabViewState{tab: "详情", scrollOffset: make(map[string]float32), openAttachments: make(map[int]bool), jumpToHeadingIdx: -1, highlightHeadingIdx: -1},
 	}

@@ -346,6 +346,10 @@ func TestUpdateTimeEntry(t *testing.T) {
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
+		if req.Method == http.MethodDelete && req.URL.Path == "/prefix/time_entries/101.json" {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
 		w.WriteHeader(http.StatusNotFound)
 	}))
 	defer srv.Close()
@@ -356,6 +360,8 @@ func TestUpdateTimeEntry(t *testing.T) {
 	c := &Client{base: base, key: "k", http: srv.Client()}
 	if err := c.UpdateTimeEntry(t.Context(), UpdateTimeEntryRequest{
 		ID:         101,
+		IssueID:    8042,
+		ProjectID:  2,
 		SpentOn:    "2026-12-22",
 		Hours:      2.5,
 		ActivityID: 3,
@@ -367,11 +373,21 @@ func TestUpdateTimeEntry(t *testing.T) {
 		t.Fatalf("unexpected request: %s %s", gotMethod, gotPath)
 	}
 	entry, ok := gotPayload["time_entry"].(map[string]any)
-	if !ok || entry["hours"] != float64(2.5) || int(entry["activity_id"].(float64)) != 3 || entry["spent_on"] != "2026-12-22" {
+	if !ok || entry["hours"] != float64(2.5) || int(entry["activity_id"].(float64)) != 3 || entry["spent_on"] != "2026-12-22" ||
+		int(entry["issue_id"].(float64)) != 8042 || int(entry["project_id"].(float64)) != 2 {
 		t.Fatalf("unexpected time_entry payload: %+v", gotPayload)
 	}
 	if _, hasComments := entry["comments"]; !hasComments || entry["comments"] != "" {
 		t.Fatalf("expected empty comments field preserved for clearing, got %+v", entry)
+	}
+	if err := c.DeleteTimeEntry(t.Context(), 101); err != nil {
+		t.Fatalf("DeleteTimeEntry failed: %v", err)
+	}
+	if gotMethod != http.MethodDelete || gotPath != "/prefix/time_entries/101.json" {
+		t.Fatalf("unexpected delete request: %s %s", gotMethod, gotPath)
+	}
+	if err := c.DeleteTimeEntry(t.Context(), 0); err == nil {
+		t.Fatal("expected invalid delete ID error")
 	}
 	if err := c.UpdateTimeEntry(t.Context(), UpdateTimeEntryRequest{ID: 0, Hours: 1, ActivityID: 1}); err == nil {
 		t.Fatal("expected invalid ID error")

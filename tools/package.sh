@@ -25,6 +25,4 @@ CGO_ENABLED=0 go list -deps -f '{{with .Module}}{{if not .Main}}{{.Path}} {{.Dir
         done
     done
 tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner --mode=u+rwX,go+rX,go-w --format=gnu -C "$stage" -cf - "$name" | gzip -n > "dist/$name.tar.gz"
-cd dist
-sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"
-sha256sum -c "$name.tar.gz.sha256"
+test -f "dist/$name.tar.gz"

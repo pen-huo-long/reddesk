@@ -117,9 +117,35 @@ func TestMediaBitmapCacheLRU(t *testing.T) {
 }
 
 func TestDecodePictureFastPathsAndResize(t *testing.T) {
-	// RGBA 超尺寸缩放到 960x720
-	big := image.NewRGBA(image.Rect(0, 0, 1600, 1200))
-	big.SetRGBA(0, 0, color.RGBA{R: 10, G: 20, B: 30, A: 255})
+	// 长截图 1000x2000 应保留原始分辨率，不再被压成 360x720
+	tall := image.NewRGBA(image.Rect(0, 0, 1000, 2000))
+	tall.SetRGBA(0, 0, color.RGBA{R: 10, G: 20, B: 30, A: 255})
+	var tallBuf bytes.Buffer
+	if err := png.Encode(&tallBuf, tall); err != nil {
+		t.Fatal(err)
+	}
+	tbm, err := decodePicture(tallBuf.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tbm.Width != 1000 || tbm.Height != 2000 {
+		t.Fatalf("expected tall screenshot preserved at 1000x2000, got %dx%d", tbm.Width, tbm.Height)
+	}
+	if !bytes.Equal(tbm.Pix[:4], []byte{30, 20, 10, 255}) {
+		t.Fatalf("unexpected BGRA pixel: %v", tbm.Pix[:4])
+	}
+
+	// 超大棋盘图 4096x2048 应按 2048 宽上限等比缩半到 2048x1024，且区域平均得中灰（非纯黑/纯白跳变）
+	big := image.NewRGBA(image.Rect(0, 0, 4096, 2048))
+	for y := range 2048 {
+		for x := range 4096 {
+			c := color.RGBA{R: 255, G: 255, B: 255, A: 255}
+			if (x+y)%2 == 0 {
+				c = color.RGBA{R: 0, G: 0, B: 0, A: 255}
+			}
+			big.SetRGBA(x, y, c)
+		}
+	}
 	var rgbaBuf bytes.Buffer
 	if err := png.Encode(&rgbaBuf, big); err != nil {
 		t.Fatal(err)
@@ -128,11 +154,14 @@ func TestDecodePictureFastPathsAndResize(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if bm.Width != 960 || bm.Height != 720 {
-		t.Fatalf("expected 960x720, got %dx%d", bm.Width, bm.Height)
+	if bm.Width != 2048 || bm.Height != 1024 {
+		t.Fatalf("expected 2048x1024, got %dx%d", bm.Width, bm.Height)
 	}
-	if !bytes.Equal(bm.Pix[:4], []byte{30, 20, 10, 255}) {
-		t.Fatalf("unexpected BGRA pixel: %v", bm.Pix[:4])
+	if bm.Width*bm.Height > maxPreviewPixels {
+		t.Fatalf("expected pixels <= %d, got %d", maxPreviewPixels, bm.Width*bm.Height)
+	}
+	if got := bm.Pix[0]; got < 120 || got > 136 {
+		t.Fatalf("expected smoothed gray from box filter (~128), got %d", got)
 	}
 
 	// NRGBA 半透明预乘

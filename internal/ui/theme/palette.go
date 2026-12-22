@@ -13,8 +13,8 @@ var (
 	Blue            = gfx.RGB(231, 237, 255)
 	BlueHover       = gfx.RGB(214, 226, 255)
 	Border          = gfx.RGB(203, 213, 225)
-	Hover           = gfx.RGB(238, 242, 250)
-	Press           = gfx.RGB(224, 232, 248)
+	Hover           = gfx.RGB(226, 233, 248)
+	Press           = gfx.RGB(210, 221, 245)
 	White           = gfx.RGB(255, 255, 255)
 	Warn            = gfx.RGB(186, 61, 48)
 	WarnBg          = gfx.RGBA(186, 61, 48, 0.14)
@@ -30,6 +30,11 @@ var (
 	ProgressTrack   = gfx.RGB(226, 232, 240)
 	Shadow          = gfx.RGBA(15, 23, 42, 0.14)
 	OverlayFade     = gfx.RGBA(255, 255, 255, 0.56)
+	TOCBg           = gfx.RGB(255, 255, 221)
+	TOCBorder       = gfx.RGB(228, 224, 184)
+	TOCHover        = gfx.RGB(246, 244, 198)
+	TOCPress        = gfx.RGB(238, 235, 182)
+	TOCLink         = gfx.RGB(22, 114, 155)
 )
 
 // Apply 切换全局语义调色板为深色或浅色模式。
@@ -41,8 +46,8 @@ func Apply(dark bool) {
 		Blue = gfx.RGB(231, 237, 255)
 		BlueHover = gfx.RGB(214, 226, 255)
 		Border = gfx.RGB(203, 213, 225)
-		Hover = gfx.RGB(238, 242, 250)
-		Press = gfx.RGB(224, 232, 248)
+		Hover = gfx.RGB(226, 233, 248)
+		Press = gfx.RGB(210, 221, 245)
 		White = gfx.RGB(255, 255, 255)
 		Warn = gfx.RGB(186, 61, 48)
 		WarnBg = gfx.RGBA(186, 61, 48, 0.14)
@@ -58,6 +63,11 @@ func Apply(dark bool) {
 		ProgressTrack = gfx.RGB(226, 232, 240)
 		Shadow = gfx.RGBA(15, 23, 42, 0.14)
 		OverlayFade = gfx.RGBA(255, 255, 255, 0.56)
+		TOCBg = gfx.RGB(255, 255, 221)
+		TOCBorder = gfx.RGB(228, 224, 184)
+		TOCHover = gfx.RGB(246, 244, 198)
+		TOCPress = gfx.RGB(238, 235, 182)
+		TOCLink = gfx.RGB(22, 114, 155)
 		return
 	}
 	Accent = gfx.RGB(129, 148, 248)
@@ -65,8 +75,8 @@ func Apply(dark bool) {
 	Blue = gfx.RGB(38, 52, 86)
 	BlueHover = gfx.RGB(48, 66, 108)
 	Border = gfx.RGB(56, 65, 82)
-	Hover = gfx.RGB(39, 46, 60)
-	Press = gfx.RGB(50, 59, 76)
+	Hover = gfx.RGB(48, 57, 74)
+	Press = gfx.RGB(60, 71, 92)
 	White = gfx.RGB(19, 23, 30)
 	Warn = gfx.RGB(248, 113, 113)
 	WarnBg = gfx.RGBA(248, 113, 113, 0.18)
@@ -82,6 +92,11 @@ func Apply(dark bool) {
 	ProgressTrack = gfx.RGB(48, 56, 70)
 	Shadow = gfx.RGBA(0, 0, 0, 0.42)
 	OverlayFade = gfx.RGBA(19, 23, 30, 0.58)
+	TOCBg = gfx.RGB(44, 42, 30)
+	TOCBorder = gfx.RGB(84, 78, 52)
+	TOCHover = gfx.RGB(58, 55, 38)
+	TOCPress = gfx.RGB(72, 68, 48)
+	TOCLink = gfx.RGB(147, 197, 253)
 }
 
 // GfxTheme 返回与当前深浅色一致的 Viva 基础主题。

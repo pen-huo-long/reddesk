@@ -42,6 +42,10 @@ type updates struct {
 }
 
 func (u *updates) supported() bool {
+	return buildinfo.Profile == "reddesk" && runtime.GOARCH == "amd64" && (runtime.GOOS == "linux" || runtime.GOOS == "windows")
+}
+
+func (u *updates) canInstall() bool {
 	return buildinfo.Profile == "reddesk" && runtime.GOOS == "linux" && runtime.GOARCH == "amd64"
 }
 
@@ -147,7 +151,7 @@ func (u *updates) check(manual bool) {
 				u.status = "已跳过此版本 " + r.Tag
 			default:
 				u.status = "发现新版本 " + r.Tag
-				if u.settings.AutoDownload {
+				if u.settings.AutoDownload && (u.canInstall() || u.allowInMock) {
 					u.download()
 				}
 			}
@@ -257,7 +261,11 @@ func (u *updates) updateActions(inModal bool) {
 		}
 		v.Spacer()
 		if !u.busy {
-			if u.payload == nil {
+			if !u.canInstall() && !u.allowInMock {
+				if components.Hand(v.Button("前往发布页下载")).Clicked() {
+					_ = openExternalURL(updater.Releases)
+				}
+			} else if u.payload == nil {
 				if components.Hand(v.Button("下载更新")).Clicked() {
 					u.download()
 				}

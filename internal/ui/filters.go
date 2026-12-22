@@ -124,14 +124,11 @@ func (m *model) multiPick(open *bool, label string, selected *[]int, options []f
 				if len(*selected) == 0 {
 					v.Text(display).Muted().Ellipsis().Grow(1)
 				} else {
-					v.Text(display).Color(theme.Accent).Bold().Ellipsis().Grow(1)
+					v.Text(display).Color(theme.Accent).Bold().Ellipsis().EllipsisTooltip(true).Grow(1)
 				}
 				v.Text("▾").Muted().FontSize(12)
 			})
 		})
-		if len(*selected) > 0 {
-			btn = btn.Tooltip(display)
-		}
 		if btn.Clicked() {
 			was := *open
 			m.filterOpens = filterOpens{}

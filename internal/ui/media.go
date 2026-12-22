@@ -2,30 +2,25 @@ package ui
 
 import (
 	"bytes"
-	"context"
 	"errors"
 	"image"
 	"image/color"
 	_ "image/gif"
 	_ "image/jpeg"
 	_ "image/png"
-	"os"
-	"os/exec"
-	"path"
-	"strings"
-	"time"
+	"math"
 
 	"github.com/vivaui/viva/gfx"
 	v "github.com/vivaui/viva/ui"
-	"golang.org/x/sys/unix"
 	r "reddesk/internal/redmine"
 	"reddesk/internal/ui/components"
 )
 
 const (
 	maxMediaCacheBytes int64 = 64 << 20
-	maxPreviewWidth          = 960
-	maxPreviewHeight         = 720
+	maxPreviewWidth          = 2048
+	maxPreviewHeight         = 4096
+	maxPreviewPixels         = 4_000_000
 )
 
 type mediaCacheEntry struct {
@@ -143,20 +138,33 @@ func decodePicture(data []byte) (gfx.Bitmap, error) {
 	if err != nil {
 		return gfx.Bitmap{}, errors.New("图片解码失败")
 	}
-	scale := max(1, float64(cfg.Width)/float64(maxPreviewWidth), float64(cfg.Height)/float64(maxPreviewHeight))
-	w, h := max(1, int(float64(cfg.Width)/scale)), max(1, int(float64(cfg.Height)/scale))
+	scale := max(1.0, float64(cfg.Width)/float64(maxPreviewWidth), float64(cfg.Height)/float64(maxPreviewHeight))
+	w, h := max(1, int(math.Round(float64(cfg.Width)/scale))), max(1, int(math.Round(float64(cfg.Height)/scale)))
+	if w*h > maxPreviewPixels {
+		ps := math.Sqrt(float64(w*h) / float64(maxPreviewPixels))
+		w = max(1, int(float64(w)/ps))
+		h = max(1, int(float64(h)/ps))
+	}
 	b := gfx.Bitmap{Width: w, Height: h, Stride: w * 4, Pix: make([]byte, w*h*4)}
 	bounds := img.Bounds()
 	minX, minY := bounds.Min.X, bounds.Min.Y
+	if w == cfg.Width && h == cfg.Height {
+		copyBitmap1to1(&b, img, minX, minY, w, h)
+		return b, nil
+	}
+	downsampleBoxFilter(&b, img, minX, minY, cfg.Width, cfg.Height, w, h)
+	return b, nil
+}
+
+func copyBitmap1to1(b *gfx.Bitmap, img image.Image, minX, minY, w, h int) {
 	switch src := img.(type) {
 	case *image.RGBA:
 		for y := range h {
-			sy := minY + y*cfg.Height/h
-			rowOff := (sy - src.Rect.Min.Y) * src.Stride
+			rowOff := (minY + y - src.Rect.Min.Y) * src.Stride
+			colOff := (minX - src.Rect.Min.X) * 4
 			dstOff := y * w * 4
 			for x := range w {
-				sx := minX + x*cfg.Width/w
-				si := rowOff + (sx-src.Rect.Min.X)*4
+				si := rowOff + colOff + x*4
 				di := dstOff + x*4
 				b.Pix[di] = src.Pix[si+2]
 				b.Pix[di+1] = src.Pix[si+1]
@@ -166,12 +174,11 @@ func decodePicture(data []byte) (gfx.Bitmap, error) {
 		}
 	case *image.NRGBA:
 		for y := range h {
-			sy := minY + y*cfg.Height/h
-			rowOff := (sy - src.Rect.Min.Y) * src.Stride
+			rowOff := (minY + y - src.Rect.Min.Y) * src.Stride
+			colOff := (minX - src.Rect.Min.X) * 4
 			dstOff := y * w * 4
 			for x := range w {
-				sx := minX + x*cfg.Width/w
-				si := rowOff + (sx-src.Rect.Min.X)*4
+				si := rowOff + colOff + x*4
 				di := dstOff + x*4
 				a := uint32(src.Pix[si+3])
 				if a == 255 {
@@ -194,10 +201,10 @@ func decodePicture(data []byte) (gfx.Bitmap, error) {
 		}
 	case *image.YCbCr:
 		for y := range h {
-			sy := minY + y*cfg.Height/h
+			sy := minY + y
 			dstOff := y * w * 4
 			for x := range w {
-				sx := minX + x*cfg.Width/w
+				sx := minX + x
 				yi := src.YOffset(sx, sy)
 				ci := src.COffset(sx, sy)
 				rr, gg, bb := color.YCbCrToRGB(src.Y[yi], src.Cb[ci], src.Cr[ci])
@@ -210,49 +217,96 @@ func decodePicture(data []byte) (gfx.Bitmap, error) {
 		}
 	default:
 		for y := range h {
-			sy := minY + y*cfg.Height/h
+			sy := minY + y
 			dstOff := y * w * 4
 			for x := range w {
-				sx := minX + x*cfg.Width/w
-				red, g, blue, alpha := img.At(sx, sy).RGBA()
+				red, g, blue, alpha := img.At(minX+x, sy).RGBA()
 				di := dstOff + x*4
 				b.Pix[di], b.Pix[di+1], b.Pix[di+2], b.Pix[di+3] = byte(blue>>8), byte(g>>8), byte(red>>8), byte(alpha>>8)
 			}
 		}
 	}
-	return b, nil
 }
 
-// An anonymous, seekable file also supports MP4s with metadata at the end.
-// No server URL, filename or API key is passed to the player.
-func video(ctx context.Context, name string, data []byte, play bool) ([]byte, error) {
-	fd, err := unix.MemfdCreate("reddesk-video", unix.MFD_CLOEXEC)
-	if err != nil {
-		return nil, err
+// downsampleBoxFilter 使用区域平均缩小图像，输出预乘 Alpha 的 BGRA 像素，
+// 避免最近邻采样跳像素导致截图文字锯齿与线条失真。
+func downsampleBoxFilter(b *gfx.Bitmap, img image.Image, minX, minY, srcW, srcH, dstW, dstH int) {
+	scaleX := float64(srcW) / float64(dstW)
+	scaleY := float64(srcH) / float64(dstH)
+	rgbaSrc, isRGBA := img.(*image.RGBA)
+	nrgbaSrc, isNRGBA := img.(*image.NRGBA)
+	ycbcrSrc, isYCbCr := img.(*image.YCbCr)
+
+	for dy := range dstH {
+		sy0 := float64(dy) * scaleY
+		sy1 := min(float64(dy+1)*scaleY, float64(srcH))
+		iy0 := max(0, int(math.Floor(sy0)))
+		iy1 := min(srcH, int(math.Ceil(sy1)))
+		dstOff := dy * dstW * 4
+		for dx := range dstW {
+			sx0 := float64(dx) * scaleX
+			sx1 := min(float64(dx+1)*scaleX, float64(srcW))
+			ix0 := max(0, int(math.Floor(sx0)))
+			ix1 := min(srcW, int(math.Ceil(sx1)))
+
+			var sumR, sumG, sumB, sumA, sumW float64
+			for iy := iy0; iy < iy1; iy++ {
+				wy := min(float64(iy+1), sy1) - max(float64(iy), sy0)
+				if wy <= 0 {
+					continue
+				}
+				sy := minY + iy
+				for ix := ix0; ix < ix1; ix++ {
+					wx := min(float64(ix+1), sx1) - max(float64(ix), sx0)
+					if wx <= 0 {
+						continue
+					}
+					w := wx * wy
+					sx := minX + ix
+					var rr, gg, bb, aa float64
+					switch {
+					case isRGBA:
+						si := (sy-rgbaSrc.Rect.Min.Y)*rgbaSrc.Stride + (sx-rgbaSrc.Rect.Min.X)*4
+						rr = float64(rgbaSrc.Pix[si])
+						gg = float64(rgbaSrc.Pix[si+1])
+						bb = float64(rgbaSrc.Pix[si+2])
+						aa = float64(rgbaSrc.Pix[si+3])
+					case isNRGBA:
+						si := (sy-nrgbaSrc.Rect.Min.Y)*nrgbaSrc.Stride + (sx-nrgbaSrc.Rect.Min.X)*4
+						aa = float64(nrgbaSrc.Pix[si+3])
+						af := aa / 255.0
+						rr = float64(nrgbaSrc.Pix[si]) * af
+						gg = float64(nrgbaSrc.Pix[si+1]) * af
+						bb = float64(nrgbaSrc.Pix[si+2]) * af
+					case isYCbCr:
+						yi := ycbcrSrc.YOffset(sx, sy)
+						ci := ycbcrSrc.COffset(sx, sy)
+						r8, g8, b8 := color.YCbCrToRGB(ycbcrSrc.Y[yi], ycbcrSrc.Cb[ci], ycbcrSrc.Cr[ci])
+						rr, gg, bb, aa = float64(r8), float64(g8), float64(b8), 255
+					default:
+						r16, g16, b16, a16 := img.At(sx, sy).RGBA()
+						rr = float64(r16) / 257.0
+						gg = float64(g16) / 257.0
+						bb = float64(b16) / 257.0
+						aa = float64(a16) / 257.0
+					}
+					sumR += rr * w
+					sumG += gg * w
+					sumB += bb * w
+					sumA += aa * w
+					sumW += w
+				}
+			}
+			di := dstOff + dx*4
+			if sumW <= 0 {
+				continue
+			}
+			b.Pix[di] = byte(min(max(math.Round(sumB/sumW), 0), 255))
+			b.Pix[di+1] = byte(min(max(math.Round(sumG/sumW), 0), 255))
+			b.Pix[di+2] = byte(min(max(math.Round(sumR/sumW), 0), 255))
+			b.Pix[di+3] = byte(min(max(math.Round(sumA/sumW), 0), 255))
+		}
 	}
-	f := os.NewFile(uintptr(fd), "video")
-	defer f.Close()
-	if _, err = f.Write(data); err != nil {
-		return nil, err
-	}
-	format := "mov"
-	switch strings.ToLower(path.Ext(name)) {
-	case ".webm", ".mkv":
-		format = "matroska"
-	case ".avi":
-		format = "avi"
-	}
-	args := []string{"-v", "error", "-protocol_whitelist", "file", "-f", format, "-i", "/proc/self/fd/3"}
-	var cmd *exec.Cmd
-	if play {
-		cmd = exec.CommandContext(ctx, "/usr/bin/ffplay", append([]string{"-autoexit", "-window_title", "RedDesk"}, args...)...)
-	} else {
-		ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-		defer cancel()
-		cmd = exec.CommandContext(ctx, "/usr/bin/ffmpeg", append(args, "-frames:v", "1", "-vf", "scale=640:360:force_original_aspect_ratio=decrease", "-f", "image2pipe", "-c:v", "png", "pipe:1")...)
-	}
-	cmd.ExtraFiles = []*os.File{f}
-	return cmd.Output()
 }
 
 func (m *model) cachedMediaBitmap(id int) (gfx.Bitmap, bool) {
@@ -374,7 +428,12 @@ func (m *model) media(state *tabViewState, a r.Attachment) {
 	p := m.previewFor(state, a)
 	b, hasBitmap := m.cachedMediaBitmap(a.ID)
 	if hasBitmap {
-		scale := max(1, float32(b.Width)/440, float32(b.Height)/340)
+		maxW := float32(760)
+		if state != nil && state.contentWidth > 0 {
+			maxW = min(max(state.contentWidth-48, 520), 960)
+		}
+		const maxH float32 = 720
+		scale := max(1, float32(b.Width)/maxW, float32(b.Height)/maxH)
 		v.Image(b).Size(float32(b.Width)/scale, float32(b.Height)/scale).Shrink(0)
 	}
 	if p.busy {

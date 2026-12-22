@@ -49,6 +49,9 @@ func (m *Model) putIssueBrief(b r.IssueBrief) bool {
 		if b.Assignee == "" {
 			b.Assignee = prev.Assignee
 		}
+		if b.Project.ID == 0 {
+			b.Project = prev.Project
+		}
 		if b.Progress == 0 && prev.Progress != 0 {
 			b.Progress = prev.Progress
 		}
@@ -83,6 +86,7 @@ func (m *Model) CacheIssue(x r.Issue) {
 		Status:   x.Status.Name,
 		Priority: x.Priority.Name,
 		Assignee: x.Assignee.Name,
+		Project:  x.Project,
 		Progress: x.Progress,
 		Closed:   r.IsDimmedIssueStatus(x.Status.Name, x.Status.IsClosed, x.Closed),
 	})

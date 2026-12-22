@@ -10,15 +10,17 @@ BUILD := $(GO) build $(PAR) -trimpath
 APP := ./cmd/reddesk
 HEAD_TAGS := dev mock vivahead
 
-.PHONY: help build run dev dev-live dev-build mock-build head test test-dev headless race vet fmt-check boundary check package
+.PHONY: help build run dev dev-live dev-build mock-build head windows-build test test-dev headless race vet fmt-check boundary check package package-windows deb release-assets release-tag
 help:
-	@echo 'make dev       launch the local mock desktop'
-	@echo 'make dev-live  launch the development desktop with real login'
-	@echo 'make build     build bin/reddesk (release profile)'
-	@echo 'make head      build bin/reddesk-head for Viva automation'
-	@echo 'make check     run offline checks and build all profiles'
-	@echo 'make package   create Linux amd64 archive and checksum in dist/'
-	@echo 'make deb       build a Debian package with desktop entry and icon'
+	@echo 'make dev             launch the local mock desktop'
+	@echo 'make dev-live        launch the development desktop with real login'
+	@echo 'make build           build bin/reddesk (release profile)'
+	@echo 'make head            build bin/reddesk-head for Viva automation'
+	@echo 'make check           run offline checks and build all profiles'
+	@echo 'make package         create Linux amd64 archive in dist/'
+	@echo 'make package-windows create Windows amd64 archive in dist/'
+	@echo 'make deb             build a Debian package with desktop entry and icon'
+	@echo 'make release-assets  build Linux tar.gz, deb, and Windows zip in dist/'
 	@echo 'make release-tag VERSION=vX.Y.Z SIGNING_KEY_FILE=...   create local signed release tag'
 
 build:
@@ -33,6 +35,8 @@ mock-build:
 	$(BUILD) -tags 'dev mock' -o bin/reddesk-mock $(APP)
 head:
 	$(BUILD) -tags '$(HEAD_TAGS)' -o bin/reddesk-head $(APP)
+windows-build:
+	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 GOAMD64=v1 $(BUILD) -ldflags="-s -w -H=windowsgui -X reddesk/internal/buildinfo.Version=$$VERSION" -o bin/reddesk-check.exe $(APP) && rm -f bin/reddesk-check.exe
 dev: mock-build
 	./bin/reddesk-mock
 dev-live: dev-build
@@ -53,14 +57,14 @@ fmt-check:
 	@files="$$(gofmt -l cmd internal tools)" && { test -z "$$files" || { echo "$$files"; exit 1; }; }
 boundary:
 	@bash tools/check-boundary.sh
-check: fmt-check boundary vet race test-dev headless build dev-build mock-build head
+check: fmt-check boundary vet race test-dev headless build dev-build mock-build head windows-build
 	go mod verify
 package: boundary build
 	@bash tools/package.sh
-
-.PHONY: deb release-tag
+package-windows: boundary
+	@bash tools/package-windows.sh
 deb: package
 	@bash tools/deb.sh
-
-release-tag: deb
+release-assets: deb package-windows
+release-tag: release-assets
 	@bash tools/sign.sh tag

@@ -3,6 +3,7 @@ package updater
 import (
 	"bytes"
 	"crypto/ed25519"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -16,18 +17,19 @@ func TestDebDownloadAndReverification(t *testing.T) {
 	priv := testSigner(t)
 	data := []byte("synthetic installer")
 	name := "reddesk_1.2.3_amd64.deb"
-	meta := fmt.Appendf(nil, `{"tag_name":"v1.2.3","assets":[{"name":"%[1]s","size":%[2]d},{"name":"%[1]s.sha256","size":100},{"name":"%[1]s.sha256.sig","size":64}]}`, name, len(data))
-	if _, err := parseRelease(meta, false); err == nil {
+	sums := []byte(fmt.Sprintf("%s  %s\n", sha256SumHex(data), name))
+	meta := fmt.Appendf(nil, `{"tag_name":"v1.2.3","assets":[{"name":"%s","size":%d},{"name":"SHA256SUMS","size":%d},{"name":"SHA256SUMS.sig","size":64}]}`, name, len(data), len(sums))
+	if _, err := parseReleaseWithOS(meta, false, "linux"); err == nil {
 		t.Fatal("portable client accepted deb-only release")
 	}
-	r, err := parseRelease(meta, true)
+	r, err := parseReleaseWithOS(meta, true, "linux")
 	if err != nil {
 		t.Fatal(err)
 	}
-	sum := r.checksum(data)
-	sig := ed25519.Sign(priv, sum)
-	url := Releases + "/download/v1.2.3/" + name
-	files := map[string][]byte{url: data, url + ".sha256": sum, url + ".sha256.sig": sig}
+	sig := ed25519.Sign(priv, sums)
+	baseURL := Releases + "/download/v1.2.3/"
+	url := baseURL + name
+	files := map[string][]byte{url: data, baseURL + sumsFile: sums, baseURL + sumsSigFile: sig}
 	client.Transport = transport(func(req *http.Request) (*http.Response, error) {
 		b, ok := files[req.URL.String()]
 		if !ok {
@@ -62,10 +64,27 @@ func TestDebDownloadAndReverification(t *testing.T) {
 	if _, err = r.Download(t.Context(), "v1.2.2", nil); err == nil {
 		t.Fatal("download accepted a bad signature")
 	}
-	payload[0] ^= 1
+	sig[0] ^= 1
+	payload[len(payload)-1] ^= 1
+	if _, err = ReadDeb(bytes.NewReader(payload), r.Tag, "v1.2.2"); err == nil {
+		t.Fatal("helper accepted a corrupted package")
+	}
+	payload[len(payload)-1] ^= 1
+	payload[12] ^= 1
 	if _, err = ReadDeb(bytes.NewReader(payload), r.Tag, "v1.2.2"); err == nil {
 		t.Fatal("helper accepted a bad signature")
 	}
+	// 兼容旧版单行签名流
+	legacySum := r.checksum(data)
+	legacySig := ed25519.Sign(priv, legacySum)
+	legacyPayload := append(legacySig, data...)
+	if got, err := ReadDeb(bytes.NewReader(legacyPayload), r.Tag, "v1.2.2"); err != nil || !bytes.Equal(got, data) {
+		t.Fatalf("legacy signed package rejected: %v", err)
+	}
+}
+
+func sha256SumHex(data []byte) string {
+	return fmt.Sprintf("%x", sha256.Sum256(data))
 }
 
 func TestDebRestartRequiresSuccessfulUpgrade(t *testing.T) {

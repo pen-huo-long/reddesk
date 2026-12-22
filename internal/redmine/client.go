@@ -129,6 +129,7 @@ type IssueBrief struct {
 	Status   string
 	Priority string
 	Assignee string
+	Project  Ref
 	Progress int
 	Closed   bool
 }
@@ -518,6 +519,7 @@ func (c *Client) IssueBriefs(ctx context.Context, ids []int) map[int]IssueBrief 
 				Status:   item.Status.Name,
 				Priority: item.Priority.Name,
 				Assignee: item.Assignee.Name,
+				Project:  item.Project,
 				Progress: item.Progress,
 				Closed:   IsDimmedIssueStatus(item.Status.Name, item.Status.IsClosed, item.Closed),
 			}

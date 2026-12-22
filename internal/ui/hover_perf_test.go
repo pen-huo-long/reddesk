@@ -38,8 +38,8 @@ func TestHoverZeroStructuralChurnAndTooltips(t *testing.T) {
 	if baseRects == 0 || baseLabels == 0 {
 		t.Fatalf("unexpected empty baseline snapshot: rects=%d labels=%d", baseRects, baseLabels)
 	}
-	if baseRects > 550 {
-		t.Fatalf("expected baseline primitive count <= 550 after icon simplification, got %d", baseRects)
+	if baseRects > 460 {
+		t.Fatalf("expected baseline primitive count <= 460 after removing rounded card clip, got %d", baseRects)
 	}
 	baseColors := make([]gfx.Color, baseRects)
 	for i, p := range baseSnap.Primitives {
@@ -256,4 +256,242 @@ func TestHoverZeroStructuralChurnAndTooltips(t *testing.T) {
 	check(w.ClickLabel("搜索"))
 	check(w.Frame())
 	expect("尚未执行搜索")
+}
+
+func TestWeekTimeExpandedHoverPerformance(t *testing.T) {
+	w := openMockWindow(t)
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("%v\n%v", err, w.Texts())
+		}
+	}
+	expect := func(text string) { t.Helper(); check(w.Expect("text", text, "within", "3000")) }
+	tooltipText := func() string {
+		var b strings.Builder
+		for _, l := range w.Snapshot().Labels {
+			if l.Layer == v.TooltipLayer {
+				b.WriteString(l.Value)
+			}
+		}
+		return b.String()
+	}
+	locatePrefix := func(label string) gfx.Hit {
+		t.Helper()
+		if h, err := w.Locate(label); err == nil {
+			return h
+		}
+		for _, h := range w.Snapshot().Hits {
+			if strings.HasPrefix(h.Label, label) {
+				return h
+			}
+		}
+		t.Fatalf("missing hit target %q", label)
+		return gfx.Hit{}
+	}
+	verifyHoverRoundtrip := func(phase string, targets []string) {
+		t.Helper()
+		check(w.Move(300, 120))
+		check(w.Frame())
+		baseSnap := w.Snapshot()
+		baseRects := len(baseSnap.Primitives)
+		baseLabels := len(baseSnap.Labels)
+		if baseRects == 0 || baseLabels == 0 {
+			t.Fatalf("%s: unexpected empty baseline snapshot: rects=%d labels=%d", phase, baseRects, baseLabels)
+		}
+		baseColors := make([]gfx.Color, baseRects)
+		for i, p := range baseSnap.Primitives {
+			baseColors[i] = p.Color
+		}
+		for _, name := range targets {
+			hit := locatePrefix(name)
+			cx := hit.Bounds.X + hit.Bounds.Width/2
+			cy := hit.Bounds.Y + hit.Bounds.Height/2
+			check(w.Move(cx, cy))
+			check(w.Frame())
+			if tip := tooltipText(); tip != "" {
+				t.Fatalf("%s: hovering %q popped tooltip immediately before delay: %q", phase, name, tip)
+			}
+			snap := w.Snapshot()
+			if len(snap.Primitives) != baseRects {
+				t.Fatalf("%s: hovering %q changed primitive count: got %d, want %d", phase, name, len(snap.Primitives), baseRects)
+			}
+			if len(snap.Labels) != baseLabels {
+				t.Fatalf("%s: hovering %q changed label count: got %d, want %d", phase, name, len(snap.Labels), baseLabels)
+			}
+			check(w.Move(300, 120))
+			check(w.Frame())
+			if tip := tooltipText(); tip != "" {
+				t.Fatalf("%s: leaving %q left tooltip visible: %q", phase, name, tip)
+			}
+			leaveSnap := w.Snapshot()
+			if len(leaveSnap.Primitives) != baseRects || len(leaveSnap.Labels) != baseLabels {
+				t.Fatalf("%s: leaving %q changed counts: primitives=%d/%d labels=%d/%d",
+					phase, name, len(leaveSnap.Primitives), baseRects, len(leaveSnap.Labels), baseLabels)
+			}
+			for i, p := range leaveSnap.Primitives {
+				if p.Color != baseColors[i] {
+					t.Fatalf("%s: leaving %q left primitive %d color mismatch: got %+v, want %+v", phase, name, i, p.Color, baseColors[i])
+				}
+			}
+		}
+	}
+
+	expect("指派给我的问题")
+	expect("本周工时")
+	expect("#8042")
+	expect("7 h")
+	expect("周一")
+
+	// 展开「周一」当天工时明细并确认明细行与编辑按钮就绪
+	check(w.ClickLabel("周一"))
+	check(w.Frame())
+	expect("排查重连进度同步")
+	_ = locatePrefix("编辑工时 101")
+
+	check(w.Move(300, 120))
+	check(w.Frame())
+	expandedRects := len(w.Snapshot().Primitives)
+	if expandedRects > 520 {
+		t.Fatalf("expected expanded week-time primitive count <= 520, got %d", expandedRects)
+	}
+
+	verifyHoverRoundtrip("expanded", []string{
+		"周一",
+		"周二",
+		"#8042 ",
+		"编辑工时 101",
+		"刷新 本周工时",
+		"#8042 网络重连后进度未更新",
+		"自定义布局",
+		"GitHub",
+	})
+
+	// 停留「周一」400ms 不应弹出多余 Tooltip
+	monHit := locatePrefix("周一")
+	check(w.Move(monHit.Bounds.X+monHit.Bounds.Width/2, monHit.Bounds.Y+monHit.Bounds.Height/2))
+	check(w.Driver().Advance(400 * time.Millisecond))
+	check(w.Frame())
+	if tip := tooltipText(); tip != "" {
+		t.Fatalf("expected no tooltip on 周一 button after 400ms, got %q", tip)
+	}
+
+	// 停留工时明细工单链接 400ms：未截断不弹 Tooltip；若被截断则移开后立即消失
+	linkHit := locatePrefix("#8042 ")
+	check(w.Move(linkHit.Bounds.X+linkHit.Bounds.Width/2, linkHit.Bounds.Y+linkHit.Bounds.Height/2))
+	check(w.Driver().Advance(400 * time.Millisecond))
+	check(w.Frame())
+	truncatedLink := false
+	for _, tx := range w.Snapshot().Texts {
+		if strings.HasPrefix(tx.Value, "#8042 ") && strings.Contains(tx.Value, "…") && tx.Bounds.Y >= linkHit.Bounds.Y && tx.Bounds.Y <= linkHit.Bounds.Y+linkHit.Bounds.Height {
+			truncatedLink = true
+			break
+		}
+	}
+	if !truncatedLink {
+		if tip := tooltipText(); tip != "" {
+			t.Fatalf("expected no tooltip for untruncated week-time link, got %q", tip)
+		}
+	} else {
+		check(w.Move(300, 120))
+		check(w.Frame())
+		if tip := tooltipText(); tip != "" {
+			t.Fatalf("expected truncated week-time link tooltip dismissed after leaving, got %q", tip)
+		}
+	}
+
+	// 点击编辑工时弹出无边框弹窗，校验悬停与移开无图元/文本抖动及高亮残留，并验证删除二次确认交互
+	check(w.ClickLabel("编辑工时 101"))
+	check(w.Frame())
+	expect("编辑工时")
+	expect("= 3.5 h")
+	expect("示例项目")
+	if _, err := w.Locate("保存工时"); err != nil {
+		t.Fatalf("missing 保存工时 button in modal: %v", err)
+	}
+	verifyHoverRoundtrip("modal", []string{
+		"编辑工时日期",
+		"删除工时",
+		"取消编辑工时",
+		"保存工时",
+	})
+
+	// 点击删除切换为二次确认条，再取消确认
+	check(w.ClickLabel("删除工时"))
+	check(w.Frame())
+	expect("确认删除这条工时记录？")
+	check(w.ClickLabel("取消删除工时"))
+	check(w.Frame())
+	_ = locatePrefix("删除工时")
+
+	// 关闭弹窗并收起「周一」，然后点击「刷新全部」等待刷新完成，再次全量校验工作台控件悬停与移开
+	check(w.ClickLabel("取消编辑工时"))
+	check(w.Frame())
+	check(w.ClickLabel("周一"))
+	check(w.Frame())
+	for _, tx := range w.Snapshot().Texts {
+		if tx.Value == "排查重连进度同步" {
+			t.Fatal("expected 周一 details collapsed after clicking 周一 again")
+		}
+	}
+
+	check(w.ClickLabel("刷新全部"))
+	check(w.Frame())
+	expect("#8042")
+	expect("7 h")
+	verifyHoverRoundtrip("after-collapse-and-refresh", []string{
+		"刷新全部",
+		"自定义布局",
+		"设置 指派给我的问题",
+		"刷新 指派给我的问题",
+		"刷新 本周工时",
+		"周一",
+		"#8042 网络重连后进度未更新",
+		"GitHub",
+		"切换主题",
+	})
+}
+
+func TestRightTOCPlacementAndJump(t *testing.T) {
+	w := openMockWindow(t)
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("%v\n%v", err, w.Texts())
+		}
+	}
+	expect := func(text string) { t.Helper(); check(w.Expect("text", text, "within", "3000")) }
+
+	// 通过搜索打开 mock Wiki 页面（包含 {{>toc}}）
+	expect("指派给我的问题")
+	check(w.ClickLabel("搜索"))
+	expect("尚未执行搜索")
+	check(w.Type("恢复排障手册"))
+	check(w.ClickLabel("button:搜索"))
+	expect("Wiki  1")
+	check(w.ClickLabel("Wiki  1"))
+	expect("恢复排障手册")
+	check(w.ClickLabel("恢复排障手册"))
+	expect("目录")
+	expect("检查步骤")
+
+	tocHit, err := w.Locate("目录 检查步骤")
+	if err != nil {
+		t.Fatalf("missing right TOC item: %v", err)
+	}
+	var bodyX float32 = -1
+	for _, tx := range w.Snapshot().Texts {
+		if strings.Contains(tx.Value, "检查步骤") && tx.Bounds.X < tocHit.Bounds.X {
+			bodyX = tx.Bounds.X
+			break
+		}
+	}
+	if bodyX < 0 || tocHit.Bounds.X <= bodyX+200 {
+		t.Fatalf("expected right TOC placed to the right of body content: bodyX=%v tocBounds=%+v", bodyX, tocHit.Bounds)
+	}
+
+	// 点击目录项可正常触发跳转高亮
+	check(w.ClickLabel("目录 检查步骤"))
+	check(w.Frame())
+	expect("恢复排障手册")
 }

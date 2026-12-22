@@ -537,8 +537,6 @@ func (s *tabStrip) draw(d *v.DrawContext) {
 		ink := th.MutedForeground
 		if selected {
 			ink = theme.Accent
-		} else if hovered {
-			ink = th.Foreground
 		}
 		weight := gfx.WeightMedium
 		if selected {

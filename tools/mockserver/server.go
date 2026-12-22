@@ -693,6 +693,46 @@ func (st *mockState) serve(w http.ResponseWriter, req *http.Request) {
 					continue
 				}
 				oldHrs, _ := asFloat(st.timeEntries[i]["hours"])
+				oldIssueID := 0
+				if issObj, ok := st.timeEntries[i]["issue"].(object); ok {
+					oldIssueID, _ = asInt(issObj["id"])
+				}
+				newIssueID := oldIssueID
+				hasIssueField := false
+				if rawIssue, ok := body.Entry["issue_id"]; ok {
+					hasIssueField = true
+					newIssueID, _ = asInt(rawIssue)
+				}
+				if hasIssueField && newIssueID > 0 {
+					target := st.findIssue(newIssueID)
+					if target == nil {
+						w.WriteHeader(422)
+						write(object{"errors": []string{"关联工单不存在"}})
+						return
+					}
+					st.timeEntries[i]["issue"] = object{"id": newIssueID}
+					st.timeEntries[i]["project"] = ref(target.project, safeName(projects, target.project))
+					if oldIssueID > 0 && oldIssueID != newIssueID {
+						if ox := st.findIssue(oldIssueID); ox != nil {
+							ox.spent = max(0, ox.spent-oldHrs)
+							ox.updated = st.nextTimestamp()
+						}
+						target.spent += hrs
+					} else {
+						target.spent += hrs - oldHrs
+					}
+					target.updated = st.nextTimestamp()
+				} else {
+					if projID, ok := asInt(body.Entry["project_id"]); ok && projID > 0 {
+						st.timeEntries[i]["project"] = ref(projID, safeName(projects, projID))
+					}
+					if oldIssueID > 0 {
+						if x := st.findIssue(oldIssueID); x != nil {
+							x.spent += hrs - oldHrs
+							x.updated = st.nextTimestamp()
+						}
+					}
+				}
 				st.timeEntries[i]["hours"] = hrs
 				st.timeEntries[i]["activity"] = ref(actID, safeName(activities, actID))
 				if spentOn, ok := body.Entry["spent_on"].(string); ok && strings.TrimSpace(spentOn) != "" {
@@ -700,14 +740,6 @@ func (st *mockState) serve(w http.ResponseWriter, req *http.Request) {
 				}
 				if comments, ok := body.Entry["comments"].(string); ok {
 					st.timeEntries[i]["comments"] = comments
-				}
-				if issObj, ok := st.timeEntries[i]["issue"].(object); ok {
-					if issID, _ := asInt(issObj["id"]); issID > 0 {
-						if x := st.findIssue(issID); x != nil {
-							x.spent += hrs - oldHrs
-							x.updated = st.nextTimestamp()
-						}
-					}
 				}
 				w.WriteHeader(http.StatusNoContent)
 				return
@@ -844,6 +876,38 @@ func (st *mockState) serve(w http.ResponseWriter, req *http.Request) {
 				w.WriteHeader(http.StatusNoContent)
 				return
 			}
+		}
+		w.WriteHeader(404)
+		return
+
+	case http.MethodDelete:
+		if strings.HasPrefix(path, "time_entries/") && strings.HasSuffix(path, ".json") {
+			idStr := strings.TrimSuffix(strings.TrimPrefix(path, "time_entries/"), ".json")
+			entryID, err := strconv.Atoi(idStr)
+			if err != nil || entryID <= 0 {
+				w.WriteHeader(404)
+				return
+			}
+			for i := range st.timeEntries {
+				eid, _ := asInt(st.timeEntries[i]["id"])
+				if eid != entryID {
+					continue
+				}
+				oldHrs, _ := asFloat(st.timeEntries[i]["hours"])
+				if issObj, ok := st.timeEntries[i]["issue"].(object); ok {
+					if issID, _ := asInt(issObj["id"]); issID > 0 {
+						if x := st.findIssue(issID); x != nil {
+							x.spent = max(0, x.spent-oldHrs)
+							x.updated = st.nextTimestamp()
+						}
+					}
+				}
+				st.timeEntries = append(st.timeEntries[:i], st.timeEntries[i+1:]...)
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+			w.WriteHeader(404)
+			return
 		}
 		w.WriteHeader(404)
 		return

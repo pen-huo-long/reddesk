@@ -30,10 +30,24 @@ type stub struct {
 	timeUpdateErr  error
 	timeUpdateHit  int
 	lastTimeUpdate r.UpdateTimeEntryRequest
+	timeDeleteErr  error
+	timeDeleteHit  int
+	lastTimeDelete int
 }
 
 func (*stub) Issue(_ context.Context, id int) (r.Issue, error) {
-	return r.Issue{ID: id, Subject: "工单 " + strconv.Itoa(id)}, nil
+	if id == 40404 {
+		return r.Issue{}, r.Status(404)
+	}
+	if id == 8031 {
+		return r.Issue{
+			ID:      id,
+			Tracker: r.Ref{ID: 2, Name: "Task"},
+			Project: r.Ref{ID: 2, Name: "平台工程"},
+			Subject: "工单 " + strconv.Itoa(id),
+		}, nil
+	}
+	return r.Issue{ID: id, Tracker: r.Ref{ID: 2, Name: "Task"}, Subject: "工单 " + strconv.Itoa(id)}, nil
 }
 
 func (*stub) Wiki(context.Context, r.Row) (r.Wiki, error) { return r.Wiki{}, r.Status(403) }
@@ -161,6 +175,14 @@ func (s *stub) UpdateTimeEntry(_ context.Context, req r.UpdateTimeEntryRequest) 
 	s.timeUpdateHit++
 	s.lastTimeUpdate = req
 	return s.timeUpdateErr
+}
+
+func (s *stub) DeleteTimeEntry(_ context.Context, id int) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.timeDeleteHit++
+	s.lastTimeDelete = id
+	return s.timeDeleteErr
 }
 
 func (*stub) FetchIssuePageMeta(context.Context, int) (r.IssuePageMeta, error) {
@@ -956,8 +978,30 @@ func TestTimeEntryEditFlow(t *testing.T) {
 		SpentOn:  "2026-12-22",
 	}
 	m.OpenTimeEntryEdit(entry)
-	if m.TimeEdit == nil || !m.TimeEdit.Open || m.TimeEdit.EntryID != 101 || m.TimeEdit.Hours != "3.5" {
+	if m.TimeEdit == nil || !m.TimeEdit.Open || m.TimeEdit.EntryID != 101 || m.TimeEdit.Hours != "3.5" || m.TimeEdit.IssueText != "8042" {
 		t.Fatalf("unexpected TimeEdit draft: %+v", m.TimeEdit)
+	}
+	// 自动识别开窗缺失的 tracker
+	take()()
+	if m.TimeEdit.IssueTracker != "Task" || m.TimeEdit.ProjectID != 1 {
+		t.Fatalf("expected tracker/project resolved on open, got %+v", m.TimeEdit)
+	}
+	// 输入新单号自动识别新项目与标题
+	m.LookupTimeEditIssue("8031")
+	take()()
+	if m.TimeEdit.IssueID != 8031 || m.TimeEdit.ProjectID != 2 || m.TimeEdit.ProjectName != "平台工程" || m.TimeEdit.Subject != "工单 8031" {
+		t.Fatalf("expected issue 8031 project resolved, got %+v", m.TimeEdit)
+	}
+	// 无效单号拦截
+	m.LookupTimeEditIssue("40404")
+	take()()
+	if m.TimeEdit.LookupErr == "" || m.TimeEdit.IssueID != 0 {
+		t.Fatalf("expected lookup error for missing issue, got %+v", m.TimeEdit)
+	}
+	m.LookupTimeEditIssue("8031")
+	// 缓存命中不需额外异步 take
+	if m.TimeEdit.IssueID != 8031 || m.TimeEdit.ProjectID != 2 || m.TimeEdit.LookupErr != "" {
+		t.Fatalf("expected cached lookup for 8031, got %+v", m.TimeEdit)
 	}
 	// 非法工时拦截
 	m.TimeEdit.Hours = "0"
@@ -980,8 +1024,22 @@ func TestTimeEntryEditFlow(t *testing.T) {
 	if hits != 1 || m.TimeEdit != nil || m.Message != "已更新工时 2.5 h" {
 		t.Fatalf("unexpected edit result: hits=%d draft=%+v msg=%q", hits, m.TimeEdit, m.Message)
 	}
-	if last.ID != 101 || last.Hours != 2.5 || last.ActivityID != 2 || last.Comments != "新备注" {
+	if last.ID != 101 || last.IssueID != 8031 || last.ProjectID != 2 || last.Hours != 2.5 || last.ActivityID != 2 || last.Comments != "新备注" {
 		t.Fatalf("unexpected UpdateTimeEntryRequest: %+v", last)
+	}
+
+	// 测试删除工时流程（8042 已在上方缓存或直接用原项目）
+	m.OpenTimeEntryEdit(entry)
+	m.DeleteTimeEntry()
+	m.DeleteTimeEntry() // 防重复
+	take()()
+	take()() // RefreshWeekTimeWidgets
+	s.mu.Lock()
+	delHits := s.timeDeleteHit
+	delID := s.lastTimeDelete
+	s.mu.Unlock()
+	if delHits != 1 || delID != 101 || m.TimeEdit != nil || m.Message != "已删除工时记录" {
+		t.Fatalf("unexpected delete result: hits=%d id=%d draft=%+v msg=%q", delHits, delID, m.TimeEdit, m.Message)
 	}
 }
 

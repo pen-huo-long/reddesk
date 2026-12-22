@@ -2946,7 +2946,7 @@ func splitRichSegmentsFull(src string, allowMarkdown, splitHeadings bool, refs m
 	return segs
 }
 
-func (m *model) renderTOCCard(state *tabViewState, headings []tocHeading) {
+func (m *model) renderTOCCard(state *tabViewState, headings []tocHeading, rightStyle bool) {
 	if len(headings) == 0 {
 		return
 	}
@@ -2956,18 +2956,40 @@ func (m *model) renderTOCCard(state *tabViewState, headings []tocHeading) {
 			minLvl = h.level
 		}
 	}
-	v.Column().FillWidth().Background(theme.Faint).Border(1, theme.Border).Radius(8).PadX(14).PadY(10).Gap(4).Children(func() {
-		v.Text("目录").FontSize(13).Bold().Color(theme.InkMuted)
+	bg := theme.Faint
+	border := theme.Border
+	radius := float32(8)
+	padX, padY, gap := float32(14), float32(10), float32(4)
+	titleColor := theme.InkMuted
+	linkColor := theme.Accent
+	hoverBg := theme.Blue
+	pressBg := theme.BlueHover
+	indentStep := 16
+	fontSize := float32(13)
+	if rightStyle {
+		bg = theme.TOCBg
+		border = theme.TOCBorder
+		radius = 4
+		padX, padY, gap = 12, 10, 2
+		titleColor = theme.Text
+		linkColor = theme.TOCLink
+		hoverBg = theme.TOCHover
+		pressBg = theme.TOCPress
+		indentStep = 12
+		fontSize = 12.5
+	}
+	v.Column().FillWidth().Background(bg).Border(1, border).Radius(radius).PadX(padX).PadY(padY).Gap(gap).Children(func() {
+		v.Text("目录").FontSize(13).Bold().Color(titleColor)
 		for idx, h := range headings {
 			hd := h
 			v.Key(fmt.Sprintf("toc-%d-%s", idx, hd.anchor))
-			indent := float32(max(hd.level-minLvl, 0) * 16)
+			indent := float32(max(hd.level-minLvl, 0) * indentStep)
 			btn := components.Hoverable(
 				v.ButtonBase("目录 "+hd.title).FillWidth().Radius(4).PadX(6).PadY(2).PadLeft(6+indent),
-				theme.Blue, theme.BlueHover,
+				hoverBg, pressBg,
 			).Children(func() {
 				v.Row().FillWidth().Items(v.Center).Children(func() {
-					v.Text(hd.title).FontSize(13).Color(theme.Accent).Ellipsis().Basis(0).Grow(1)
+					v.Text(hd.title).FontSize(fontSize).Color(linkColor).Ellipsis().Basis(0).Grow(1)
 				})
 			})
 			if btn.Clicked() {
@@ -3251,55 +3273,90 @@ func (m *model) richWithHeadings(state *tabViewState, id, src string, ctx richCo
 		return
 	}
 	headings := cached.headings
-	v.Column().FillWidth().Gap(8).Children(func() {
-		usedPrimary := false
+	rightTOCIdx := -1
+	if len(headings) > 0 {
 		for idx := range segs {
-			seg := &segs[idx]
-			segID := fmt.Sprintf("%s#%d", id, idx)
-			switch seg.kind {
-			case segTable:
-				m.renderBorderedTable(state, segID, seg, ctx, attachments)
-			case segTOC:
-				m.renderTOCCard(state, headings)
-			case segHeading:
-				hdIdx := seg.headingIdx
-				hdAnchor := seg.headingAnchor
-				hBox := v.Column().FillWidth()
-				if state.highlightHeadingIdx == hdIdx && hdIdx >= 0 {
-					hBox = hBox.Background(theme.Blue).Border(1, theme.Accent).Radius(6).PadX(8).PadY(4)
-				}
-				hBox.Children(func() {
-					m.richBlock(state, segID, seg.text, ctx, attachments, 15, 23)
-				})
-				if onHeading != nil {
-					onHeading(headingBoxRef{idx: hdIdx, anchor: hdAnchor, box: hBox})
-				}
-			case segCollapse:
-				if state.openCollapses == nil {
-					state.openCollapses = make(map[string]bool)
-				}
-				isOpen := state.openCollapses[segID]
-				v.Column().FillWidth().Background(theme.Faint).Border(1, theme.Border).Radius(7).PadX(10).PadY(6).Gap(6).Children(func() {
-					arrow := "▸"
-					if isOpen {
-						arrow = "▾"
-					}
-					if components.Hand(components.LabelButton(arrow+" "+seg.collapseTitle, "折叠 "+seg.collapseTitle).Ghost().Height(26).PadX(4)).Clicked() {
-						state.openCollapses[segID] = !isOpen
-					}
-					if isOpen {
-						m.rich(state, segID+"-body", seg.collapseBody, ctx, attachments)
-					}
-				})
-			default:
-				if !usedPrimary {
-					segID = id
-					usedPrimary = true
-				}
-				m.richBlock(state, segID, seg.text, ctx, attachments, 15, 23)
+			if segs[idx].kind == segTOC && segs[idx].tocAlign == ">" {
+				rightTOCIdx = idx
+				break
 			}
 		}
-	})
+	}
+	wideEnough := v.PageBounds().Width >= 900
+	if state != nil && state.contentWidth > 0 {
+		wideEnough = state.contentWidth >= 680
+	}
+	useRightTOC := rightTOCIdx >= 0 && wideEnough
+
+	renderSegments := func(skipRightTOC bool) {
+		col := v.Column().FillWidth().Gap(8)
+		if skipRightTOC {
+			col = col.Basis(0).Grow(1)
+		}
+		col.Children(func() {
+			usedPrimary := false
+			for idx := range segs {
+				if skipRightTOC && idx == rightTOCIdx {
+					continue
+				}
+				seg := &segs[idx]
+				segID := fmt.Sprintf("%s#%d", id, idx)
+				switch seg.kind {
+				case segTable:
+					m.renderBorderedTable(state, segID, seg, ctx, attachments)
+				case segTOC:
+					m.renderTOCCard(state, headings, seg.tocAlign == ">")
+				case segHeading:
+					hdIdx := seg.headingIdx
+					hdAnchor := seg.headingAnchor
+					hBox := v.Column().FillWidth()
+					if state.highlightHeadingIdx == hdIdx && hdIdx >= 0 {
+						hBox = hBox.Background(theme.Blue).Border(1, theme.Accent).Radius(6).PadX(8).PadY(4)
+					}
+					hBox.Children(func() {
+						m.richBlock(state, segID, seg.text, ctx, attachments, 15, 23)
+					})
+					if onHeading != nil {
+						onHeading(headingBoxRef{idx: hdIdx, anchor: hdAnchor, box: hBox})
+					}
+				case segCollapse:
+					if state.openCollapses == nil {
+						state.openCollapses = make(map[string]bool)
+					}
+					isOpen := state.openCollapses[segID]
+					v.Column().FillWidth().Background(theme.Faint).Border(1, theme.Border).Radius(7).PadX(10).PadY(6).Gap(6).Children(func() {
+						arrow := "▸"
+						if isOpen {
+							arrow = "▾"
+						}
+						if components.Hand(components.LabelButton(arrow+" "+seg.collapseTitle, "折叠 "+seg.collapseTitle).Ghost().Height(26).PadX(4)).Clicked() {
+							state.openCollapses[segID] = !isOpen
+						}
+						if isOpen {
+							m.rich(state, segID+"-body", seg.collapseBody, ctx, attachments)
+						}
+					})
+				default:
+					if !usedPrimary {
+						segID = id
+						usedPrimary = true
+					}
+					m.richBlock(state, segID, seg.text, ctx, attachments, 15, 23)
+				}
+			}
+		})
+	}
+
+	if useRightTOC {
+		v.Row().FillWidth().Items(v.Start).Gap(16).Children(func() {
+			renderSegments(true)
+			v.Column().Width(216).Shrink(0).Children(func() {
+				m.renderTOCCard(state, headings, true)
+			})
+		})
+	} else {
+		renderSegments(false)
+	}
 	if id != "Wiki" {
 		for _, a := range attachments {
 			if a.Kind() == "video" && a.Filename != "" && (strings.Contains(src, a.Filename) || strings.Contains(src, url.PathEscape(a.Filename))) {

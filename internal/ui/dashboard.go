@@ -536,7 +536,7 @@ var widgetSettingsIcon = gfx.Icon{ViewBox: 24, Stroke: 1.75, Cap: gfx.CapButt, J
 func (m *model) widgetCardBox(w store.Widget, x, y, width, height float32) {
 	ws := m.WidgetState(w.ID)
 	card := v.Column().Size(width, height).Self(v.Start).MarginLeft(x).MarginTop(y).
-		Background(theme.Faint).Radius(10).Pad(14).Gap(10).Clip()
+		Background(theme.Faint).Radius(10).Pad(14).Gap(10)
 	if m.customizeOpen {
 		card = card.Border(1, theme.Border)
 	}
@@ -622,9 +622,15 @@ func (m *model) widgetCardBox(w store.Widget, x, y, width, height float32) {
 			return
 		}
 		if w.Kind == store.WidgetWeekTime {
-			v.Scroll().Basis(0).Grow(1).FillWidth().AlwaysScrollbars().PadRight(12).Gap(8).Children(func() {
-				m.weekTimeBody(ws)
-			})
+			if m.selectedTimeDay == "" {
+				v.Column().Basis(0).Grow(1).FillWidth().Gap(8).Children(func() {
+					m.weekTimeBody(ws)
+				})
+			} else {
+				v.Scroll().Basis(0).Grow(1).FillWidth().AlwaysScrollbars().PadRight(12).Gap(8).Children(func() {
+					m.weekTimeBody(ws)
+				})
+			}
 			return
 		}
 		if len(ws.Rows) == 0 {
@@ -632,11 +638,30 @@ func (m *model) widgetCardBox(w store.Widget, x, y, width, height float32) {
 			return
 		}
 		layout := measureIssueRowLayout(ws.Rows)
-		scroll := v.Scroll().Basis(0).Grow(1).FillWidth().AlwaysScrollbars().PadRight(12).Gap(8)
-		scroll.Children(func() {
-			for _, row := range ws.Rows {
-				v.Key(row.Key())
-				m.issueCompactRow(row, layout)
+		if m.widgetLists == nil {
+			m.widgetLists = make(map[string]*v.ListState)
+		}
+		if m.widgetListVers == nil {
+			m.widgetListVers = make(map[string]uint64)
+		}
+		listState := m.widgetLists[w.ID]
+		if listState == nil || m.widgetListVers[w.ID] != ws.ListVersion {
+			listState = &v.ListState{NoTypeahead: true}
+			m.widgetLists[w.ID] = listState
+			m.widgetListVers[w.ID] = ws.ListVersion
+		} else {
+			listState.NoTypeahead = true
+		}
+		totalItems := len(ws.Rows)
+		if ws.LoadingMore || ws.More {
+			totalItems++
+		}
+		v.Key("widget-list/" + w.ID)
+		listBox := v.List(listState, totalItems, func(lr v.ListRow) {
+			lr.Element.FillWidth().PadBottom(8)
+			if lr.Index < len(ws.Rows) {
+				m.issueCompactRow(ws.Rows[lr.Index], layout)
+				return
 			}
 			if ws.LoadingMore {
 				v.Row().FillWidth().Justify(v.Center).PadY(4).Children(func() {
@@ -649,8 +674,8 @@ func (m *model) widgetCardBox(w store.Widget, x, y, width, height float32) {
 					}
 				})
 			}
-		})
-		if pst := scroll.ScrollState(); pst != nil && ws.More && !ws.Busy && !ws.LoadingMore {
+		}).Basis(0).Grow(1).FillWidth().AlwaysScrollbars().PadRight(12)
+		if pst := listBox.ScrollState(); pst != nil && ws.More && !ws.Busy && !ws.LoadingMore {
 			nearBottom := pst.Max() > 0 && pst.Offset >= pst.Max()-80
 			notFilled := pst.Viewport > 0 && pst.Content > 0 && pst.Max() <= 1
 			if nearBottom || notFilled {
@@ -774,10 +799,28 @@ func (m *model) weekTimeBody(ws *workbench.WidgetData) {
 		m.CloseTimeEntryEdit()
 	}
 	var total float64
-	byDay := make(map[string]float64)
+	var selectedHours float64
+	var weekDates [7]string
+	var dayHours [7]float64
+	monday, mondayErr := time.Parse("2006-01-02", ws.WeekFrom)
+	if mondayErr == nil {
+		for i := range 7 {
+			weekDates[i] = monday.AddDate(0, 0, i).Format("2006-01-02")
+		}
+	}
 	for _, e := range ws.Entries {
 		total += e.Hours
-		byDay[e.SpentOn] += e.Hours
+		if e.SpentOn == m.selectedTimeDay {
+			selectedHours += e.Hours
+		}
+		if mondayErr == nil {
+			for i := range 7 {
+				if weekDates[i] == e.SpentOn {
+					dayHours[i] += e.Hours
+					break
+				}
+			}
+		}
 	}
 	components.Row(func() {
 		v.Text(fmt.Sprintf("%g h", total)).FontSize(22).Bold().Color(theme.Accent)
@@ -791,11 +834,11 @@ func (m *model) weekTimeBody(ws *workbench.WidgetData) {
 	})
 	weekdays := []string{"周一", "周二", "周三", "周四", "周五", "周六", "周日"}
 	selectedTitle := m.selectedTimeDay
-	if monday, err := time.Parse("2006-01-02", ws.WeekFrom); err == nil {
+	if mondayErr == nil {
 		v.Row().FillWidth().Gap(6).Children(func() {
 			for i := range 7 {
-				d := monday.AddDate(0, 0, i).Format("2006-01-02")
-				h := byDay[d]
+				d := weekDates[i]
+				h := dayHours[i]
 				selected := d == m.selectedTimeDay
 				if selected {
 					selectedTitle = fmt.Sprintf("%s（%s）", weekdays[i], d)
@@ -806,9 +849,8 @@ func (m *model) weekTimeBody(ws *workbench.WidgetData) {
 					bg = theme.Blue
 					hoverBg = theme.BlueHover
 				}
-				tip := fmt.Sprintf("%s %s（%g h）", weekdays[i], d, h)
 				btn := components.Hoverable(
-					v.ButtonBase(weekdays[i]).Basis(0).Grow(1).Background(bg).Radius(6).Pad(6).Tooltip(tip),
+					v.ButtonBase(weekdays[i]).Basis(0).Grow(1).Background(bg).Radius(6).Pad(6),
 					hoverBg, theme.BlueHover,
 				).Children(func() {
 					v.Column().FillWidth().Items(v.Center).Gap(2).Children(func() {
@@ -849,7 +891,7 @@ func (m *model) weekTimeBody(ws *workbench.WidgetData) {
 	components.Row(func() {
 		v.Text(selectedTitle).FontSize(13).Bold().Color(theme.Accent)
 		v.Spacer()
-		components.Small(fmt.Sprintf("%g h · %d 条", byDay[m.selectedTimeDay], len(dayEntries)))
+		components.Small(fmt.Sprintf("%g h · %d 条", selectedHours, len(dayEntries)))
 	})
 	if len(dayEntries) == 0 {
 		components.Small("当天暂未登记工时")
@@ -876,12 +918,10 @@ func (m *model) weekTimeBody(ws *workbench.WidgetData) {
 					}
 					label := fmt.Sprintf("#%d %s", e.IssueID, title)
 					linkBtn := components.Hoverable(
-						v.ButtonBase(label).Basis(0).Grow(1).Height(22).PadX(4).Radius(4).Background(theme.White).Tooltip(label),
+						v.ButtonBase(label).Basis(0).Grow(1).Height(22).PadX(4).Radius(4).Background(theme.White).Items(v.Center),
 						theme.Blue, theme.BlueHover,
 					).Children(func() {
-						v.Row().Fill().Items(v.Center).Children(func() {
-							v.Text(label).FontSize(12).Bold().Color(theme.Text).Ellipsis().Basis(0).Grow(1)
-						})
+						v.Text(label).FontSize(12).Bold().Color(theme.Text).Ellipsis().EllipsisTooltip(true).Basis(0).Grow(1)
 					})
 					if linkBtn.Clicked() {
 						m.OpenRow(r.Row{ID: e.IssueID, Title: e.Subject, Project: e.Project.Name}, false)
@@ -933,66 +973,7 @@ func (m *model) weekTimeBody(ws *workbench.WidgetData) {
 				v.Text(e.SpentOn).FontSize(11).Muted().Shrink(0)
 			})
 		})
-		if editing {
-			m.weekTimeEditPanel(e.ID)
-		}
 	}
-}
-
-func (m *model) weekTimeEditPanel(entryID int) {
-	ed := m.TimeEdit
-	if ed == nil || !ed.Open || ed.EntryID != entryID {
-		return
-	}
-	if ed.ActivityID == 0 && len(m.Catalog.Activities) > 0 {
-		ed.ActivityID = m.Catalog.Activities[0].ID
-	}
-	v.Column().FillWidth().Background(theme.Faint).Border(1, theme.Accent).Radius(7).Pad(10).Gap(8).Children(func() {
-		v.Row().FillWidth().Gap(8).Items(v.End).Children(func() {
-			v.Column().Width(88).Shrink(0).Gap(3).Children(func() {
-				components.Small("耗时")
-				v.TextField(&ed.Hours, "编辑工时耗时", "1.5 或 1:30").FillWidth()
-			})
-			v.Column().Width(142).Shrink(0).Gap(3).Children(func() {
-				components.Small("日期")
-				m.datePicker(fmt.Sprintf("weektime-edit:%d", entryID), "编辑工时日期", &ed.SpentOn, "选择日期", false, false)
-			})
-			v.Column().Basis(0).Grow(1).Gap(3).Children(func() {
-				components.Small("活动")
-				selectRef("编辑工时活动", &ed.ActivityID, m.Catalog.Activities, false, "选择活动", len(m.Catalog.Activities) == 0)
-			})
-		})
-		if strings.TrimSpace(ed.Hours) != "" {
-			if hrs, err := workbench.ParseHours(ed.Hours); err == nil {
-				v.Text(fmt.Sprintf("= %.2g h", hrs)).FontSize(12).Bold().Color(theme.Success)
-			} else {
-				v.Text(err.Error()).FontSize(12).Color(theme.Warn)
-			}
-		}
-		v.Column().FillWidth().Gap(3).Children(func() {
-			components.Small("备注")
-			tf := v.TextField(&ed.Comments, "编辑工时备注", "填写工作内容说明").FillWidth()
-			if tf.Submitted() {
-				m.SubmitTimeEntryEdit()
-			}
-		})
-		if ed.Err != "" {
-			v.Wrap(ed.Err).FillWidth().FontSize(12).Color(theme.Warn)
-		}
-		components.Row(func() {
-			v.Spacer()
-			if components.Hand(components.LabelButton("取消", "取消编辑工时").Outline().Height(26).PadX(10).Disabled(ed.Submitting)).Clicked() {
-				m.CloseTimeEntryEdit()
-			}
-			saveTxt := "保存"
-			if ed.Submitting {
-				saveTxt = "保存中…"
-			}
-			if components.Hand(components.LabelButton(saveTxt, "保存工时").Primary().Height(26).PadX(12).Disabled(ed.Submitting)).Clicked() {
-				m.SubmitTimeEntryEdit()
-			}
-		})
-	})
 }
 
 func nonemptyJoin(sep string, ss ...string) string {
