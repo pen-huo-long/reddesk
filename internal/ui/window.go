@@ -240,7 +240,7 @@ func (m *model) signIn() {
 			if components.Hand(v.Button("连接并打开工作台").FillWidth()).Clicked() || submit {
 				m.Login()
 			}
-			components.Small("当前版本为只读预览，后续将逐步完善完整功能 · 预设按账号保存在本机")
+			components.Small("支持完整读写协作与 GitLab 集成 · 凭据存系统密钥环，预设按账号保存在本机")
 		})
 	})
 }

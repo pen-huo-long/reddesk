@@ -357,7 +357,7 @@ func (u *updates) settingsView(renderGitLab func()) {
 							components.Small(fmt.Sprintf("当前版本 %s · %s", u.version(), buildinfo.Profile))
 						})
 					})
-					v.Wrap("RedDesk 面向 Redmine 桌面高效浏览与协作，当前版本专注于界面体验优化，后续将逐步完善完整功能。").FillWidth()
+					v.Wrap("RedDesk 是面向 Redmine 的轻量桌面客户端，提供多标签页工作台、分类搜索、富文本渲染与编辑、完整工单写入及 GitLab 集成能力。").FillWidth()
 					v.Divider()
 					components.Row(func() {
 						components.Small("发布页面 · " + updater.Releases)

@@ -1,10 +1,10 @@
-# Linux amd64 发布
+# Linux / Windows amd64 发布
 
-`main` 每次推送通过 CI 后生成 14 天有效的预览包（便携版 `.tar.gz` 与 `.deb`）。预览版显示 `snapshot`，不会自动覆盖正式安装。PR 只做检查。
+`main` 每次推送通过 CI 后生成 14 天有效的预览包（Linux 便携版 `.tar.gz` 与 `.deb`）。预览版显示 `snapshot`，不会自动覆盖正式安装。PR 只做检查。
 
 ## 发布正式版
 
-在干净的 Linux amd64 检出中使用 `go.mod` 指定的 Go 版本、GNU tar、gzip、dpkg-deb、OpenSSL 3 和 Git。先确认 `main` 的 CI 通过，核对提交、版本、依赖许可，并在 `CHANGELOG.md` 中添加对应的 `## [vX.Y.Z]` 章节（包含实际更新说明且非空）。签名者在仓库外保管匹配 `internal/updater/release.pub` 的 Ed25519 私钥。
+在干净的 Linux amd64 检出中使用 `go.mod` 指定的 Go 版本、GNU tar、gzip、zip、dpkg-deb、OpenSSL 3 和 Git。先确认 `main` 的 CI 通过，核对提交、版本、依赖许可，并在 `CHANGELOG.md` 中添加对应的 `## [vX.Y.Z]` 章节（包含实际更新说明且非空）。签名者在仓库外保管匹配 `internal/updater/release.pub` 的 Ed25519 私钥。
 
 ```sh
 bash tools/changelog.sh vX.Y.Z
@@ -13,9 +13,9 @@ make release-tag VERSION=vX.Y.Z SIGNING_KEY_FILE=/path/to/private-key.pem
 git push origin refs/tags/vX.Y.Z
 ```
 
-版本必须使用 `v` 和三段无前导零的数字。`release-tag` 在本机重建归档、分别签名便携版和 Debian 安装包的 SHA-256 文件、验签，然后将签名写入附注标签；它不会推送。
+版本必须使用 `v` 和三段无前导零的数字。`release-tag` 在本机重建 Linux 便携版、`.deb` 与 Windows amd64 便携 `.zip`，统一生成 `SHA256SUMS` 并以 Ed25519 私钥签名验签后写入附注标签；它不会推送。
 
-GitHub Actions 接收标签后独立重建、验证签名，并调用 `tools/changelog.sh "$VERSION"` 自动提取 `CHANGELOG.md` 中对应章节作为 Release 正文（未找到或为空时回退 `--generate-notes`），最后发布便携归档、`.deb` 安装包及其校验文件和签名。普通轻量标签、签名错误和构建差异都会阻止发布。若需对已有签名标签重试发布，可在 GitHub Actions 中通过 `workflow_dispatch` 指定 `version` 触发。
+GitHub Actions 接收标签后独立重建、验证签名，并调用 `tools/changelog.sh "$VERSION"` 自动提取 `CHANGELOG.md` 中对应章节作为 Release 正文（未找到或为空时回退 `--generate-notes`），最后发布全部安装包以及统一的 `SHA256SUMS` 和 `SHA256SUMS.sig`。普通轻量标签、签名错误和构建差异都会阻止发布。若需对已有签名标签重试发布，可在 GitHub Actions 中通过 `workflow_dispatch` 指定 `version` 触发。
 
 签名私钥无需上传，仓库仅保存公钥。私钥应另行安全备份，换钥须考虑旧客户端的信任链。
 
@@ -23,16 +23,14 @@ GitHub Actions 接收标签后独立重建、验证签名，并调用 `tools/cha
 
 ## 手动校验
 
-从可信来源取得发布公钥 `release.pub`。在所选安装包及其两个校验附件所在目录运行以下命令，按实际版本替换文件名：
+从可信来源取得发布公钥 `release.pub`。在所选安装包与 `SHA256SUMS`、`SHA256SUMS.sig` 所在目录运行以下命令：
 
 ```sh
-file=reddesk_X.Y.Z_amd64.deb
-# 便携版改用 file=reddesk-vX.Y.Z-linux-amd64.tar.gz
-openssl pkeyutl -verify -rawin -pubin -inkey release.pub -in "$file.sha256" -sigfile "$file.sha256.sig"
-sha256sum -c "$file.sha256"
+openssl pkeyutl -verify -rawin -pubin -inkey release.pub -in SHA256SUMS -sigfile SHA256SUMS.sig
+sha256sum -c --ignore-missing SHA256SUMS
 ```
 
-两项都成功后，可双击安装 `.deb`，或执行 `sudo apt install "./$file"`。便携版请解压到本人可写的独立目录。便携版更新只替换可执行文件，需要更新随包文档时重新解压；安装目录不支持硬链接或不可写时请手动更新。
+两项都成功后，Linux Debian/Ubuntu 用户可双击安装 `.deb`，或执行 `sudo apt install ./reddesk_<version>_amd64.deb`；便携版（Linux `.tar.gz` / Windows `.zip`）请解压到本人可写的独立目录。Linux 便携版更新只替换可执行文件，需要更新随包文档时重新解压；Windows 版检测到新版本时可前往发布页手动下载替换。
 
 ## Debian 包
 

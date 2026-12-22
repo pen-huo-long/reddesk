@@ -27,7 +27,102 @@ var (
 	glCheckIcon = gfx.Icon{ViewBox: 24, Stroke: 2.4, Cap: gfx.CapRound, Join: gfx.JoinRound, Commands: []gfx.PathCommand{
 		gfx.MoveTo(5, 13), gfx.LineTo(10, 18), gfx.LineTo(19, 7),
 	}}
+	glPipeSuccessIcon  = newGitLabPipeIcon(circleCommands(12, 12, 9), gfx.MoveTo(8, 12.2), gfx.LineTo(10.8, 15.2), gfx.LineTo(16.4, 9.2))
+	glPipeFailedIcon   = newGitLabPipeIcon(circleCommands(12, 12, 9), gfx.MoveTo(8.8, 8.8), gfx.LineTo(15.2, 15.2), gfx.MoveTo(15.2, 8.8), gfx.LineTo(8.8, 15.2))
+	glPipeRunningIcon  = newGitLabRunningIcon()
+	glPipePendingIcon  = newGitLabPipeIcon(circleCommands(12, 12, 9), gfx.MoveTo(9.6, 8.4), gfx.LineTo(9.6, 15.6), gfx.MoveTo(14.4, 8.4), gfx.LineTo(14.4, 15.6))
+	glPipeCanceledIcon = newGitLabPipeIcon(circleCommands(12, 12, 9), gfx.MoveTo(8.6, 15.4), gfx.LineTo(15.4, 8.6))
+	glPipeSkippedIcon  = newGitLabPipeIcon(circleCommands(12, 12, 9), gfx.MoveTo(7.8, 12), gfx.LineTo(15.2, 12), gfx.MoveTo(12.6, 9.2), gfx.LineTo(15.4, 12), gfx.LineTo(12.6, 14.8))
+	glPipeManualIcon   = newGitLabPipeIcon(circleCommands(12, 12, 9), gfx.MoveTo(10, 8.8), gfx.LineTo(15.8, 12), gfx.LineTo(10, 15.2), gfx.ClosePath())
 )
+
+func circleCommands(cx, cy, r float32) []gfx.PathCommand {
+	k := float32(0.55228475) * r
+	return []gfx.PathCommand{
+		gfx.MoveTo(cx+r, cy),
+		gfx.CubicTo(cx+r, cy+k, cx+k, cy+r, cx, cy+r),
+		gfx.CubicTo(cx-k, cy+r, cx-r, cy+k, cx-r, cy),
+		gfx.CubicTo(cx-r, cy-k, cx-k, cy-r, cx, cy-r),
+		gfx.CubicTo(cx+k, cy-r, cx+r, cy-k, cx+r, cy),
+		gfx.ClosePath(),
+	}
+}
+
+func newGitLabPipeIcon(circle []gfx.PathCommand, inner ...gfx.PathCommand) gfx.Icon {
+	cmds := make([]gfx.PathCommand, 0, len(circle)+len(inner))
+	cmds = append(cmds, circle...)
+	cmds = append(cmds, inner...)
+	return gfx.Icon{ViewBox: 24, Stroke: 2.0, Cap: gfx.CapRound, Join: gfx.JoinRound, Commands: cmds}
+}
+
+func newGitLabRunningIcon() gfx.Icon {
+	const r float32 = 9
+	const k float32 = 0.55228475 * r
+	const ir float32 = 4.6
+	const ik float32 = 0.55228475 * ir
+	return gfx.Icon{
+		ViewBox: 24,
+		Stroke:  2.0,
+		Cap:     gfx.CapRound,
+		Join:    gfx.JoinRound,
+		Commands: []gfx.PathCommand{
+			// 外圈 3/4 圆弧（顶部右侧留缺口，模拟 GitLab 运行中环形进度）
+			gfx.MoveTo(12+r, 12),
+			gfx.CubicTo(12+r, 12+k, 12+k, 12+r, 12, 12+r),
+			gfx.CubicTo(12-k, 12+r, 12-r, 12+k, 12-r, 12),
+			gfx.CubicTo(12-r, 12-k, 12-k, 12-r, 12, 12-r),
+			// 内圈半弧
+			gfx.MoveTo(12, 12-ir),
+			gfx.CubicTo(12+ik, 12-ir, 12+ir, 12-ik, 12+ir, 12),
+			gfx.CubicTo(12+ir, 12+ik, 12+ik, 12+ir, 12, 12+ir),
+		},
+	}
+}
+
+func pipelineStatusVisual(status string) (gfx.Icon, gfx.Color, string) {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "success":
+		if theme.Dark {
+			return glPipeSuccessIcon, gfx.RGB(82, 184, 122), "通过"
+		}
+		return glPipeSuccessIcon, gfx.RGB(16, 133, 72), "通过"
+	case "failed":
+		if theme.Dark {
+			return glPipeFailedIcon, gfx.RGB(245, 127, 108), "失败"
+		}
+		return glPipeFailedIcon, gfx.RGB(221, 43, 14), "失败"
+	case "running":
+		if theme.Dark {
+			return glPipeRunningIcon, gfx.RGB(99, 166, 233), "运行中"
+		}
+		return glPipeRunningIcon, gfx.RGB(31, 117, 203), "运行中"
+	case "pending", "waiting_for_resource", "preparing":
+		if theme.Dark {
+			return glPipePendingIcon, gfx.RGB(233, 190, 116), "等待中"
+		}
+		return glPipePendingIcon, gfx.RGB(193, 125, 16), "等待中"
+	case "canceled":
+		if theme.Dark {
+			return glPipeCanceledIcon, gfx.RGB(164, 163, 168), "已取消"
+		}
+		return glPipeCanceledIcon, gfx.RGB(98, 97, 104), "已取消"
+	case "skipped":
+		if theme.Dark {
+			return glPipeSkippedIcon, gfx.RGB(164, 163, 168), "已跳过"
+		}
+		return glPipeSkippedIcon, gfx.RGB(115, 114, 120), "已跳过"
+	case "manual":
+		if theme.Dark {
+			return glPipeManualIcon, gfx.RGB(164, 163, 168), "手动"
+		}
+		return glPipeManualIcon, gfx.RGB(98, 97, 104), "手动"
+	default:
+		if theme.Dark {
+			return glPipeManualIcon, gfx.RGB(164, 163, 168), status
+		}
+		return glPipeManualIcon, gfx.RGB(98, 97, 104), status
+	}
+}
 
 func mrStateColors(state string) (bg, fg gfx.Color) {
 	if theme.Dark {
@@ -82,19 +177,25 @@ func (m *model) renderMRPipelineBadge(key string, mr gitlab.MergeRequest) {
 		return
 	}
 	p := mr.HeadPipeline
-	bg, fg := mrStateColors(p.Status)
-	label := gitlab.PipelineStatusDisplay(p.Status)
-	tip := fmt.Sprintf("最新流水线 #%d (%s)", p.ID, p.Status)
+	icon, fg, zhLabel := pipelineStatusVisual(p.Status)
+	tip := fmt.Sprintf("最新流水线 #%d · %s (%s)", p.ID, zhLabel, p.Status)
 	if p.WebURL != "" {
 		tip += " — 点击在浏览器查看"
 	}
-	btn := components.Hand(
-		v.ButtonBase(key).Background(bg).Radius(9).PadX(7).PadY(1).Shrink(0).Border(1, components.TransparentSlot).Tooltip(tip),
-	).Hover(v.Look{}.Background(theme.Blue).Border(theme.Accent)).
-		Pressed(v.Look{}.Background(theme.BlueHover).Border(theme.Accent)).
-		Children(func() {
-			v.Text(label).FontSize(11).Bold().Color(fg)
-		})
+	btn := components.IconButton(components.IconButtonSpec{
+		Label:     key,
+		Icon:      icon,
+		Size:      22,
+		IconSize:  16,
+		Radius:    11,
+		Bg:        components.TransparentSlot,
+		HoverBg:   theme.Blue,
+		PressBg:   theme.BlueHover,
+		Ink:       fg,
+		HoverInk:  fg,
+		Tooltip:   tip,
+		SkipFocus: true,
+	})
 	if btn.Clicked() && p.WebURL != "" {
 		m.openExternal(p.WebURL)
 	}

@@ -5,6 +5,8 @@ package ui
 import (
 	"strings"
 	"testing"
+
+	"github.com/vivaui/viva/gfx"
 )
 
 func TestGitLabIntegration(t *testing.T) {
@@ -22,7 +24,17 @@ func TestGitLabIntegration(t *testing.T) {
 	expect("网络重连后进度未更新")
 	click("#8042 网络重连后进度未更新")
 	expect("相关的 MRs (2)")
-	expect("✓ passed")
+	check(w.Expect("exists", "打开分支流水线 8042-1001", "within", "3000"))
+	check(w.Scroll(gfx.ScrollEvent{X: 600, Y: 400, DeltaY: 500}))
+	check(w.Frame())
+	if _, err := w.Locate("打开 MR 流水线 1001"); err != nil {
+		// 若首屏滚动未进入视口，再向下滚动一次
+		check(w.Scroll(gfx.ScrollEvent{X: 600, Y: 400, DeltaY: 600}))
+		check(w.Frame())
+		if _, err2 := w.Locate("打开 MR 流水线 1001"); err2 != nil {
+			t.Fatalf("missing MR pipeline icon button: %v", err2)
+		}
+	}
 	joined := strings.Join(w.Texts(), " ")
 	for _, forbidden := range []string{"相关的流水线", "指派:", "审:"} {
 		if strings.Contains(joined, forbidden) {
