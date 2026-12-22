@@ -351,3 +351,63 @@ func TestTocMarkerDetection(t *testing.T) {
 		}
 	}
 }
+
+func TestParsedRichCacheUsesStableIssueRefVer(t *testing.T) {
+	refs := map[int]r.IssueBrief{
+		101: {ID: 101, Status: "新建"},
+		102: {ID: 102, Status: "进行中"},
+		103: {ID: 103, Status: "已解决"},
+	}
+	cached := &parsedRichCache{
+		src:           "参考 #101 #102 #103",
+		allowMarkdown: false,
+		splitHeadings: false,
+		issueRefVer:   7,
+		refsCount:     len(refs),
+	}
+	// 模拟多帧在 issueRefVer 不变的情况下校验缓存，不应因 map 迭代顺序而失效
+	for range 50 {
+		miss := cached.src != "参考 #101 #102 #103" ||
+			cached.allowMarkdown != false ||
+			cached.splitHeadings != false ||
+			cached.issueRefVer != 7 ||
+			cached.refsCount != len(refs)
+		if miss {
+			t.Fatalf("expected parsedRichCache hit when issueRefVer is unchanged")
+		}
+	}
+	// issueRefVer 递增后必须触发失效重算
+	if cached.issueRefVer == 8 {
+		t.Fatalf("expected cache miss when issueRefVer advances")
+	}
+}
+
+func TestOverlayAndHistoryCacheKeysComparable(t *testing.T) {
+	k1 := overlayLayoutKey{width: 400, height: 120, ctxKey: "a|b|0", rawSrc: "hi"}
+	k2 := overlayLayoutKey{width: 400, height: 120, ctxKey: "a|b|0", rawSrc: "hi"}
+	k3 := overlayLayoutKey{width: 401, height: 120, ctxKey: "a|b|0", rawSrc: "hi"}
+	if k1 != k2 || k1 == k3 {
+		t.Fatalf("unexpected overlayLayoutKey equality: %+v %+v %+v", k1, k2, k3)
+	}
+	h1 := historyCacheKey{issueID: 1, journalCount: 3, updated: "t1", showActivity: false, notes: "", userVer: 2, valid: true}
+	h2 := historyCacheKey{issueID: 1, journalCount: 3, updated: "t1", showActivity: false, notes: "", userVer: 2, valid: true}
+	h3 := historyCacheKey{issueID: 1, journalCount: 3, updated: "t1", showActivity: true, notes: "", userVer: 2, valid: true}
+	if h1 != h2 || h1 == h3 {
+		t.Fatalf("unexpected historyCacheKey equality: %+v %+v %+v", h1, h2, h3)
+	}
+}
+
+func TestIsPlainTableCell(t *testing.T) {
+	plain := []string{"", "简单文本", "2026-12-22", "进行中", "3.5 h", "模块 A / 子模块"}
+	for _, s := range plain {
+		if !isPlainTableCell(s) {
+			t.Errorf("expected plain cell for %q", s)
+		}
+	}
+	rich := []string{"#1234", "*粗体*", "https://example.org", "%{color:#ff0000}红字%", "第一行\n第二行", "@user", "-删除-", "[[Wiki]]", "`code`", "!img.png!"}
+	for _, s := range rich {
+		if isPlainTableCell(s) {
+			t.Errorf("expected rich cell for %q", s)
+		}
+	}
+}

@@ -1901,20 +1901,40 @@ func spansOverlap(aStart, aEnd, bStart, bEnd int) bool {
 	return aStart < bEnd && bStart < aEnd
 }
 
-func paintRichOverlays(d *v.DrawContext, doc *richDocument) {
-	if doc == nil {
-		return
-	}
-	if len(doc.underlineSpans) == 0 && len(doc.dimmedSpans) == 0 && len(doc.colorSpans) == 0 && len(doc.mentionSpans) == 0 {
-		return
-	}
-	plain := doc.PlainText()
-	if plain == "" {
-		return
-	}
-	selS, selE := doc.Selection.Range([]byte(plain))
+type overlayKind uint8
 
-	// 0. 绘制 Textile +下划线+ 下划线（避让选区）
+const (
+	overlayUnderline overlayKind = iota
+	overlayDimmed
+	overlayColor
+	overlayMention
+)
+
+type overlayLayoutKey struct {
+	width     float32
+	height    float32
+	docHeight float32
+	ctxKey    string
+	rawSrc    string
+}
+
+type cachedOverlayItem struct {
+	kind   overlayKind
+	pos    int
+	end    int
+	relX   float32
+	relY   float32
+	width  float32
+	height float32
+	text   string
+	color  gfx.Color
+	bold   bool
+}
+
+func buildRichOverlays(d *v.DrawContext, doc *richDocument, plain string) []cachedOverlayItem {
+	var items []cachedOverlayItem
+
+	// 0. Textile +下划线+ 下划线
 	if len(doc.underlineSpans) > 0 {
 		searchFrom := 0
 		for _, tok := range doc.underlineSpans {
@@ -1928,9 +1948,6 @@ func paintRichOverlays(d *v.DrawContext, doc *richDocument) {
 			pos := searchFrom + rel
 			end := pos + len(tok)
 			searchFrom = end
-			if spansOverlap(pos, end, selS, selE) {
-				continue
-			}
 			for segStart := pos; segStart < end; {
 				r0, ok := doc.CaretAt(segStart)
 				if !ok {
@@ -1954,15 +1971,23 @@ func paintRichOverlays(d *v.DrawContext, doc *richDocument) {
 					continue
 				}
 				w := lastR.X - r0.X
-				if w > 0.5 && r0.Y+r0.Height >= d.Rect.Y && r0.Y <= d.Rect.Y+d.Rect.Height {
-					d.Canvas.Fill(gfx.Rect{X: r0.X, Y: r0.Y + r0.Height - 2, Width: w, Height: 1}, d.Theme.Foreground)
+				if w > 0.5 {
+					items = append(items, cachedOverlayItem{
+						kind:   overlayUnderline,
+						pos:    pos,
+						end:    end,
+						relX:   r0.X - d.Rect.X,
+						relY:   r0.Y - d.Rect.Y,
+						width:  w,
+						height: r0.Height,
+					})
 				}
 				segStart = segEnd
 			}
 		}
 	}
 
-	// 1. 为已关闭/已验证/已拒绝的任务快链叠加柔和置灰遮罩（底层已有删除线）
+	// 1. 已关闭/已验证/已拒绝的任务快链置灰遮罩（底层已有删除线）
 	if len(doc.dimmedSpans) > 0 {
 		searchFrom := 0
 		for _, lbl := range doc.dimmedSpans {
@@ -1976,9 +2001,6 @@ func paintRichOverlays(d *v.DrawContext, doc *richDocument) {
 			pos := searchFrom + rel
 			end := pos + len(lbl)
 			searchFrom = end
-			if spansOverlap(pos, end, selS, selE) {
-				continue
-			}
 			for segStart := pos; segStart < end; {
 				r0, ok := doc.CaretAt(segStart)
 				if !ok {
@@ -2002,15 +2024,23 @@ func paintRichOverlays(d *v.DrawContext, doc *richDocument) {
 					continue
 				}
 				w := lastR.X - r0.X
-				if w > 0.5 && r0.Y+r0.Height >= d.Rect.Y && r0.Y <= d.Rect.Y+d.Rect.Height {
-					d.Canvas.Fill(gfx.Rect{X: r0.X - 1, Y: r0.Y, Width: w + 2, Height: r0.Height}, theme.OverlayFade)
+				if w > 0.5 {
+					items = append(items, cachedOverlayItem{
+						kind:   overlayDimmed,
+						pos:    pos,
+						end:    end,
+						relX:   r0.X - d.Rect.X,
+						relY:   r0.Y - d.Rect.Y,
+						width:  w,
+						height: r0.Height,
+					})
 				}
 				segStart = segEnd
 			}
 		}
 	}
 
-	// 2. 重绘 Textile %{color:...}text% 彩色文本
+	// 2. Textile %{color:...}text% 彩色文本
 	if len(doc.colorSpans) > 0 {
 		searchFrom := 0
 		for _, sp := range doc.colorSpans {
@@ -2024,9 +2054,6 @@ func paintRichOverlays(d *v.DrawContext, doc *richDocument) {
 			pos := searchFrom + rel
 			end := pos + len(sp.text)
 			searchFrom = end
-			if spansOverlap(pos, end, selS, selE) {
-				continue
-			}
 			weight := gfx.WeightRegular
 			if sp.bold {
 				weight = gfx.WeightBold
@@ -2056,16 +2083,26 @@ func paintRichOverlays(d *v.DrawContext, doc *richDocument) {
 				}
 				frag := plain[segStart:segEnd]
 				w := max(lastR.X-r0.X, d.Canvas.TextWidthStyle(frag, style))
-				if w > 0.5 && r0.Y+r0.Height >= d.Rect.Y && r0.Y <= d.Rect.Y+d.Rect.Height {
-					rect := gfx.Rect{X: r0.X, Y: r0.Y, Width: w + 1, Height: r0.Height}
-					d.Canvas.Fill(gfx.Rect{X: rect.X - 0.5, Y: rect.Y, Width: rect.Width + 1, Height: rect.Height}, theme.White)
-					d.Canvas.Label(frag, rect, style)
+				if w > 0.5 {
+					items = append(items, cachedOverlayItem{
+						kind:   overlayColor,
+						pos:    pos,
+						end:    end,
+						relX:   r0.X - d.Rect.X,
+						relY:   r0.Y - d.Rect.Y,
+						width:  w,
+						height: r0.Height,
+						text:   frag,
+						color:  sp.color,
+						bold:   sp.bold,
+					})
 				}
 				segStart = segEnd
 			}
 		}
 	}
-	// 3. 高亮 @username 艾特员工标签（避让选区）
+
+	// 3. @username 艾特员工标签
 	if len(doc.mentionSpans) > 0 {
 		searchFrom := 0
 		mStyle := gfx.TextStyle{Size: 15, Weight: gfx.WeightSemibold, Color: theme.Accent}
@@ -2080,26 +2117,109 @@ func paintRichOverlays(d *v.DrawContext, doc *richDocument) {
 			pos := searchFrom + rel
 			end := pos + len(tok)
 			searchFrom = end
-			if spansOverlap(pos, end, selS, selE) {
-				continue
-			}
 			r0, ok0 := doc.CaretAt(pos)
 			r1, ok1 := doc.CaretAt(end)
 			if !ok0 || !ok1 || math.Abs(float64(r1.Y-r0.Y)) > 1.5 {
 				continue
 			}
 			w := max(r1.X-r0.X, d.Canvas.TextWidthStyle(tok, mStyle))
-			if w > 0.5 && r0.Y+r0.Height >= d.Rect.Y && r0.Y <= d.Rect.Y+d.Rect.Height {
-				pill := gfx.Rect{X: r0.X - 2, Y: r0.Y + 1, Width: w + 4, Height: max(r0.Height-2, 18)}
-				d.Canvas.Rounded(pill, 4, theme.Blue)
-				d.Canvas.Label(tok, gfx.Rect{X: r0.X, Y: r0.Y, Width: w + 2, Height: r0.Height}, mStyle)
+			if w > 0.5 {
+				items = append(items, cachedOverlayItem{
+					kind:   overlayMention,
+					pos:    pos,
+					end:    end,
+					relX:   r0.X - d.Rect.X,
+					relY:   r0.Y - d.Rect.Y,
+					width:  w,
+					height: r0.Height,
+					text:   tok,
+				})
 			}
+		}
+	}
+	return items
+}
+
+func paintRichOverlays(d *v.DrawContext, doc *richDocument) {
+	if doc == nil {
+		return
+	}
+	if len(doc.underlineSpans) == 0 && len(doc.dimmedSpans) == 0 && len(doc.colorSpans) == 0 && len(doc.mentionSpans) == 0 {
+		return
+	}
+	plain := doc.PlainText()
+	if plain == "" {
+		return
+	}
+	key := overlayLayoutKey{
+		width:     d.Rect.Width,
+		height:    d.Rect.Height,
+		docHeight: doc.Height(),
+		ctxKey:    doc.ctxKey,
+		rawSrc:    doc.rawSrc,
+	}
+	if !doc.overlayValid || doc.overlayKey != key {
+		doc.overlayItems = buildRichOverlays(d, doc, plain)
+		doc.overlayKey = key
+		doc.overlayValid = true
+	}
+	if len(doc.overlayItems) == 0 {
+		return
+	}
+	var selS, selE int
+	if doc.Selection.Anchor != doc.Selection.Focus {
+		selS, selE = doc.Selection.Range([]byte(plain))
+	}
+	mStyle := gfx.TextStyle{Size: 15, Weight: gfx.WeightSemibold, Color: theme.Accent}
+	topLimit := d.Rect.Y
+	botLimit := d.Rect.Y + d.Rect.Height
+	if d.Frame != nil {
+		if vp := d.Frame.GetBounds(); vp.Height > 0 {
+			if vp.Y > topLimit {
+				topLimit = vp.Y
+			}
+			if vp.Y+vp.Height < botLimit {
+				botLimit = vp.Y + vp.Height
+			}
+		}
+	}
+	if botLimit <= topLimit {
+		return
+	}
+	for i := range doc.overlayItems {
+		it := &doc.overlayItems[i]
+		if spansOverlap(it.pos, it.end, selS, selE) {
+			continue
+		}
+		x := d.Rect.X + it.relX
+		y := d.Rect.Y + it.relY
+		if y+it.height < topLimit || y > botLimit {
+			continue
+		}
+		switch it.kind {
+		case overlayUnderline:
+			d.Canvas.Fill(gfx.Rect{X: x, Y: y + it.height - 2, Width: it.width, Height: 1}, d.Theme.Foreground)
+		case overlayDimmed:
+			d.Canvas.Fill(gfx.Rect{X: x - 1, Y: y, Width: it.width + 2, Height: it.height}, theme.OverlayFade)
+		case overlayColor:
+			weight := gfx.WeightRegular
+			if it.bold {
+				weight = gfx.WeightBold
+			}
+			style := gfx.TextStyle{Size: 15, Weight: weight, Color: it.color}
+			rect := gfx.Rect{X: x, Y: y, Width: it.width + 1, Height: it.height}
+			d.Canvas.Fill(gfx.Rect{X: rect.X - 0.5, Y: rect.Y, Width: rect.Width + 1, Height: rect.Height}, theme.White)
+			d.Canvas.Label(it.text, rect, style)
+		case overlayMention:
+			pill := gfx.Rect{X: x - 2, Y: y + 1, Width: it.width + 4, Height: max(it.height-2, 18)}
+			d.Canvas.Rounded(pill, 4, theme.Blue)
+			d.Canvas.Label(it.text, gfx.Rect{X: x, Y: y, Width: it.width + 2, Height: it.height}, mStyle)
 		}
 	}
 }
 
 func paintImageCursorHits(d *v.DrawContext, doc *richDocument) {
-	if doc == nil || d.Canvas == nil {
+	if doc == nil || d.Canvas == nil || (len(doc.images) == 0 && len(doc.localBitMap) == 0) {
 		return
 	}
 	imgs := d.Canvas.Images()
@@ -2297,6 +2417,7 @@ type richDocument struct {
 	images         map[int]bool
 	attachments    []r.Attachment
 	localBitMap    map[string]gfx.Bitmap
+	localDecoding  map[string]bool
 	localImgs      map[string][]byte
 	localVer       int
 	paintY         float32
@@ -2320,6 +2441,9 @@ type richDocument struct {
 	hoverTarget    gfx.ID
 	hoverAnchor    gfx.Rect
 	imgHitSeed     uint64
+	overlayKey     overlayLayoutKey
+	overlayValid   bool
+	overlayItems   []cachedOverlayItem
 }
 
 func (d *richDocument) clearSelection() {
@@ -2342,8 +2466,8 @@ type parsedRichCache struct {
 	src           string
 	allowMarkdown bool
 	splitHeadings bool
+	issueRefVer   int
 	refsCount     int
-	refsSig       string
 	refIDs        []int
 	segs          []richSegment
 	headings      []tocHeading
@@ -2437,15 +2561,18 @@ type tocHeading struct {
 }
 
 type richSegment struct {
-	kind          richSegKind
-	text          string
-	tableRows     [][]tableCell
-	tocAlign      string
-	collapseTitle string
-	collapseBody  string
-	headingIdx    int
-	headingLevel  int
-	headingAnchor string
+	kind           richSegKind
+	text           string
+	tableRows      [][]tableCell
+	tableColAvailW float32
+	tableColWidths []float32
+	tableTotalW    float32
+	tocAlign       string
+	collapseTitle  string
+	collapseBody   string
+	headingIdx     int
+	headingLevel   int
+	headingAnchor  string
 }
 
 func cleanHeadingTitle(raw string) string {
@@ -2937,7 +3064,21 @@ func computeTableColWidths(rows [][]tableCell, maxTableW float32) ([]float32, fl
 	return colWidths, totalW
 }
 
-func (m *model) renderBorderedTable(state *tabViewState, idPrefix string, rows [][]tableCell, ctx richContext, attachments []r.Attachment) {
+func isPlainTableCell(txt string) bool {
+	if txt == "" {
+		return true
+	}
+	if strings.ContainsAny(txt, "*_+~^@%!\":#[<\\`\n") {
+		return false
+	}
+	if strings.Contains(txt, "://") || strings.Contains(txt, " -") || strings.HasPrefix(txt, "-") {
+		return false
+	}
+	return true
+}
+
+func (m *model) renderBorderedTable(state *tabViewState, idPrefix string, seg *richSegment, ctx richContext, attachments []r.Attachment) {
+	rows := seg.tableRows
 	if len(rows) == 0 {
 		return
 	}
@@ -2953,7 +3094,11 @@ func (m *model) renderBorderedTable(state *tabViewState, idPrefix string, rows [
 			availW = 760
 		}
 	}
-	colWidths, totalW := computeTableColWidths(rows, availW)
+	if seg.tableColWidths == nil || seg.tableColAvailW != availW {
+		seg.tableColWidths, seg.tableTotalW = computeTableColWidths(rows, availW)
+		seg.tableColAvailW = availW
+	}
+	colWidths, totalW := seg.tableColWidths, seg.tableTotalW
 	spanWidth := func(ci, span int) float32 {
 		var w float32
 		for k := ci; k < ci+span && k < len(colWidths); k++ {
@@ -3025,6 +3170,21 @@ func (m *model) renderBorderedTable(state *tabViewState, idPrefix string, rows [
 							alignBox = alignBox.Justify(v.End)
 						}
 						alignBox.Children(func() {
+							if isPlainTableCell(txt) {
+								t := v.Wrap(txt).FontSize(14)
+								if cell.align == "center" || cell.align == "right" {
+									t = t.MaxWidth(max(spanWidth(ci, span)-20, 24))
+								} else {
+									t = t.FillWidth()
+								}
+								if cell.isHeader || ri == 0 {
+									t = t.Bold()
+								}
+								if cell.hasColor {
+									t = t.Color(cell.color)
+								}
+								return
+							}
 							cellSrc := txt
 							if cell.hasColor && !strings.Contains(cellSrc, "%{") {
 								cellSrc = fmt.Sprintf("%%{color:#%02x%02x%02x}%s%%", cell.color.Red, cell.color.Green, cell.color.Blue, cellSrc)
@@ -3044,20 +3204,6 @@ func (m *model) renderBorderedTable(state *tabViewState, idPrefix string, rows [
 	})
 }
 
-func richRefsSig(refs map[int]r.IssueBrief) string {
-	if len(refs) == 0 {
-		return ""
-	}
-	var b strings.Builder
-	for id, br := range refs {
-		if b.Len() > 160 {
-			break
-		}
-		fmt.Fprintf(&b, "%d:%s;", id, br.Status)
-	}
-	return b.String()
-}
-
 func (m *model) rich(state *tabViewState, id, src string, ctx richContext, attachments []r.Attachment) {
 	m.richWithHeadings(state, id, src, ctx, attachments, nil)
 }
@@ -3072,9 +3218,8 @@ func (m *model) richWithHeadings(state *tabViewState, id, src string, ctx richCo
 	if state.read.parsed == nil {
 		state.read.parsed = make(map[string]*parsedRichCache)
 	}
-	refsSig := richRefsSig(ctx.issueRefs)
 	cached := state.read.parsed[id]
-	if cached == nil || cached.src != src || cached.allowMarkdown != ctx.allowMarkdown || cached.splitHeadings != splitHeadings || cached.refsCount != len(ctx.issueRefs) || cached.refsSig != refsSig {
+	if cached == nil || cached.src != src || cached.allowMarkdown != ctx.allowMarkdown || cached.splitHeadings != splitHeadings || cached.issueRefVer != ctx.issueRefVer || cached.refsCount != len(ctx.issueRefs) {
 		refIDs := extractIssueRefIDs(src, ctx.allowMarkdown)
 		if len(refIDs) > 0 {
 			delay := time.Duration(0)
@@ -3092,8 +3237,8 @@ func (m *model) richWithHeadings(state *tabViewState, id, src string, ctx richCo
 			src:           src,
 			allowMarkdown: ctx.allowMarkdown,
 			splitHeadings: splitHeadings,
+			issueRefVer:   ctx.issueRefVer,
 			refsCount:     len(ctx.issueRefs),
-			refsSig:       refsSig,
 			refIDs:        refIDs,
 			segs:          segs,
 			headings:      headings,
@@ -3108,11 +3253,12 @@ func (m *model) richWithHeadings(state *tabViewState, id, src string, ctx richCo
 	headings := cached.headings
 	v.Column().FillWidth().Gap(8).Children(func() {
 		usedPrimary := false
-		for idx, seg := range segs {
+		for idx := range segs {
+			seg := &segs[idx]
 			segID := fmt.Sprintf("%s#%d", id, idx)
 			switch seg.kind {
 			case segTable:
-				m.renderBorderedTable(state, segID, seg.tableRows, ctx, attachments)
+				m.renderBorderedTable(state, segID, seg, ctx, attachments)
 			case segTOC:
 				m.renderTOCCard(state, headings)
 			case segHeading:
@@ -3181,6 +3327,7 @@ func (m *model) richBlock(state *tabViewState, id, src string, ctx richContext, 
 			images:         make(map[int]bool),
 			attachments:    attachments,
 			localBitMap:    make(map[string]gfx.Bitmap),
+			localDecoding:  make(map[string]bool),
 			localImgs:      ctx.localImages,
 			localVer:       ctx.localVer,
 			colorSpans:     extractColorSpans(src),
@@ -3195,8 +3342,8 @@ func (m *model) richBlock(state *tabViewState, id, src string, ctx richContext, 
 		doc.Style.Image = func(dest string) (gfx.Bitmap, bool) {
 			if a, ok := inlineImage(dest, m.Base, doc.attachments); ok {
 				doc.images[a.ID] = true
-				p := m.previewFor(state, a)
-				return p.bitmap, p.bitmap.Width > 0
+				_ = m.previewFor(state, a)
+				return m.cachedMediaBitmap(a.ID)
 			}
 			if len(doc.localImgs) > 0 {
 				name := strings.TrimPrefix(path.Base(strings.TrimPrefix(dest, "attachment:")), ".")
@@ -3207,8 +3354,36 @@ func (m *model) richBlock(state *tabViewState, id, src string, ctx richContext, 
 				if bm, ok := doc.localBitMap[cacheKey]; ok {
 					return bm, bm.Width > 0
 				}
+				if doc.localDecoding[cacheKey] {
+					return gfx.Bitmap{}, false
+				}
 				for fname, raw := range doc.localImgs {
 					if strings.EqualFold(fname, name) && len(raw) > 0 {
+						if m.updates != nil && m.updates.post != nil {
+							if doc.localDecoding == nil {
+								doc.localDecoding = make(map[string]bool)
+							}
+							doc.localDecoding[cacheKey] = true
+							ver := doc.localVer
+							rawCopy := append([]byte(nil), raw...)
+							post := m.updates.post
+							go func() {
+								bm, err := decodePicture(rawCopy)
+								post(func() {
+									delete(doc.localDecoding, cacheKey)
+									if err != nil || doc.localVer != ver || bm.Width <= 0 {
+										return
+									}
+									m.localBitmapSeq++
+									bm.ID = (1 << 60) | m.localBitmapSeq
+									bm.Version = 1
+									doc.localBitMap[cacheKey] = bm
+									doc.overlayValid = false
+									doc.Relayout()
+								})
+							}()
+							return gfx.Bitmap{}, false
+						}
 						bm, err := decodePicture(raw)
 						if err == nil {
 							m.localBitmapSeq++
@@ -3332,8 +3507,10 @@ func (m *model) richBlock(state *tabViewState, id, src string, ctx richContext, 
 			doc.localVer = ctx.localVer
 			doc.localImgs = ctx.localImages
 			clear(doc.localBitMap)
+			clear(doc.localDecoding)
 		}
 		doc.Source = markupWithContext(src, ctx)
+		doc.overlayValid = false
 		doc.Relayout()
 	}
 	h := max(float32(24), doc.Height())
@@ -3378,7 +3555,8 @@ func (m *model) richBlock(state *tabViewState, id, src string, ctx richContext, 
 		for _, a := range attachments {
 			if doc.images[a.ID] {
 				p := state.read.previews[a.ID]
-				if p != nil && !p.busy && p.bitmap.Width == 0 {
+				_, hasBitmap := m.cachedMediaBitmap(a.ID)
+				if p != nil && !p.busy && !hasBitmap {
 					body(a.Filename)
 					m.media(state, a)
 				}

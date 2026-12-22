@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"image"
+	"image/color"
 	_ "image/gif"
 	_ "image/jpeg"
 	_ "image/png"
@@ -21,11 +22,116 @@ import (
 	"reddesk/internal/ui/components"
 )
 
+const (
+	maxMediaCacheBytes int64 = 64 << 20
+	maxPreviewWidth          = 960
+	maxPreviewHeight         = 720
+)
+
+type mediaCacheEntry struct {
+	bitmap gfx.Bitmap
+	bytes  int64
+}
+
+type mediaBitmapCache struct {
+	maxBytes int64
+	bytes    int64
+	entries  map[int]*mediaCacheEntry
+	order    []int
+}
+
+func newMediaBitmapCache(maxBytes int64) *mediaBitmapCache {
+	if maxBytes <= 0 {
+		maxBytes = maxMediaCacheBytes
+	}
+	return &mediaBitmapCache{
+		maxBytes: maxBytes,
+		entries:  make(map[int]*mediaCacheEntry),
+	}
+}
+
+func (c *mediaBitmapCache) moveToBack(id int) {
+	n := len(c.order)
+	if n > 0 && c.order[n-1] == id {
+		return
+	}
+	for i := range c.order {
+		if c.order[i] == id {
+			copy(c.order[i:], c.order[i+1:])
+			c.order[n-1] = id
+			return
+		}
+	}
+	c.order = append(c.order, id)
+}
+
+func (c *mediaBitmapCache) Get(id int) (gfx.Bitmap, bool) {
+	if c == nil || id <= 0 {
+		return gfx.Bitmap{}, false
+	}
+	e, ok := c.entries[id]
+	if !ok {
+		return gfx.Bitmap{}, false
+	}
+	c.moveToBack(id)
+	return e.bitmap, e.bitmap.Width > 0
+}
+
+func (c *mediaBitmapCache) Put(id int, bm gfx.Bitmap) {
+	if c == nil || id <= 0 || bm.Width <= 0 || bm.Height <= 0 {
+		return
+	}
+	size := int64(len(bm.Pix))
+	if old, ok := c.entries[id]; ok {
+		c.bytes -= old.bytes
+		old.bitmap = bm
+		old.bytes = size
+		c.bytes += size
+		c.moveToBack(id)
+	} else {
+		c.entries[id] = &mediaCacheEntry{bitmap: bm, bytes: size}
+		c.bytes += size
+		c.order = append(c.order, id)
+	}
+	for c.bytes > c.maxBytes && len(c.order) > 1 {
+		evictID := c.order[0]
+		c.order = c.order[1:]
+		if e, ok := c.entries[evictID]; ok {
+			c.bytes -= e.bytes
+			delete(c.entries, evictID)
+		}
+	}
+}
+
+func (c *mediaBitmapCache) Clear() {
+	if c == nil {
+		return
+	}
+	clear(c.entries)
+	c.order = c.order[:0]
+	c.bytes = 0
+}
+
+func (c *mediaBitmapCache) Bytes() int64 {
+	if c == nil {
+		return 0
+	}
+	return c.bytes
+}
+
+func (c *mediaBitmapCache) Len() int {
+	if c == nil {
+		return 0
+	}
+	return len(c.entries)
+}
+
 type preview struct {
-	bitmap  gfx.Bitmap
-	video   []byte
-	busy    bool
-	message string
+	video      []byte
+	busy       bool
+	loadedOnce bool
+	reloadGen  uint64
+	message    string
 }
 
 func decodePicture(data []byte) (gfx.Bitmap, error) {
@@ -37,14 +143,81 @@ func decodePicture(data []byte) (gfx.Bitmap, error) {
 	if err != nil {
 		return gfx.Bitmap{}, errors.New("图片解码失败")
 	}
-	scale := max(1, float64(cfg.Width)/1280, float64(cfg.Height)/960)
+	scale := max(1, float64(cfg.Width)/float64(maxPreviewWidth), float64(cfg.Height)/float64(maxPreviewHeight))
 	w, h := max(1, int(float64(cfg.Width)/scale)), max(1, int(float64(cfg.Height)/scale))
 	b := gfx.Bitmap{Width: w, Height: h, Stride: w * 4, Pix: make([]byte, w*h*4)}
-	for y := range h {
-		for x := range w {
-			red, g, blue, alpha := img.At(x*cfg.Width/w, y*cfg.Height/h).RGBA()
-			i := (y*w + x) * 4
-			b.Pix[i], b.Pix[i+1], b.Pix[i+2], b.Pix[i+3] = byte(blue>>8), byte(g>>8), byte(red>>8), byte(alpha>>8)
+	bounds := img.Bounds()
+	minX, minY := bounds.Min.X, bounds.Min.Y
+	switch src := img.(type) {
+	case *image.RGBA:
+		for y := range h {
+			sy := minY + y*cfg.Height/h
+			rowOff := (sy - src.Rect.Min.Y) * src.Stride
+			dstOff := y * w * 4
+			for x := range w {
+				sx := minX + x*cfg.Width/w
+				si := rowOff + (sx-src.Rect.Min.X)*4
+				di := dstOff + x*4
+				b.Pix[di] = src.Pix[si+2]
+				b.Pix[di+1] = src.Pix[si+1]
+				b.Pix[di+2] = src.Pix[si]
+				b.Pix[di+3] = src.Pix[si+3]
+			}
+		}
+	case *image.NRGBA:
+		for y := range h {
+			sy := minY + y*cfg.Height/h
+			rowOff := (sy - src.Rect.Min.Y) * src.Stride
+			dstOff := y * w * 4
+			for x := range w {
+				sx := minX + x*cfg.Width/w
+				si := rowOff + (sx-src.Rect.Min.X)*4
+				di := dstOff + x*4
+				a := uint32(src.Pix[si+3])
+				if a == 255 {
+					b.Pix[di] = src.Pix[si+2]
+					b.Pix[di+1] = src.Pix[si+1]
+					b.Pix[di+2] = src.Pix[si]
+					b.Pix[di+3] = 255
+				} else if a == 0 {
+					b.Pix[di], b.Pix[di+1], b.Pix[di+2], b.Pix[di+3] = 0, 0, 0, 0
+				} else {
+					rr := ((uint32(src.Pix[si]) * 0x101 * a) / 0xff) >> 8
+					gg := ((uint32(src.Pix[si+1]) * 0x101 * a) / 0xff) >> 8
+					bb := ((uint32(src.Pix[si+2]) * 0x101 * a) / 0xff) >> 8
+					b.Pix[di] = byte(bb)
+					b.Pix[di+1] = byte(gg)
+					b.Pix[di+2] = byte(rr)
+					b.Pix[di+3] = byte(a)
+				}
+			}
+		}
+	case *image.YCbCr:
+		for y := range h {
+			sy := minY + y*cfg.Height/h
+			dstOff := y * w * 4
+			for x := range w {
+				sx := minX + x*cfg.Width/w
+				yi := src.YOffset(sx, sy)
+				ci := src.COffset(sx, sy)
+				rr, gg, bb := color.YCbCrToRGB(src.Y[yi], src.Cb[ci], src.Cr[ci])
+				di := dstOff + x*4
+				b.Pix[di] = bb
+				b.Pix[di+1] = gg
+				b.Pix[di+2] = rr
+				b.Pix[di+3] = 255
+			}
+		}
+	default:
+		for y := range h {
+			sy := minY + y*cfg.Height/h
+			dstOff := y * w * 4
+			for x := range w {
+				sx := minX + x*cfg.Width/w
+				red, g, blue, alpha := img.At(sx, sy).RGBA()
+				di := dstOff + x*4
+				b.Pix[di], b.Pix[di+1], b.Pix[di+2], b.Pix[di+3] = byte(blue>>8), byte(g>>8), byte(red>>8), byte(alpha>>8)
+			}
 		}
 	}
 	return b, nil
@@ -82,12 +255,32 @@ func video(ctx context.Context, name string, data []byte, play bool) ([]byte, er
 	return cmd.Output()
 }
 
+func (m *model) cachedMediaBitmap(id int) (gfx.Bitmap, bool) {
+	if m.mediaCache == nil {
+		return gfx.Bitmap{}, false
+	}
+	return m.mediaCache.Get(id)
+}
+
 func (m *model) previewFor(state *tabViewState, a r.Attachment) *preview {
+	if state.read.previews == nil {
+		state.read.previews = make(map[int]*preview)
+	}
 	if p := state.read.previews[a.ID]; p != nil {
+		if a.Kind() == "image" && !p.busy && p.message == "" && p.loadedOnce && p.reloadGen != state.enterGen {
+			if _, ok := m.cachedMediaBitmap(a.ID); !ok {
+				p.reloadGen = state.enterGen
+				m.loadMedia(state, a, p, false)
+			}
+		}
 		return p
 	}
-	p := &preview{}
+	p := &preview{reloadGen: state.enterGen}
 	state.read.previews[a.ID] = p
+	if _, ok := m.cachedMediaBitmap(a.ID); ok {
+		p.loadedOnce = true
+		return p
+	}
 	if a.Kind() == "image" && len(state.read.previews) <= 24 {
 		m.loadMedia(state, a, p, false)
 	}
@@ -153,9 +346,14 @@ func (m *model) loadMedia(state *tabViewState, a r.Attachment, p *preview, play 
 				if b.Width > 0 && a.ID > 0 {
 					b.ID = uint64(a.ID)
 					b.Version = 1
+					if m.mediaCache == nil {
+						m.mediaCache = newMediaBitmapCache(maxMediaCacheBytes)
+					}
+					m.mediaCache.Put(a.ID, b)
+					p.loadedOnce = true
 				}
-				p.bitmap = b
 				for _, d := range state.read.docs {
+					d.overlayValid = false
 					d.Relayout()
 				}
 				if state.pinNote && state.targetNote > 0 {
@@ -174,7 +372,8 @@ func (m *model) media(state *tabViewState, a r.Attachment) {
 		return
 	}
 	p := m.previewFor(state, a)
-	if b := p.bitmap; b.Width > 0 {
+	b, hasBitmap := m.cachedMediaBitmap(a.ID)
+	if hasBitmap {
 		scale := max(1, float32(b.Width)/440, float32(b.Height)/340)
 		v.Image(b).Size(float32(b.Width)/scale, float32(b.Height)/scale).Shrink(0)
 	}
@@ -185,7 +384,7 @@ func (m *model) media(state *tabViewState, a r.Attachment) {
 	if p.message != "" {
 		components.Small(p.message)
 	}
-	if p.bitmap.Width == 0 {
+	if !hasBitmap {
 		if components.Secondary("加载预览") {
 			m.loadMedia(state, a, p, false)
 		}

@@ -5,11 +5,15 @@ import (
 	"context"
 	"image"
 	"image/color"
+	"image/jpeg"
 	"image/png"
 	"os"
 	"os/exec"
 	"testing"
 	"time"
+
+	"github.com/vivaui/viva/gfx"
+	r "reddesk/internal/redmine"
 )
 
 func TestMarkup(t *testing.T) {
@@ -76,5 +80,121 @@ func TestVideoFrame(t *testing.T) {
 		if _, err := video(ctx, "x.mp4", data, true); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestMediaBitmapCacheLRU(t *testing.T) {
+	c := newMediaBitmapCache(100)
+	mk := func(id uint64, sz int) gfx.Bitmap {
+		return gfx.Bitmap{ID: id, Version: 1, Width: 1, Height: sz / 4, Stride: 4, Pix: make([]byte, sz)}
+	}
+	c.Put(1, mk(1, 40))
+	c.Put(2, mk(2, 40))
+	if c.Len() != 2 || c.Bytes() != 80 {
+		t.Fatalf("unexpected cache state: len=%d bytes=%d", c.Len(), c.Bytes())
+	}
+	// 访问 1，提升到最近使用，淘汰时应先移除 2
+	if _, ok := c.Get(1); !ok {
+		t.Fatal("expected hit for id 1")
+	}
+	c.Put(3, mk(3, 40))
+	if _, ok := c.Get(2); ok {
+		t.Fatal("expected id 2 to be evicted")
+	}
+	if _, ok := c.Get(1); !ok {
+		t.Fatal("expected id 1 retained")
+	}
+	if _, ok := c.Get(3); !ok {
+		t.Fatal("expected id 3 retained")
+	}
+	if c.Bytes() != 80 {
+		t.Fatalf("expected bytes=80, got %d", c.Bytes())
+	}
+	c.Clear()
+	if c.Len() != 0 || c.Bytes() != 0 {
+		t.Fatalf("expected empty cache after clear, len=%d bytes=%d", c.Len(), c.Bytes())
+	}
+}
+
+func TestDecodePictureFastPathsAndResize(t *testing.T) {
+	// RGBA 超尺寸缩放到 960x720
+	big := image.NewRGBA(image.Rect(0, 0, 1600, 1200))
+	big.SetRGBA(0, 0, color.RGBA{R: 10, G: 20, B: 30, A: 255})
+	var rgbaBuf bytes.Buffer
+	if err := png.Encode(&rgbaBuf, big); err != nil {
+		t.Fatal(err)
+	}
+	bm, err := decodePicture(rgbaBuf.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bm.Width != 960 || bm.Height != 720 {
+		t.Fatalf("expected 960x720, got %dx%d", bm.Width, bm.Height)
+	}
+	if !bytes.Equal(bm.Pix[:4], []byte{30, 20, 10, 255}) {
+		t.Fatalf("unexpected BGRA pixel: %v", bm.Pix[:4])
+	}
+
+	// NRGBA 半透明预乘
+	nrgba := image.NewNRGBA(image.Rect(0, 0, 2, 2))
+	nrgba.SetNRGBA(0, 0, color.NRGBA{R: 200, G: 100, B: 50, A: 128})
+	var nrgbaBuf bytes.Buffer
+	if err := png.Encode(&nrgbaBuf, nrgba); err != nil {
+		t.Fatal(err)
+	}
+	nbm, err := decodePicture(nrgbaBuf.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	r0, g0, b0, a0 := nrgba.At(0, 0).RGBA()
+	want := []byte{byte(b0 >> 8), byte(g0 >> 8), byte(r0 >> 8), byte(a0 >> 8)}
+	if !bytes.Equal(nbm.Pix[:4], want) {
+		t.Fatalf("NRGBA mismatch: got %v want %v", nbm.Pix[:4], want)
+	}
+
+	// JPEG (YCbCr)
+	src := image.NewRGBA(image.Rect(0, 0, 8, 8))
+	for y := range 8 {
+		for x := range 8 {
+			src.SetRGBA(x, y, color.RGBA{R: 240, G: 40, B: 40, A: 255})
+		}
+	}
+	var jpgBuf bytes.Buffer
+	if err := jpeg.Encode(&jpgBuf, src, &jpeg.Options{Quality: 90}); err != nil {
+		t.Fatal(err)
+	}
+	jbm, err := decodePicture(jpgBuf.Bytes())
+	if err != nil || jbm.Width != 8 || jbm.Height != 8 || jbm.Pix[3] != 255 {
+		t.Fatalf("unexpected JPEG decode: err=%v w=%d h=%d a=%d", err, jbm.Width, jbm.Height, jbm.Pix[3])
+	}
+}
+
+func TestPreviewReloadsAfterLRUEvictionWithoutLoop(t *testing.T) {
+	m, _, _ := buildConfig(t.Context(), "", "", nil)
+	st := &tabViewState{
+		enterGen: 1,
+		read: reading{
+			previews: make(map[int]*preview),
+			slots:    make(chan struct{}, 2),
+		},
+	}
+	att := r.Attachment{ID: 42, Filename: "shot.png"}
+	// 首次写入缓存并获取 preview，模拟图片曾成功加载
+	m.mediaCache.Put(42, gfx.Bitmap{ID: 42, Version: 1, Width: 2, Height: 2, Stride: 8, Pix: make([]byte, 16)})
+	p := m.previewFor(st, att)
+	if !p.loadedOnce || p.reloadGen != 1 {
+		t.Fatalf("expected loadedOnce=true reloadGen=1, got loadedOnce=%v reloadGen=%d", p.loadedOnce, p.reloadGen)
+	}
+	// 模拟被 LRU 淘汰：同一次停留（enterGen 未变）不重复触发重载
+	m.mediaCache.Clear()
+	_ = m.previewFor(st, att)
+	if p.reloadGen != 1 {
+		t.Fatalf("expected no reload within same enterGen, got %d", p.reloadGen)
+	}
+	// 切换回该 Tab（enterGen 递增）后，应触发一次重载（更新 reloadGen=2）
+	st.enterGen++
+	_ = m.previewFor(st, att)
+	if p.reloadGen != 2 {
+		t.Fatalf("expected reloadGen=2 after re-entering tab, got %d", p.reloadGen)
 	}
 }

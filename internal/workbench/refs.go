@@ -22,6 +22,11 @@ func (m *Model) ensureIssueRefMaps() {
 	}
 }
 
+const (
+	maxIssueRefs       = 1500
+	maxIssueRefMissing = 1000
+)
+
 func (m *Model) putIssueBrief(b r.IssueBrief) bool {
 	if b.ID <= 0 {
 		return false
@@ -53,9 +58,16 @@ func (m *Model) putIssueBrief(b r.IssueBrief) bool {
 		if prev == b {
 			return false
 		}
+	} else {
+		m.issueRefOrder = append(m.issueRefOrder, b.ID)
 	}
 	m.IssueRefs[b.ID] = b
 	delete(m.issueRefMissing, b.ID)
+	for len(m.IssueRefs) > maxIssueRefs && len(m.issueRefOrder) > 0 {
+		evictID := m.issueRefOrder[0]
+		m.issueRefOrder = m.issueRefOrder[1:]
+		delete(m.IssueRefs, evictID)
+	}
 	m.IssueRefVer++
 	return true
 }
@@ -220,6 +232,9 @@ func (m *Model) fetchIssueRefs(batch []int) {
 						changed = true
 					}
 				} else {
+					if len(m.issueRefMissing) >= maxIssueRefMissing {
+						clear(m.issueRefMissing)
+					}
 					m.issueRefMissing[id] = true
 				}
 			}

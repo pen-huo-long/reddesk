@@ -27,6 +27,38 @@ type issueRowLayout struct {
 	prioW  float32
 }
 
+type issueRowMemoKey struct {
+	id       int
+	wiki     string
+	kind     string
+	title    string
+	state    string
+	priority string
+	owner    string
+	project  string
+	updated  string
+	progress int
+	layout   issueRowLayout
+	dark     bool
+}
+
+func makeIssueRowMemoKey(row r.Row, layout issueRowLayout, dark bool) issueRowMemoKey {
+	return issueRowMemoKey{
+		id:       row.ID,
+		wiki:     row.Wiki,
+		kind:     row.Kind,
+		title:    row.Title,
+		state:    row.State,
+		priority: row.Priority,
+		owner:    row.Owner,
+		project:  row.Project,
+		updated:  row.Updated,
+		progress: row.Progress,
+		layout:   layout,
+		dark:     dark,
+	}
+}
+
 func defaultIssueRowLayout() issueRowLayout {
 	return issueRowLayout{
 		kindW:  rowBadgeWidth,

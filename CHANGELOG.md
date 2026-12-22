@@ -2,6 +2,21 @@
 
 本文件记录 RedDesk 各正式版本的变更内容，格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本（`vMAJOR.MINOR.PATCH`）。
 
+## [v0.3.15] - 2026-12-22
+
+### 修复
+- **修复富文本解析缓存每帧穿透**：移除随机遍历 `map` 的 `richRefsSig()`，改用稳定的 `issueRefVer` 版本号（并兼容引用数量校验），消除详情页与 Wiki 滚动、悬停时每帧重复正则解析与切片分配。
+- **修复热标签页图片被 LRU 淘汰后空白**：引入 `enterGen` 与 `loadedOnce`/`reloadGen` 状态标记，缓存上限提升至 64 MiB；后台热标签页的图片被淘汰后在重新切入时自动恢复一次且不会循环重下。
+- **修复纯文本表格单元格长文本溢出**：表格轻量化纯文本单元格补充左对齐 `FillWidth()` 与居中/右对齐 `MaxWidth()` 约束，确保长中文与无空格长串在列宽内正确折行。
+- **修复空壳草稿阻塞 Schema 淘汰**：`CloseTab` 关闭标签页时自动清理无内容的空壳草稿（保留有未提交内容或打开中的草稿），且 `IssueSchemas` 容量淘汰仅保留活跃标签页与真实编辑草稿。
+
+### 优化
+- **搜索结果页虚拟化与工作台增量重放**：搜索结果页接入 Viva 原生 `v.List` 虚拟列表（重置时同步清零无快照待恢复的旧滚动偏移）；工作台卡片内工单行引入 `v.MemoOn` 局部重放缓存；标题栏标签栏跳过视口外不可见标签的 `FitLine` 与绘制。
+- **渲染热路径缓存与早退**：缓存富文本叠层（下划线/置灰/彩色/@提及）折行相对坐标并按窗口视口交集裁剪，无选区时零拷贝；`paintImageCursorHits` 增加无图早退；缓存表格列宽计算、工单评论列表过滤与动态格式化、子任务/相关问题列表（双折叠时直接跳过构建与测宽）、分屏编辑器滚动同步锚点及标签宽度测量。
+- **轻量表格与连接池复用**：`renderBorderedTable` 纯文本单元格改用轻量 `v.Wrap` 渲染，避免为普通单元格创建独立 `md.View` 与右键菜单；`redmine.Client` 独立克隆 `http.Transport`（`MaxIdleConns: 16`、`MaxIdleConnsPerHost: 8`）减少并发同源 HTTPS 重复 TLS 握手。
+- **显著降低内存与显存占用**：新增 64 MiB 全局有界 LRU 图片缓存跨标签页共享 Bitmap；预览解码上限由 `1280×960` 调优至 `960×720`（单张峰值约降 44%）并增加 `RGBA`/`NRGBA`/`YCbCr` 直接像素快速解码路径；编辑器本地粘贴图片移至后台异步解码；切换标签页立即释放原标签页视频原始字节，仅保留最多 2 个热标签页渲染缓存；为 `IssueRefs`（1500）、`issueRefMissing`（1000）、`SearchSnapshots`（8）、`IssueSchemas`（128）与 `datePickers`（64）设置容量上限。
+- **低配电脑流畅度优化**：统一启用 `canvas.SetReduceMotion(true)` 消除滚动条淡出等补间帧；补齐指派人、日期、筛选与项目选择器 4 处 `Popover` 的 `Instant: true` 即时弹出；在 Windows 平台启用 `D3D11LowMemoryUploads: true` 降低显存工作集。
+
 ## [v0.3.14] - 2026-12-22
 
 ### 修复

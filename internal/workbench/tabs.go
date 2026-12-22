@@ -431,6 +431,44 @@ func (m *Model) recordClosed(t *Tab) {
 	}
 }
 
+func (m *Model) pruneEmptyTabDrafts(t *Tab) {
+	if t == nil {
+		return
+	}
+	if t.Kind == TabWiki {
+		if d := m.WikiDrafts[t.Key]; d != nil && !d.Open && !d.Submitting && d.Err == "" &&
+			strings.TrimSpace(d.Text) == "" && strings.TrimSpace(d.Comments) == "" && len(d.Attachments) == 0 {
+			delete(m.WikiDrafts, t.Key)
+		}
+		return
+	}
+	if t.Kind != TabIssue {
+		return
+	}
+	issueID := t.Issue.ID
+	if issueID <= 0 {
+		issueID = t.Row.ID
+	}
+	if issueID <= 0 {
+		return
+	}
+	if d := m.CommentDrafts[issueID]; d != nil && !d.Submitting && d.Err == "" &&
+		strings.TrimSpace(d.Notes) == "" && len(d.Attachments) == 0 {
+		delete(m.CommentDrafts, issueID)
+	}
+	if d := m.EditDrafts[issueID]; d != nil && !d.Open && !d.Submitting && d.Base.ID == 0 && d.Err == "" {
+		delete(m.EditDrafts, issueID)
+	}
+	if d := m.TimeDrafts[issueID]; d != nil && !d.Open && !d.Submitting && d.Err == "" &&
+		strings.TrimSpace(d.Hours) == "" && strings.TrimSpace(d.Comments) == "" {
+		delete(m.TimeDrafts, issueID)
+	}
+	if d := m.RelationDrafts[issueID]; d != nil && !d.Open && !d.Submitting && d.Err == "" &&
+		strings.TrimSpace(d.TargetText) == "" {
+		delete(m.RelationDrafts, issueID)
+	}
+}
+
 func (m *Model) CloseTab(key string, force bool) bool {
 	idx := -1
 	for i, t := range m.Tabs {
@@ -451,6 +489,7 @@ func (m *Model) CloseTab(key string, force bool) bool {
 	m.recordClosed(t)
 	m.Tabs = slices.Delete(m.Tabs, idx, idx+1)
 	m.mru = slices.DeleteFunc(m.mru, func(k string) bool { return k == key })
+	m.pruneEmptyTabDrafts(t)
 
 	if m.ActiveKey == key {
 		nextKey := ""

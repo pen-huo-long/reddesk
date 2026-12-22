@@ -24,6 +24,13 @@ func (m *model) datePickerState(id string) *datePickerState {
 	}
 	st := m.datePickers[id]
 	if st == nil {
+		if len(m.datePickers) >= 64 {
+			for k, existing := range m.datePickers {
+				if existing == nil || !existing.open {
+					delete(m.datePickers, k)
+				}
+			}
+		}
 		now := time.Now()
 		st = &datePickerState{year: now.Year(), month: now.Month()}
 		m.datePickers[id] = st
@@ -94,7 +101,7 @@ func (m *model) datePicker(id, hitLabel string, val *string, placeholder string,
 		st.open = !wasOpen
 	}
 
-	v.Popover(trigger, &st.open, v.PopoverSpec{Align: v.Start}, func() {
+	v.Popover(trigger, &st.open, v.PopoverSpec{Align: v.Start, Instant: true}, func() {
 		now := time.Now()
 		todayStr := now.Format("2006-01-02")
 		selectedDate, hasSelected := parseDateValue(curVal)

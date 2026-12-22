@@ -670,7 +670,7 @@ func (m *model) contentView(tab *workbench.Tab) {
 		return
 	}
 	state := m.viewState(tab.Key)
-	if state.read.ctx != tab.DetailContext {
+	if state.read.ctx != tab.DetailContext || state.read.docs == nil || state.read.previews == nil || state.read.slots == nil {
 		state.read = reading{ctx: tab.DetailContext, docs: make(map[string]*richDocument), previews: make(map[int]*preview), slots: make(chan struct{}, 2)}
 		state.headingOffsets = make(map[int]float32)
 		state.headingAnchorIndex = make(map[string]int)
@@ -683,8 +683,15 @@ func (m *model) contentView(tab *workbench.Tab) {
 	if m.lastContentKey != tab.Key {
 		if prev := m.views[m.lastContentKey]; prev != nil {
 			clearNoteHighlight(prev)
+			for _, p := range prev.read.previews {
+				if p != nil {
+					p.video = nil
+				}
+			}
 		}
 		m.lastContentKey = tab.Key
+		state.enterGen++
+		m.touchWarmReadTab(tab.Key)
 		scrollKey := "统一"
 		if tab.Kind == workbench.TabWiki {
 			scrollKey = "Wiki"
@@ -1525,24 +1532,50 @@ func (m *model) relationsSection(state *tabViewState, x *r.Issue) {
 		}
 		state.checklistsOpen = defaultSectionOpen(clTotal)
 	}
-	children := make([]compactRelItem, 0, len(x.Children))
-	for _, ch := range x.Children {
-		children = append(children, m.buildCompactRelItem("子任务", ch.Tracker.Name, ch.ID, ch.Subject, ch.Status, ch.Assignee, ch.Progress))
-	}
-	rels := make([]compactRelItem, 0, len(x.Relations))
-	for _, rel := range x.Relations {
-		other := rel.To
-		relKind := rel.Kind
-		if other == x.ID {
-			other = rel.From
-			relKind = inverseRelationKind(rel.Kind)
+	var children []compactRelItem
+	var rels []compactRelItem
+	var layout compactRelLayout
+	childCount := len(x.Children)
+	relCount := len(x.Relations)
+	if state.childrenOpen || state.relationsOpen {
+		rk := relCacheKey{
+			issueID:     x.ID,
+			updated:     x.Updated,
+			issueRefVer: m.IssueRefVer,
+			childrenLen: childCount,
+			relsLen:     relCount,
+			hasCanvas:   v.Canvas() != nil,
+			valid:       true,
 		}
-		rels = append(rels, m.buildCompactRelItem(relKind, rel.Tracker, other, rel.Subject, rel.Status, rel.Assignee, rel.Progress))
+		if state.relKey != rk {
+			children = make([]compactRelItem, 0, childCount)
+			for _, ch := range x.Children {
+				children = append(children, m.buildCompactRelItem("子任务", ch.Tracker.Name, ch.ID, ch.Subject, ch.Status, ch.Assignee, ch.Progress))
+			}
+			rels = make([]compactRelItem, 0, relCount)
+			for _, rel := range x.Relations {
+				other := rel.To
+				relKind := rel.Kind
+				if other == x.ID {
+					other = rel.From
+					relKind = inverseRelationKind(rel.Kind)
+				}
+				rels = append(rels, m.buildCompactRelItem(relKind, rel.Tracker, other, rel.Subject, rel.Status, rel.Assignee, rel.Progress))
+			}
+			all := make([]compactRelItem, 0, len(children)+len(rels))
+			all = append(all, children...)
+			all = append(all, rels...)
+			layout = measureCompactRelLayout(all)
+			state.relKey = rk
+			state.relChildren = children
+			state.relItems = rels
+			state.relLayout = layout
+		} else {
+			children = state.relChildren
+			rels = state.relItems
+			layout = state.relLayout
+		}
 	}
-	all := make([]compactRelItem, 0, len(children)+len(rels))
-	all = append(all, children...)
-	all = append(all, rels...)
-	layout := measureCompactRelLayout(all)
 	relDraft := m.RelationDraft(x.ID)
 
 	v.Column().FillWidth().Background(theme.Faint).Radius(9).Pad(12).Gap(6).Children(func() {
@@ -1551,7 +1584,7 @@ func (m *model) relationsSection(state *tabViewState, x *r.Issue) {
 			if state.childrenOpen {
 				arrow = "▾"
 			}
-			if components.Hand(components.LabelButton(fmt.Sprintf("%s 子任务 (%d)", arrow, len(children)), "切换子任务").Ghost().Height(28).PadX(4)).Clicked() {
+			if components.Hand(components.LabelButton(fmt.Sprintf("%s 子任务 (%d)", arrow, childCount), "切换子任务").Ghost().Height(28).PadX(4)).Clicked() {
 				state.childrenOpen = !state.childrenOpen
 			}
 			v.Spacer()
@@ -1576,7 +1609,7 @@ func (m *model) relationsSection(state *tabViewState, x *r.Issue) {
 			if state.relationsOpen {
 				arrow = "▾"
 			}
-			if components.Hand(components.LabelButton(fmt.Sprintf("%s 相关的问题 (%d)", arrow, len(rels)), "切换相关的问题").Ghost().Height(28).PadX(4)).Clicked() {
+			if components.Hand(components.LabelButton(fmt.Sprintf("%s 相关的问题 (%d)", arrow, relCount), "切换相关的问题").Ghost().Height(28).PadX(4)).Clicked() {
 				state.relationsOpen = !state.relationsOpen
 			}
 			v.Spacer()
@@ -1682,38 +1715,69 @@ func (m *model) compactRelatedRow(it compactRelItem, layout compactRelLayout, hi
 }
 
 func (m *model) historyList(scroll v.Box, state *tabViewState, x *r.Issue, rctx richContext) {
-	shown := 0
-	for i := 0; i < len(x.Journals); i++ {
-		noteNum := i + 1
-		j := x.Journals[i]
-		hasNote := strings.TrimSpace(j.Notes) != ""
-		if !state.showActivity && !hasNote {
-			continue
+	key := historyCacheKey{
+		issueID:      x.ID,
+		journalCount: len(x.Journals),
+		updated:      x.Updated,
+		showActivity: state.showActivity,
+		notes:        state.notes,
+		userVer:      m.UserVer,
+		valid:        true,
+	}
+	if state.historyKey != key {
+		needle := strings.ToLower(state.notes)
+		rows := make([]cachedJournalRow, 0, len(x.Journals))
+		for i := 0; i < len(x.Journals); i++ {
+			noteNum := i + 1
+			j := x.Journals[i]
+			hasNote := strings.TrimSpace(j.Notes) != ""
+			if !state.showActivity && !hasNote {
+				continue
+			}
+			var changes []string
+			if state.showActivity && len(j.Details) > 0 {
+				changes = make([]string, 0, len(j.Details))
+				for _, d := range j.Details {
+					changes = append(changes, m.formatJournalDetail(x, d.Property, d.Name, d.Old, d.New))
+				}
+			}
+			text := strings.Join(changes, "\n")
+			if needle != "" {
+				haystack := j.User.Name + " " + j.Notes
+				if state.showActivity {
+					haystack += " " + text
+				}
+				if !strings.Contains(strings.ToLower(haystack), needle) {
+					continue
+				}
+			}
+			label := fmt.Sprintf("#note-%d  ·  %s   ·   %s", noteNum, j.User.Name, date(j.Created))
+			if j.Private {
+				label += "   ·   私有备注"
+			}
+			rows = append(rows, cachedJournalRow{
+				index:   i,
+				noteNum: noteNum,
+				id:      j.ID,
+				hasNote: hasNote,
+				user:    j.User.Name,
+				notes:   j.Notes,
+				label:   label,
+				text:    text,
+			})
 		}
-		var changes []string
-		for _, d := range j.Details {
-			changes = append(changes, m.formatJournalDetail(x, d.Property, d.Name, d.Old, d.New))
-		}
-		text := strings.Join(changes, "\n")
-		haystack := j.User.Name + " " + j.Notes
-		if state.showActivity {
-			haystack += " " + text
-		}
-		if !strings.Contains(strings.ToLower(haystack), strings.ToLower(state.notes)) {
-			continue
-		}
-		shown++
-		label := fmt.Sprintf("#note-%d  ·  %s   ·   %s", noteNum, j.User.Name, date(j.Created))
-		if j.Private {
-			label += "   ·   私有备注"
-		}
+		state.historyKey = key
+		state.historyRows = rows
+	}
+	rows := state.historyRows
+	for _, row := range rows {
 		card := v.Column().FillWidth().Gap(6)
-		if state.highlightNote == noteNum {
+		if state.highlightNote == row.noteNum {
 			card = card.Background(theme.Blue).Border(1, theme.Accent).Radius(7).PadX(10).PadY(8)
 		} else {
 			card = card.PadY(2)
 		}
-		if state.targetNote == noteNum {
+		if state.targetNote == row.noteNum {
 			card.Draw(func(d *v.DrawContext) {
 				state.noteTopY = d.Rect.Y
 				if cur := scroll.ScrollState(); cur != nil && state.scrollTopY > 0 {
@@ -1723,26 +1787,26 @@ func (m *model) historyList(scroll v.Box, state *tabViewState, x *r.Issue, rctx 
 		}
 		card.Children(func() {
 			components.Row(func() {
-				v.Wrap(label).Bold().Color(theme.Accent).Basis(0).Grow(1)
-				if hasNote {
-					if components.Hand(components.LabelButton("引用", fmt.Sprintf("引用评论 %d", j.ID)).Ghost()).Clicked() {
+				v.Wrap(row.label).Bold().Color(theme.Accent).Basis(0).Grow(1)
+				if row.hasNote {
+					if components.Hand(components.LabelButton("引用", fmt.Sprintf("引用评论 %d", row.id)).Ghost()).Clicked() {
 						clearNoteHighlight(state)
-						m.QuoteJournal(x.ID, j.User.Name, j.Notes)
+						m.QuoteJournal(x.ID, row.user, row.notes)
 						state.commentComposerOpen = true
 						state.scrollToBottom = 3
 					}
 				}
 			})
-			if state.showActivity && text != "" {
-				v.Wrap(text).Muted().FillWidth()
+			if state.showActivity && row.text != "" {
+				v.Wrap(row.text).Muted().FillWidth()
 			}
-			if j.Notes != "" {
-				m.rich(state, fmt.Sprintf("评论 %d", i), j.Notes, rctx, x.Attachments)
+			if row.notes != "" {
+				m.rich(state, fmt.Sprintf("评论 %d", row.index), row.notes, rctx, x.Attachments)
 			}
 		})
 		v.Divider()
 	}
-	if shown == 0 {
+	if len(rows) == 0 {
 		if state.showActivity {
 			components.Small("没有匹配的动态记录")
 		} else {

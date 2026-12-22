@@ -171,11 +171,9 @@ func (m *model) searchBucketView(target string, b *workbench.SearchBucket) {
 	if m.pendingSearchY == nil {
 		m.pendingSearchY = make(map[string]float32)
 	}
-	v.Key("search-scroll/" + target)
-	scroll := v.Scroll().Basis(0).Grow(1).FillWidth().AlwaysScrollbars().PadRight(12).Gap(8)
-	bindScrollOffset(scroll, m.searchScrollY, m.pendingSearchY, target, !b.Busy)
-	scroll.Children(func() {
-		if len(rows) == 0 {
+	if len(rows) == 0 {
+		v.Key("search-empty/" + target)
+		v.Scroll().Basis(0).Grow(1).FillWidth().AlwaysScrollbars().PadRight(12).Gap(8).Children(func() {
 			if m.SearchRan && !b.Busy && b.Err == "" {
 				if b.More {
 					components.Small("本页没有匹配项，继续加载可查看更多")
@@ -185,19 +183,47 @@ func (m *model) searchBucketView(target string, b *workbench.SearchBucket) {
 					components.Small("没有匹配的结果")
 				}
 			}
+		})
+		return
+	}
+
+	listState := &m.issueList
+	listVer := &m.issueListVer
+	listLocal := &m.issueListLocal
+	if target == "wiki" {
+		listState = &m.wikiList
+		listVer = &m.wikiListVer
+		listLocal = &m.wikiListLocal
+	}
+	if *listVer != b.ListVersion || *listLocal != m.Local {
+		*listState = v.ListState{NoTypeahead: true}
+		*listVer = b.ListVersion
+		*listLocal = m.Local
+		if _, hasPending := m.pendingSearchY[target]; !hasPending {
+			m.pendingSearchY[target] = 0
+			m.searchScrollY[target] = 0
+		}
+	} else {
+		listState.NoTypeahead = true
+	}
+
+	layout := measureIssueRowLayout(rows)
+	totalItems := len(rows)
+	if b.More {
+		totalItems++
+	}
+	v.Key("search-scroll/" + target)
+	listBox := v.List(listState, totalItems, func(lr v.ListRow) {
+		lr.Element.FillWidth().PadBottom(8)
+		if lr.Index < len(rows) {
+			m.searchResultRow(rows[lr.Index], layout)
 			return
 		}
-		layout := measureIssueRowLayout(rows)
-		for _, row := range rows {
-			v.Key(row.Key())
-			m.searchResultRow(row, layout)
+		if components.Hand(v.Button("加载下一页").Outline().Disabled(b.Busy).FillWidth()).Clicked() {
+			m.RunSearch(target, true)
 		}
-		if b.More {
-			if components.Hand(v.Button("加载下一页").Outline().Disabled(b.Busy).FillWidth()).Clicked() {
-				m.RunSearch(target, true)
-			}
-		}
-	})
+	}).Basis(0).Grow(1).FillWidth().AlwaysScrollbars().PadRight(12)
+	bindScrollOffset(listBox, m.searchScrollY, m.pendingSearchY, target, !b.Busy)
 }
 
 func (m *model) searchResultRow(row r.Row, layout issueRowLayout) {

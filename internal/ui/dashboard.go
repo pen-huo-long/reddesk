@@ -636,7 +636,9 @@ func (m *model) widgetCardBox(w store.Widget, x, y, width, height float32) {
 		scroll.Children(func() {
 			for _, row := range ws.Rows {
 				v.Key(row.Key())
-				m.issueCompactRow(row, layout)
+				v.MemoOn(makeIssueRowMemoKey(row, layout, theme.Dark), func() {
+					m.issueCompactRow(row, layout)
+				}).FillWidth()
 			}
 			if ws.LoadingMore {
 				v.Row().FillWidth().Justify(v.Center).PadY(4).Children(func() {

@@ -56,7 +56,19 @@ func New(raw, key string) (*Client, error) {
 	if key == "" || strings.ContainsAny(key, "\r\n") {
 		return nil, errors.New("请填写有效 API Key")
 	}
-	return &Client{u, key, &http.Client{Timeout: 20 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
+	var transport http.RoundTripper
+	if base, ok := http.DefaultTransport.(*http.Transport); ok && base != nil {
+		cloned := base.Clone()
+		cloned.MaxIdleConns = 16
+		cloned.MaxIdleConnsPerHost = 8
+		cloned.IdleConnTimeout = 60 * time.Second
+		transport = cloned
+	}
+	return &Client{u, key, &http.Client{
+		Timeout:       20 * time.Second,
+		Transport:     transport,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}}, nil
 }
 
 func (c *Client) Base() string { return c.base.String() }

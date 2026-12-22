@@ -128,6 +128,7 @@ type Model struct {
 	LastNewProjectID                int
 	IssueRefs                       map[int]r.IssueBrief
 	IssueRefVer                     int
+	issueRefOrder                   []int
 	issueRefMissing                 map[int]bool
 	issueRefLoading                 map[int]bool
 	issueRefPending                 map[int]bool
@@ -158,6 +159,7 @@ type Model struct {
 	SearchRan                       bool
 	ActivePreset                    string
 	SearchSnapshots                 map[string]SearchSnapshot
+	searchSnapshotOrder             []string
 	Tabs                            []*Tab
 	ActiveKey                       string
 	mru                             []string
@@ -669,12 +671,36 @@ func (m *Model) runBucket(b *SearchBucket, q r.Query, next, openDirect bool) {
 	}()
 }
 
+const (
+	maxSearchSnapshots = 8
+	maxIssueSchemas    = 128
+)
+
 func (m *Model) Save(items []store.Preset) bool {
 	if m.file == "" || m.file.Save(items) != nil {
 		m.Message = "无法保存预设，请检查配置目录"
 		return false
 	}
 	m.Presets = items
+	if len(m.SearchSnapshots) > 0 {
+		valid := make(map[string]bool, len(items)+1)
+		valid[""] = true
+		for _, p := range items {
+			valid[p.Name] = true
+		}
+		for k := range m.SearchSnapshots {
+			if !valid[k] {
+				delete(m.SearchSnapshots, k)
+			}
+		}
+		kept := m.searchSnapshotOrder[:0]
+		for _, k := range m.searchSnapshotOrder {
+			if valid[k] {
+				kept = append(kept, k)
+			}
+		}
+		m.searchSnapshotOrder = kept
+	}
 	m.Message = "预设已保存"
 	return true
 }
@@ -690,7 +716,8 @@ func (m *Model) SaveSearchSnapshot(category string, issueScrollY, wikiScrollY fl
 	copy(issueRows, m.IssueResults.Rows)
 	wikiRows := make([]r.Row, len(m.WikiResults.Rows))
 	copy(wikiRows, m.WikiResults.Rows)
-	m.SearchSnapshots[m.ActivePreset] = SearchSnapshot{
+	key := m.ActivePreset
+	m.SearchSnapshots[key] = SearchSnapshot{
 		Query:        m.Query.Clone(),
 		Applied:      m.Applied.Clone(),
 		Local:        m.Local,
@@ -706,6 +733,31 @@ func (m *Model) SaveSearchSnapshot(category string, issueScrollY, wikiScrollY fl
 		WikiMore:     m.WikiResults.More,
 		IssueScrollY: issueScrollY,
 		WikiScrollY:  wikiScrollY,
+	}
+	found := false
+	for i, k := range m.searchSnapshotOrder {
+		if k == key {
+			copy(m.searchSnapshotOrder[i:], m.searchSnapshotOrder[i+1:])
+			m.searchSnapshotOrder[len(m.searchSnapshotOrder)-1] = key
+			found = true
+			break
+		}
+	}
+	if !found {
+		m.searchSnapshotOrder = append(m.searchSnapshotOrder, key)
+	}
+	for len(m.SearchSnapshots) > maxSearchSnapshots && len(m.searchSnapshotOrder) > 0 {
+		evictKey := m.searchSnapshotOrder[0]
+		if evictKey == m.ActivePreset {
+			if len(m.searchSnapshotOrder) < 2 {
+				break
+			}
+			evictKey = m.searchSnapshotOrder[1]
+			m.searchSnapshotOrder = append(m.searchSnapshotOrder[:1], m.searchSnapshotOrder[2:]...)
+		} else {
+			m.searchSnapshotOrder = m.searchSnapshotOrder[1:]
+		}
+		delete(m.SearchSnapshots, evictKey)
 	}
 }
 
@@ -805,17 +857,24 @@ func (m *Model) RenamePreset(index int, newName string) bool {
 			return false
 		}
 	}
+	var oldSnap SearchSnapshot
+	hasOldSnap := false
+	if m.SearchSnapshots != nil {
+		oldSnap, hasOldSnap = m.SearchSnapshots[oldName]
+	}
 	items := make([]store.Preset, len(m.Presets))
 	copy(items, m.Presets)
 	items[index].Name = newName
 	if !m.Save(items) {
 		return false
 	}
-	if m.SearchSnapshots != nil {
-		if snap, ok := m.SearchSnapshots[oldName]; ok {
-			delete(m.SearchSnapshots, oldName)
-			m.SearchSnapshots[newName] = snap
+	if hasOldSnap {
+		if m.SearchSnapshots == nil {
+			m.SearchSnapshots = make(map[string]SearchSnapshot)
 		}
+		delete(m.SearchSnapshots, oldName)
+		m.SearchSnapshots[newName] = oldSnap
+		m.searchSnapshotOrder = append(m.searchSnapshotOrder, newName)
 	}
 	if m.ActivePreset == oldName {
 		m.ActivePreset = newName
@@ -1006,6 +1065,26 @@ func (m *Model) storeIssueSchema(issueID, projectID, trackerID int, meta r.Issue
 		m.TrackerSchemas = make(map[string]r.IssuePageMeta)
 	}
 	if issueID > 0 {
+		if len(m.IssueSchemas) >= maxIssueSchemas {
+			alive := make(map[int]bool, len(m.Tabs)+len(m.EditDrafts)+1)
+			alive[issueID] = true
+			for _, t := range m.Tabs {
+				if t != nil && t.Issue.ID > 0 {
+					alive[t.Issue.ID] = true
+				}
+			}
+			for id, d := range m.EditDrafts {
+				if d != nil && (d.Open || d.Submitting || d.Base.ID > 0) {
+					alive[id] = true
+				}
+			}
+			for id := range m.IssueSchemas {
+				if !alive[id] {
+					delete(m.IssueSchemas, id)
+					delete(m.fetchedMetaIssues, id)
+				}
+			}
+		}
 		m.IssueSchemas[issueID] = meta
 	}
 	effTracker := trackerID

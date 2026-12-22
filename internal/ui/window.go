@@ -79,6 +79,9 @@ func (m *model) syncMessageBanner() {
 }
 
 func (m *model) page() {
+	if canvas := v.Canvas(); canvas != nil && !canvas.ReduceMotion() {
+		canvas.SetReduceMotion(true)
+	}
 	m.updates.init()
 	if m.restore {
 		m.restore = false
@@ -164,6 +167,9 @@ func (m *model) resetUIOnDisconnect() {
 	if oldTimer != nil {
 		oldTimer.Stop()
 	}
+	if m.mediaCache != nil {
+		m.mediaCache.Clear()
+	}
 	*m = model{
 		Model:                 m.Model,
 		updates:               m.updates,
@@ -185,6 +191,7 @@ func (m *model) resetUIOnDisconnect() {
 		datePickers:           make(map[string]*datePickerState),
 		editorStates:          make(map[string]*editorSyncState),
 		editorHeights:         make(map[string]float32),
+		mediaCache:            newMediaBitmapCache(maxMediaCacheBytes),
 		newPreviewState:       &tabViewState{tab: "详情", scrollOffset: make(map[string]float32), openAttachments: make(map[int]bool), jumpToHeadingIdx: -1, highlightHeadingIdx: -1},
 	}
 }

@@ -139,7 +139,7 @@ func (m *model) multiPick(open *bool, label string, selected *[]int, options []f
 			m.filterSearch = ""
 		}
 	})
-	v.Popover(btn, open, v.PopoverSpec{MatchAnchorWidth: true, Width: 260, Align: v.Start}, func() {
+	v.Popover(btn, open, v.PopoverSpec{MatchAnchorWidth: true, Width: 260, Align: v.Start, Instant: true}, func() {
 		if len(allOpts) > 6 {
 			v.TextField(&m.filterSearch, "过滤选项", "输入关键词…").FillWidth()
 		}

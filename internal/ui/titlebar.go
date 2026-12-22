@@ -121,17 +121,24 @@ type tabStripEvent struct {
 	rect   gfx.Rect
 }
 
+type tabWidthKey struct {
+	title     string
+	fixedIcon bool
+	fontSize  float32
+}
+
 type tabStrip struct {
-	tabs      []*workbench.Tab
-	activeKey string
-	seenKey   string
-	revealKey string
-	offset    float32
-	maxOffset float32
-	width     float32
-	hoverPart int
-	rects     []gfx.Rect
-	pending   tabStripEvent
+	tabs       []*workbench.Tab
+	activeKey  string
+	seenKey    string
+	revealKey  string
+	offset     float32
+	maxOffset  float32
+	width      float32
+	hoverPart  int
+	rects      []gfx.Rect
+	pending    tabStripEvent
+	widthCache map[tabWidthKey]float32
 
 	pressKey    string
 	pressX      float32
@@ -181,14 +188,28 @@ func (s *tabStrip) tabWidth(canvas *gfx.Canvas, t *v.Theme, tab *workbench.Tab) 
 	if title == "" {
 		title = tab.Key
 	}
+	fixedIcon := tab.Permanent() || tab.Pinned
+	key := tabWidthKey{title: title, fixedIcon: fixedIcon, fontSize: t.Metrics.FontSizeM}
+	if s.widthCache != nil {
+		if cached, ok := s.widthCache[key]; ok {
+			return cached
+		}
+	}
 	w := canvas.TextWidthWeight(title, t.Metrics.FontSizeM, gfx.WeightSemibold) + 2*tabPadX + 4
-	if tab.Permanent() || tab.Pinned {
+	if fixedIcon {
 		w += 14 + tabGap
 	} else {
 		w += tabCloseSize + tabGap/2
 	}
 	w = min(max(w, tabMinWidth), tabMaxWidth)
-	return float32(math.Ceil(float64(w)))
+	res := float32(math.Ceil(float64(w)))
+	if s.widthCache == nil {
+		s.widthCache = make(map[tabWidthKey]float32, 16)
+	} else if len(s.widthCache) >= 128 {
+		clear(s.widthCache)
+	}
+	s.widthCache[key] = res
+	return res
 }
 
 func (s *tabStrip) overflow() bool {
@@ -484,6 +505,9 @@ func (s *tabStrip) draw(d *v.DrawContext) {
 		selected := tab.Key == s.activeKey
 		hovered := s.hoverPart == 2*i || s.hoverPart == 2*i+1
 		draggingThis := s.dragging && s.pressKey == tab.Key
+		if !draggingThis && (r.X+r.Width < d.Rect.X || r.X > d.Rect.X+d.Rect.Width) {
+			return
+		}
 		title := tab.Title
 		if title == "" {
 			title = tab.Key

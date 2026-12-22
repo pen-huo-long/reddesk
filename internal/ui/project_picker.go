@@ -82,7 +82,7 @@ func (m *model) projectPicker(label string, open *bool, search *string, expanded
 		*open = !*open
 		*search = ""
 	}
-	v.Popover(anchor, open, v.PopoverSpec{MatchAnchorWidth: true, Width: 340, Align: v.Start}, func() {
+	v.Popover(anchor, open, v.PopoverSpec{MatchAnchorWidth: true, Width: 340, Align: v.Start, Instant: true}, func() {
 		v.TextField(search, label+"过滤", "输入项目名称过滤…").FillWidth()
 		term := strings.ToLower(strings.TrimSpace(*search))
 		roots := buildProjectTree(projects)

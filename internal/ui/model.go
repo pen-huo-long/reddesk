@@ -20,10 +20,44 @@ import (
 	"reddesk/internal/workbench"
 )
 
-const titlebarHeight float32 = 42
+const (
+	titlebarHeight  float32 = 42
+	maxWarmReadTabs         = 2
+)
 
 type filterOpens struct {
 	project, status, tracker, priority, version, category, assignee, author bool
+}
+
+type historyCacheKey struct {
+	issueID      int
+	journalCount int
+	updated      string
+	showActivity bool
+	notes        string
+	userVer      int
+	valid        bool
+}
+
+type cachedJournalRow struct {
+	index   int
+	noteNum int
+	id      int
+	hasNote bool
+	user    string
+	notes   string
+	label   string
+	text    string
+}
+
+type relCacheKey struct {
+	issueID     int
+	updated     string
+	issueRefVer int
+	childrenLen int
+	relsLen     int
+	hasCanvas   bool
+	valid       bool
 }
 
 type tabViewState struct {
@@ -73,6 +107,13 @@ type tabViewState struct {
 	openCollapses        map[string]bool
 	activeScrollTopY     float32
 	activeScrollOffset   float32
+	enterGen             uint64
+	historyKey           historyCacheKey
+	historyRows          []cachedJournalRow
+	relKey               relCacheKey
+	relChildren          []compactRelItem
+	relItems             []compactRelItem
+	relLayout            compactRelLayout
 }
 
 type model struct {
@@ -115,6 +156,8 @@ type model struct {
 	filterOpens           filterOpens
 	issueListVer          uint64
 	wikiListVer           uint64
+	issueListLocal        string
+	wikiListLocal         string
 	issueList             v.ListState
 	wikiList              v.ListState
 	newPreviewState       *tabViewState
@@ -151,6 +194,8 @@ type model struct {
 	restoreOriginDeadline time.Time
 	widgetSettingsID      string
 	widgetSettingsOpen    bool
+	mediaCache            *mediaBitmapCache
+	warmReadTabs          []string
 }
 
 func Run(base, key string, fixture *r.Client) error {
@@ -193,6 +238,7 @@ func buildConfig(ctx context.Context, base, key string, fixture *r.Client) (*mod
 		editorStates:       make(map[string]*editorSyncState),
 		editorHeights:      make(map[string]float32),
 		newProjectExpanded: make(map[int]bool),
+		mediaCache:         newMediaBitmapCache(maxMediaCacheBytes),
 		newPreviewState:    &tabViewState{tab: "详情", scrollOffset: make(map[string]float32), openAttachments: make(map[int]bool), jumpToHeadingIdx: -1, highlightHeadingIdx: -1},
 	}
 	if base == "" && key == "" && fixture == nil {
@@ -229,15 +275,16 @@ func buildConfig(ctx context.Context, base, key string, fixture *r.Client) (*mod
 		origin = &pt
 	}
 	appCfg := app.Config{
-		Title:          buildinfo.Title,
-		Width:          ws.Width,
-		Height:         ws.Height,
-		Origin:         origin,
-		Maximized:      ws.Maximized,
-		MinWidth:       store.MinWindowWidth,
-		MinHeight:      store.MinWindowHeight,
-		WindowMode:     app.WindowCustomTitlebar,
-		TitlebarHeight: titlebarHeight,
+		Title:                 buildinfo.Title,
+		Width:                 ws.Width,
+		Height:                ws.Height,
+		Origin:                origin,
+		Maximized:             ws.Maximized,
+		MinWidth:              store.MinWindowWidth,
+		MinHeight:             store.MinWindowHeight,
+		WindowMode:            app.WindowCustomTitlebar,
+		TitlebarHeight:        titlebarHeight,
+		D3D11LowMemoryUploads: true,
 		OnFrameChange: func(frame gfx.Rect) {
 			if m.winState.Maximized {
 				return
@@ -406,6 +453,48 @@ func (m *model) viewState(key string) *tabViewState {
 	return st
 }
 
+func (m *model) releaseTabHeavyState(st *tabViewState) {
+	if st == nil {
+		return
+	}
+	for _, p := range st.read.previews {
+		if p != nil {
+			p.video = nil
+		}
+	}
+	st.read = reading{}
+	st.historyRows = nil
+	st.historyKey = historyCacheKey{}
+	st.relChildren = nil
+	st.relItems = nil
+	st.relKey = relCacheKey{}
+}
+
+func (m *model) touchWarmReadTab(key string) {
+	if key == "" || key == workbench.DashboardKey || key == workbench.SearchKey {
+		return
+	}
+	found := false
+	for i, k := range m.warmReadTabs {
+		if k == key {
+			copy(m.warmReadTabs[i:], m.warmReadTabs[i+1:])
+			m.warmReadTabs[len(m.warmReadTabs)-1] = key
+			found = true
+			break
+		}
+	}
+	if !found {
+		m.warmReadTabs = append(m.warmReadTabs, key)
+	}
+	for len(m.warmReadTabs) > maxWarmReadTabs {
+		evictKey := m.warmReadTabs[0]
+		m.warmReadTabs = m.warmReadTabs[1:]
+		if st := m.views[evictKey]; st != nil {
+			m.releaseTabHeavyState(st)
+		}
+	}
+}
+
 func (m *model) pruneViews() {
 	alive := make(map[string]bool, len(m.Tabs))
 	for _, t := range m.Tabs {
@@ -415,6 +504,15 @@ func (m *model) pruneViews() {
 		if !alive[k] {
 			delete(m.views, k)
 		}
+	}
+	if len(m.warmReadTabs) > 0 {
+		kept := m.warmReadTabs[:0]
+		for _, k := range m.warmReadTabs {
+			if alive[k] {
+				kept = append(kept, k)
+			}
+		}
+		m.warmReadTabs = kept
 	}
 }
 

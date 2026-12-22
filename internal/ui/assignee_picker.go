@@ -56,7 +56,7 @@ func (m *model) assigneePicker(id string, open *bool, search *string, val *int, 
 	if trigger.Clicked() {
 		*open = !*open
 	}
-	v.Popover(trigger, open, v.PopoverSpec{Align: v.Start}, func() {
+	v.Popover(trigger, open, v.PopoverSpec{Align: v.Start, Instant: true}, func() {
 		v.Column().Width(280).Background(theme.White).Border(1, theme.Border).Radius(8).Pad(8).Gap(6).Children(func() {
 			v.TextField(search, "搜索指派人", "输入姓名关键字筛选…").FillWidth()
 			term := strings.ToLower(strings.TrimSpace(*search))

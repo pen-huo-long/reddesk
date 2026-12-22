@@ -26,11 +26,20 @@ const (
 )
 
 type editorSyncState struct {
-	field        v.Field
-	lastSrc      string
-	lastEditY    float32
-	lastPreviewY float32
-	initialized  bool
+	field         v.Field
+	lastSrc       string
+	lastEditY     float32
+	lastPreviewY  float32
+	initialized   bool
+	anchors       []scrollAnchor
+	anchorRaw     string
+	anchorRows    int
+	anchorLineH   float32
+	anchorEditMax float32
+	anchorPrevMax float32
+	anchorDocH    float32
+	anchorDocSrc  string
+	anchorValid   bool
 }
 
 type scrollAnchor struct {
@@ -189,7 +198,31 @@ func (m *model) syncSplitScroll(st *editorSyncState, raw string, previewScroll v
 	if dEdit < 0.5 && dPrev < 0.5 {
 		return
 	}
-	anchors := buildScrollAnchors(raw, area.Rows, area.LineHeight, editMax, doc, previewMax)
+	var docH float32
+	var docSrc string
+	if doc != nil {
+		docH = doc.Height()
+		docSrc = doc.rawSrc
+	}
+	if !st.anchorValid ||
+		st.anchorRaw != raw ||
+		st.anchorRows != len(area.Rows) ||
+		st.anchorLineH != area.LineHeight ||
+		st.anchorEditMax != editMax ||
+		st.anchorPrevMax != previewMax ||
+		st.anchorDocH != docH ||
+		st.anchorDocSrc != docSrc {
+		st.anchors = buildScrollAnchors(raw, area.Rows, area.LineHeight, editMax, doc, previewMax)
+		st.anchorRaw = raw
+		st.anchorRows = len(area.Rows)
+		st.anchorLineH = area.LineHeight
+		st.anchorEditMax = editMax
+		st.anchorPrevMax = previewMax
+		st.anchorDocH = docH
+		st.anchorDocSrc = docSrc
+		st.anchorValid = true
+	}
+	anchors := st.anchors
 	if dEdit >= 0.5 && dEdit >= dPrev {
 		targetPrev := min(max(mapScrollForward(anchors, area.Scroll), 0), previewMax)
 		pst.ScrollTo(targetPrev)

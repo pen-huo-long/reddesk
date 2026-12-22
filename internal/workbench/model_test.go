@@ -3,6 +3,7 @@ package workbench
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -981,5 +982,89 @@ func TestTimeEntryEditFlow(t *testing.T) {
 	}
 	if last.ID != 101 || last.Hours != 2.5 || last.ActivityID != 2 || last.Comments != "新备注" {
 		t.Fatalf("unexpected UpdateTimeEntryRequest: %+v", last)
+	}
+}
+
+func TestIssueRefsBoundedEviction(t *testing.T) {
+	m := New(t.Context(), func(fn func()) bool { fn(); return true }, "", "", nil)
+	total := maxIssueRefs + 120
+	for i := 1; i <= total; i++ {
+		m.putIssueBrief(r.IssueBrief{ID: i, Subject: "item"})
+	}
+	if len(m.IssueRefs) != maxIssueRefs {
+		t.Fatalf("expected IssueRefs bounded to %d, got %d", maxIssueRefs, len(m.IssueRefs))
+	}
+	if _, ok := m.IssueRefs[1]; ok {
+		t.Fatal("expected oldest entry #1 to be evicted")
+	}
+	if _, ok := m.IssueRefs[total]; !ok {
+		t.Fatalf("expected newest entry #%d to be retained", total)
+	}
+}
+
+func TestSearchSnapshotsBounded(t *testing.T) {
+	m := New(t.Context(), func(fn func()) bool { fn(); return true }, "", "", nil)
+	for i := 1; i <= maxSearchSnapshots+4; i++ {
+		m.ActivePreset = fmt.Sprintf("p-%d", i)
+		m.SaveSearchSnapshot("issues", 0, 0)
+	}
+	if len(m.SearchSnapshots) != maxSearchSnapshots {
+		t.Fatalf("expected SearchSnapshots bounded to %d, got %d", maxSearchSnapshots, len(m.SearchSnapshots))
+	}
+	if _, ok := m.SearchSnapshots["p-1"]; ok {
+		t.Fatal("expected oldest snapshot p-1 to be evicted")
+	}
+	lastKey := fmt.Sprintf("p-%d", maxSearchSnapshots+4)
+	if _, ok := m.SearchSnapshots[lastKey]; !ok {
+		t.Fatalf("expected active snapshot %s to be retained", lastKey)
+	}
+}
+
+func TestCloseTabPrunesEmptyDraftsAndAllowsSchemaEviction(t *testing.T) {
+	m := New(t.Context(), func(fn func()) bool { fn(); return true }, "", "", nil)
+	tabEmpty := &Tab{Key: "issue:1", Kind: TabIssue, Row: r.Row{ID: 1}}
+	tabDirty := &Tab{Key: "issue:2", Kind: TabIssue, Row: r.Row{ID: 2}}
+	m.Tabs = []*Tab{tabEmpty, tabDirty}
+	m.ActiveKey = tabEmpty.Key
+	_ = m.CommentDraft(1)
+	_ = m.EditDraft(1)
+	_ = m.TimeDraft(1)
+	_ = m.RelationDraft(1)
+	m.CommentDraft(2).Notes = "保留未提交内容"
+	m.EditDraft(2).Open = true
+
+	if !m.CloseTab(tabEmpty.Key, true) || !m.CloseTab(tabDirty.Key, true) {
+		t.Fatal("expected CloseTab success")
+	}
+	if _, ok := m.CommentDrafts[1]; ok {
+		t.Fatal("expected empty CommentDraft pruned")
+	}
+	if _, ok := m.EditDrafts[1]; ok {
+		t.Fatal("expected empty EditDraft pruned")
+	}
+	if _, ok := m.TimeDrafts[1]; ok {
+		t.Fatal("expected empty TimeDraft pruned")
+	}
+	if _, ok := m.RelationDrafts[1]; ok {
+		t.Fatal("expected empty RelationDraft pruned")
+	}
+	if _, ok := m.CommentDrafts[2]; !ok {
+		t.Fatal("expected non-empty CommentDraft retained")
+	}
+	if _, ok := m.EditDrafts[2]; !ok {
+		t.Fatal("expected open EditDraft retained")
+	}
+
+	// 验证大量空壳 EditDraft 不会阻断 IssueSchemas 超限淘汰
+	for id := 10; id < 10+maxIssueSchemas+20; id++ {
+		_ = m.EditDraft(id) // 未打开的空壳草稿
+		m.storeIssueSchema(id, 1, 1, r.IssuePageMeta{TrackerID: 1})
+	}
+	if _, ok := m.IssueSchemas[10]; ok {
+		t.Fatal("expected inactive IssueSchema #10 evicted despite empty EditDraft")
+	}
+	lastID := 10 + maxIssueSchemas + 19
+	if _, ok := m.IssueSchemas[lastID]; !ok {
+		t.Fatalf("expected newest IssueSchema #%d retained", lastID)
 	}
 }
