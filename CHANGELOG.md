@@ -2,7 +2,7 @@
 
 本文件记录 RedDesk 各正式版本的变更内容，格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本（`vMAJOR.MINOR.PATCH`）。
 
-## [v0.3.17] - 2026-12-22
+## [v0.3.18] - 2026-12-22
 
 ### 修复
 - 修复标签页和工作台布局手柄在鼠标移开后高亮可能残留的问题。

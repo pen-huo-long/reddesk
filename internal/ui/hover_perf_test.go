@@ -26,6 +26,8 @@ func TestHoverZeroStructuralChurnAndTooltips(t *testing.T) {
 	expect("指派给我的问题")
 	expect("本周工时")
 	expect("#8042")
+	expect("7 h")
+	expect("周一")
 
 	// 找到并先移到空白处建立稳定基线
 	check(w.Move(300, 120))

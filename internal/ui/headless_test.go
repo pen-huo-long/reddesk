@@ -1545,6 +1545,7 @@ func TestChecklistRelationAndThemeModal(t *testing.T) {
 	click := func(label string) { t.Helper(); check(w.ClickLabel(label)) }
 
 	expect("指派给我的问题")
+	expect("网络重连后进度未更新")
 	click("#8042 网络重连后进度未更新")
 	expect("@TEAM-A 林舟")
 	expect("检查列表 (1/2)")
