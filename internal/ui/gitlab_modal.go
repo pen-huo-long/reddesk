@@ -236,11 +236,12 @@ func (m *model) renderListerGroupedView(st *workbench.GitLabListerState) {
 							m.openExternal(mrCopy.WebURL)
 						}
 						m.copyBranchWithFeedback(mrCopy.SourceBranch, fmt.Sprintf("复制分组分支 %d-%d", issueItem.ID, mrCopy.ID))
-						v.Text("创建: " + gitlab.FormatRelativeTime(mrCopy.CreatedAt, now)).FontSize(11).Muted().Shrink(0)
-						v.Text("更新: " + gitlab.FormatRelativeTime(mrCopy.UpdatedAt, now)).FontSize(11).Muted().Shrink(0)
-						v.Text(fmt.Sprintf("%d评", mrCopy.UserNotesCount)).FontSize(11).Muted().Shrink(0)
+						m.renderMRPipelineBadge(fmt.Sprintf("打开分组流水线 %d-%d", issueItem.ID, mrCopy.ID), mrCopy)
+						renderMetaTip(fmt.Sprintf("lister-grp-cr-%d-%d", issueItem.ID, mrCopy.ID), "创建: "+gitlab.FormatRelativeTime(mrCopy.CreatedAt, now), gitlab.FormatDateTime(mrCopy.CreatedAt), theme.InkMuted, false)
+						renderMetaTip(fmt.Sprintf("lister-grp-up-%d-%d", issueItem.ID, mrCopy.ID), "更新: "+gitlab.FormatRelativeTime(mrCopy.UpdatedAt, now), gitlab.FormatDateTime(mrCopy.UpdatedAt), theme.InkMuted, false)
+						renderMetaTip(fmt.Sprintf("lister-grp-notes-%d-%d", issueItem.ID, mrCopy.ID), fmt.Sprintf("%d", mrCopy.UserNotesCount), fmt.Sprintf("%d 条评论", mrCopy.UserNotesCount), theme.InkMuted, false)
 						if !mrCopy.BlockingDiscussionsResolved {
-							v.Text("!").FontSize(12).Bold().Color(theme.WarnPanelBorder).Shrink(0)
+							renderMetaTip(fmt.Sprintf("lister-grp-disc-%d-%d", issueItem.ID, mrCopy.ID), "!", "有未解决的评论", theme.WarnPanelBorder, true)
 						}
 						if mrCopy.State == "merged" {
 							if dur := gitlab.FormatMergeDuration(mrCopy.CreatedAt, mrCopy.MergedAt); dur != "" {
@@ -410,6 +411,7 @@ func (m *model) renderListerTableView(st *workbench.GitLabListerState) {
 						m.openExternal(mrCopy.WebURL)
 					}
 					m.copyBranchWithFeedback(mrCopy.SourceBranch, fmt.Sprintf("复制表格分支 %d", mrCopy.ID))
+					m.renderMRPipelineBadge(fmt.Sprintf("打开表格流水线 %d", mrCopy.ID), mrCopy)
 				})
 				assignee := mrCopy.AssigneeNames()
 				if assignee == "" {
@@ -421,8 +423,12 @@ func (m *model) renderListerTableView(st *workbench.GitLabListerState) {
 					reviewer = "-"
 				}
 				v.Text(reviewer).FontSize(12).Muted().Ellipsis().Width(84).Shrink(0)
-				v.Text(gitlab.FormatRelativeTime(mrCopy.CreatedAt, now)).FontSize(11).Muted().Width(86).Shrink(0)
-				v.Text(gitlab.FormatRelativeTime(mrCopy.UpdatedAt, now)).FontSize(11).Muted().Width(86).Shrink(0)
+				v.Row().Width(86).Shrink(0).Items(v.Center).Children(func() {
+					renderMetaTip(fmt.Sprintf("lister-row-cr-%d", mrCopy.ID), gitlab.FormatRelativeTime(mrCopy.CreatedAt, now), gitlab.FormatDateTime(mrCopy.CreatedAt), theme.InkMuted, false)
+				})
+				v.Row().Width(86).Shrink(0).Items(v.Center).Children(func() {
+					renderMetaTip(fmt.Sprintf("lister-row-up-%d", mrCopy.ID), gitlab.FormatRelativeTime(mrCopy.UpdatedAt, now), gitlab.FormatDateTime(mrCopy.UpdatedAt), theme.InkMuted, false)
+				})
 				if isMerged {
 					dur := gitlab.FormatMergeDuration(mrCopy.CreatedAt, mrCopy.MergedAt)
 					if dur == "" {
@@ -431,9 +437,9 @@ func (m *model) renderListerTableView(st *workbench.GitLabListerState) {
 					v.Text(dur).FontSize(11).Muted().Width(78).Shrink(0)
 				}
 				v.Row().Width(54).Shrink(0).Items(v.Center).Gap(3).Children(func() {
-					v.Text(fmt.Sprintf("%d", mrCopy.UserNotesCount)).FontSize(12).Muted()
+					renderMetaTip(fmt.Sprintf("lister-row-notes-%d", mrCopy.ID), fmt.Sprintf("%d", mrCopy.UserNotesCount), fmt.Sprintf("%d 条评论", mrCopy.UserNotesCount), theme.InkMuted, false)
 					if !mrCopy.BlockingDiscussionsResolved {
-						v.Text("!").FontSize(12).Bold().Color(theme.WarnPanelBorder)
+						renderMetaTip(fmt.Sprintf("lister-row-disc-%d", mrCopy.ID), "!", "有未解决的评论", theme.WarnPanelBorder, true)
 					}
 				})
 			})

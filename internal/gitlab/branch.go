@@ -411,6 +411,24 @@ func MRStateText(state string) string {
 	}
 }
 
+// PipelineStatusDisplay formats a GitLab pipeline status with a compact indicator symbol.
+func PipelineStatusDisplay(status string) string {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "success":
+		return "✓ passed"
+	case "running":
+		return "▶ running"
+	case "failed":
+		return "✕ failed"
+	case "pending":
+		return "◷ pending"
+	case "canceled":
+		return "⊘ canceled"
+	default:
+		return status
+	}
+}
+
 // DedupeStrings preserves first-seen order while removing empty and duplicate strings.
 func DedupeStrings(items []string) []string {
 	var out []string

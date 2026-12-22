@@ -117,6 +117,50 @@ func (st *mockState) serveGitLab(w http.ResponseWriter, req *http.Request) {
 	switch {
 	case p == "/api/v4/user":
 		_ = json.NewEncoder(w).Encode(map[string]any{"id": 1, "name": "林舟", "username": "linzhou"})
+	case p == "/api/v4/projects":
+		search := strings.ToLower(strings.TrimSpace(q.Get("search")))
+		all := []map[string]any{
+			{"id": 7, "name": "demo-core", "path": "demo-core", "path_with_namespace": "demo-group/demo-core"},
+			{"id": 12, "name": "demo-web", "path": "demo-web", "path_with_namespace": "demo-group/demo-web"},
+		}
+		var out []map[string]any
+		for _, item := range all {
+			if search == "" || strings.Contains(item["path"].(string), search) || strings.Contains(item["name"].(string), search) {
+				out = append(out, item)
+			}
+		}
+		if out == nil {
+			out = []map[string]any{}
+		}
+		_ = json.NewEncoder(w).Encode(out)
+	case strings.Contains(p, "/merge_requests/") && strings.HasSuffix(p, "/pipelines"):
+		segs := strings.Split(p, "/")
+		iid := 0
+		for i := 0; i < len(segs)-1; i++ {
+			if segs[i] == "merge_requests" {
+				iid, _ = strconv.Atoi(segs[i+1])
+				break
+			}
+		}
+		pipe := gitlab.Pipeline{
+			ID:        700,
+			IID:       10,
+			Status:    "success",
+			Source:    "merge_request_event",
+			WebURL:    "https://gitlab.example.org/demo-group/demo-core/-/pipelines/700",
+			CreatedAt: "2026-12-20T10:35:00Z",
+			UpdatedAt: "2026-12-20T10:42:00Z",
+		}
+		if iid == 101 {
+			pipe.ID = 701
+			pipe.Status = "success"
+			pipe.WebURL = "https://gitlab.example.org/demo-group/demo-core/-/pipelines/701"
+		} else if iid == 105 {
+			pipe.ID = 702
+			pipe.Status = "failed"
+			pipe.WebURL = "https://gitlab.example.org/demo-group/demo-core/-/pipelines/702"
+		}
+		_ = json.NewEncoder(w).Encode([]gitlab.Pipeline{pipe})
 	case strings.HasSuffix(p, "/merge_requests"):
 		all := syntheticMRs()
 		var out []gitlab.MergeRequest

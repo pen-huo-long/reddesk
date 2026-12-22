@@ -46,6 +46,14 @@ func (f *fakeGitLabReader) BranchPipelines(context.Context, gitlab.ParsedBranch)
 	return f.pipes, nil
 }
 
+func (f *fakeGitLabReader) MergeRequestLatestPipeline(context.Context, int, int) (*gitlab.Pipeline, error) {
+	if len(f.pipes) == 0 {
+		return nil, nil
+	}
+	p := f.pipes[0]
+	return &p, nil
+}
+
 func (f *fakeGitLabReader) CustomTestJobs(context.Context, []string) ([]gitlab.TestJob, error) {
 	return f.tests, nil
 }
@@ -74,7 +82,7 @@ func TestLoadTabGitLabAndLister(t *testing.T) {
 	fake := &fakeGitLabReader{
 		branchMRs: map[string][]gitlab.MergeRequest{
 			"feature/demo-1": {
-				{ID: 101, State: "opened", SourceBranch: "feature/demo-1", Title: "MR 1", WebURL: "https://gitlab.example.org/mr/101"},
+				{ID: 101, IID: 11, ProjectID: 7, State: "opened", SourceBranch: "feature/demo-1", Title: "MR 1", WebURL: "https://gitlab.example.org/mr/101"},
 			},
 		},
 		issueMRs: map[int][]gitlab.MergeRequest{
@@ -108,8 +116,8 @@ func TestLoadTabGitLabAndLister(t *testing.T) {
 	if len(tab.GitLabAllMRs) != 1 || tab.GitLabAllMRs[0].ID != 101 {
 		t.Fatalf("unexpected tab MRs: %+v", tab.GitLabAllMRs)
 	}
-	if len(tab.GitLabPipelines) != 1 || tab.GitLabPipelines[0].ID != 50 {
-		t.Fatalf("unexpected pipelines: %+v", tab.GitLabPipelines)
+	if tab.GitLabAllMRs[0].HeadPipeline == nil || tab.GitLabAllMRs[0].HeadPipeline.ID != 50 {
+		t.Fatalf("expected head pipeline 50 on MR, got %+v", tab.GitLabAllMRs[0].HeadPipeline)
 	}
 
 	// Open lister -> fetches both #1 and #2, defaults to opened

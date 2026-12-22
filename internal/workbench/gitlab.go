@@ -24,6 +24,7 @@ type gitlabReader interface {
 	BranchMergeRequests(context.Context, gitlab.ParsedBranch) ([]gitlab.MergeRequest, error)
 	IssueMergeRequests(context.Context, int) ([]gitlab.MergeRequest, error)
 	BranchPipelines(context.Context, gitlab.ParsedBranch) ([]gitlab.Pipeline, error)
+	MergeRequestLatestPipeline(context.Context, int, int) (*gitlab.Pipeline, error)
 	CustomTestJobs(context.Context, []string) ([]gitlab.TestJob, error)
 }
 
@@ -274,7 +275,6 @@ func clearTabGitLab(t *Tab) {
 	t.GitLabPrimaryMR = nil
 	t.GitLabAllMRs = nil
 	t.GitLabTests = nil
-	t.GitLabPipelines = nil
 	t.GitLabLoading = false
 	t.GitLabErr = ""
 	t.GitLabVer++
@@ -370,8 +370,68 @@ func (m *Model) LoadTabGitLab(t *Tab) {
 		gitlab.SortMRsByTime(allMRs, "created_at", true)
 
 		var tests []gitlab.TestJob
-		var pipes []gitlab.Pipeline
 		if ctx.Err() == nil {
+			// 为每条尚未携带 head_pipeline 的 MR 补齐最新流水线状态
+			pipeByMR := make(map[int]*gitlab.Pipeline, len(allMRs))
+			var pmu sync.Mutex
+			var pwg sync.WaitGroup
+			for _, mr := range allMRs {
+				if mr.HeadPipeline != nil || mr.ID <= 0 {
+					continue
+				}
+				mrCopy := mr
+				pwg.Add(1)
+				go func() {
+					defer pwg.Done()
+					select {
+					case sem <- struct{}{}:
+						defer func() { <-sem }()
+					case <-ctx.Done():
+						return
+					}
+					var latest *gitlab.Pipeline
+					if mrCopy.ProjectID > 0 && mrCopy.IID > 0 {
+						if p, err := client.MergeRequestLatestPipeline(ctx, mrCopy.ProjectID, mrCopy.IID); err == nil {
+							latest = p
+						}
+					}
+					if latest == nil && mrCopy.SourceBranch != "" {
+						parsed := gitlab.ParseBranch(mrCopy.SourceBranch, cfg.ProjectAliases)
+						if ps, err := client.BranchPipelines(ctx, parsed); err == nil && len(ps) > 0 {
+							p := ps[0]
+							latest = &p
+						}
+					}
+					if latest != nil {
+						pmu.Lock()
+						pipeByMR[mrCopy.ID] = latest
+						pmu.Unlock()
+					}
+				}()
+			}
+			pwg.Wait()
+			if len(pipeByMR) > 0 {
+				for i := range allMRs {
+					if p, ok := pipeByMR[allMRs[i].ID]; ok {
+						allMRs[i].HeadPipeline = p
+					}
+				}
+				for br, list := range branchMRs {
+					for i := range list {
+						if p, ok := pipeByMR[list[i].ID]; ok {
+							list[i].HeadPipeline = p
+						}
+					}
+					branchMRs[br] = list
+				}
+				for br, pmr := range primaryMR {
+					if p, ok := pipeByMR[pmr.ID]; ok {
+						pmr.HeadPipeline = p
+						primaryMR[br] = pmr
+					}
+				}
+			}
+
 			if strings.TrimSpace(cfg.CustomTestURL) != "" {
 				jobs, err := client.CustomTestJobs(ctx, branches)
 				if err != nil {
@@ -384,54 +444,11 @@ func (m *Model) LoadTabGitLab(t *Tab) {
 						return ti.Before(tj)
 					})
 				}
-			} else {
-				pipeMap := make(map[int]gitlab.Pipeline)
-				var pmu sync.Mutex
-				var pwg sync.WaitGroup
-				seenRef := make(map[string]bool)
-				for _, br := range branches {
-					parsed := gitlab.ParseBranch(br, cfg.ProjectAliases)
-					key := parsed.ProjectID + "|" + parsed.BranchName
-					if seenRef[key] {
-						continue
-					}
-					seenRef[key] = true
-					pwg.Add(1)
-					go func(p gitlab.ParsedBranch) {
-						defer pwg.Done()
-						select {
-						case sem <- struct{}{}:
-							defer func() { <-sem }()
-						case <-ctx.Done():
-							return
-						}
-						ps, err := client.BranchPipelines(ctx, p)
-						if err != nil {
-							return
-						}
-						pmu.Lock()
-						for _, item := range ps {
-							if item.ID > 0 {
-								pipeMap[item.ID] = item
-							}
-						}
-						pmu.Unlock()
-					}(parsed)
-				}
-				pwg.Wait()
-				for _, p := range pipeMap {
-					pipes = append(pipes, p)
-				}
-				sort.SliceStable(pipes, func(i, j int) bool {
-					ti, _ := time.Parse(time.RFC3339, pipes[i].CreatedAt)
-					tj, _ := time.Parse(time.RFC3339, pipes[j].CreatedAt)
-					return ti.After(tj)
-				})
 			}
 		}
 
 		errText := ""
-		if len(errs) > 0 && len(allMRs) == 0 && len(tests) == 0 && len(pipes) == 0 {
+		if len(errs) > 0 && len(allMRs) == 0 && len(tests) == 0 {
 			errText = errs[0]
 		}
 		post(func() {
@@ -444,7 +461,6 @@ func (m *Model) LoadTabGitLab(t *Tab) {
 			t.GitLabPrimaryMR = primaryMR
 			t.GitLabAllMRs = allMRs
 			t.GitLabTests = tests
-			t.GitLabPipelines = pipes
 			t.GitLabVer++
 		})
 	}()
@@ -584,6 +600,54 @@ func (m *Model) OpenGitLabLister(issue r.Issue, forceRefresh bool) {
 			stats[mr.State]++
 		}
 		gitlab.SortMRsByTime(allMRs, "updated_at", false)
+		// 为最多前 20 条 opened 且缺少 head_pipeline 的 MR 补齐最新流水线状态
+		if authCode == 0 && ctx.Err() == nil {
+			pipeByMR := make(map[int]*gitlab.Pipeline)
+			var pmu sync.Mutex
+			var pwg sync.WaitGroup
+			limit := 0
+			for _, mr := range allMRs {
+				if mr.State != "opened" || mr.HeadPipeline != nil || mr.ID <= 0 || mr.ProjectID <= 0 || mr.IID <= 0 {
+					continue
+				}
+				if limit >= 20 {
+					break
+				}
+				limit++
+				mrCopy := mr
+				pwg.Add(1)
+				go func() {
+					defer pwg.Done()
+					select {
+					case sem <- struct{}{}:
+						defer func() { <-sem }()
+					case <-ctx.Done():
+						return
+					}
+					if p, err := client.MergeRequestLatestPipeline(ctx, mrCopy.ProjectID, mrCopy.IID); err == nil && p != nil {
+						pmu.Lock()
+						pipeByMR[mrCopy.ID] = p
+						pmu.Unlock()
+					}
+				}()
+			}
+			pwg.Wait()
+			if len(pipeByMR) > 0 {
+				for i := range allMRs {
+					if p, ok := pipeByMR[allMRs[i].ID]; ok {
+						allMRs[i].HeadPipeline = p
+					}
+				}
+				for issueID, list := range mrsByIssue {
+					for i := range list {
+						if p, ok := pipeByMR[list[i].ID]; ok {
+							list[i].HeadPipeline = p
+						}
+					}
+					mrsByIssue[issueID] = list
+				}
+			}
+		}
 		now := time.Now()
 
 		post(func() {

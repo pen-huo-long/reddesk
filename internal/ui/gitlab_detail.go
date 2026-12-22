@@ -61,6 +61,45 @@ func renderMRBadge(text, state string) {
 	})
 }
 
+func renderMetaTip(key, text, tip string, color gfx.Color, bold bool) {
+	v.Key(key)
+	id := v.ID()
+	box := v.Row().Shrink(0).Items(v.Center).PadX(4).PadY(1).Radius(4)
+	box = box.HitWith(id, key, gfx.HitOptions{Role: gfx.RoleGroup, SkipFocus: true, SkipTab: true})
+	if tip != "" {
+		box = box.Tooltip(tip)
+	}
+	box.Children(func() {
+		t := v.Text(text).FontSize(11).Color(color)
+		if bold {
+			t = t.Bold()
+		}
+	})
+}
+
+func (m *model) renderMRPipelineBadge(key string, mr gitlab.MergeRequest) {
+	if mr.HeadPipeline == nil || strings.TrimSpace(mr.HeadPipeline.Status) == "" {
+		return
+	}
+	p := mr.HeadPipeline
+	bg, fg := mrStateColors(p.Status)
+	label := gitlab.PipelineStatusDisplay(p.Status)
+	tip := fmt.Sprintf("最新流水线 #%d (%s)", p.ID, p.Status)
+	if p.WebURL != "" {
+		tip += " — 点击在浏览器查看"
+	}
+	btn := components.Hand(
+		v.ButtonBase(key).Background(bg).Radius(9).PadX(7).PadY(1).Shrink(0).Border(1, components.TransparentSlot).Tooltip(tip),
+	).Hover(v.Look{}.Background(theme.Blue).Border(theme.Accent)).
+		Pressed(v.Look{}.Background(theme.BlueHover).Border(theme.Accent)).
+		Children(func() {
+			v.Text(label).FontSize(11).Bold().Color(fg)
+		})
+	if btn.Clicked() && p.WebURL != "" {
+		m.openExternal(p.WebURL)
+	}
+}
+
 func (m *model) copyBranchWithFeedback(branch, label string) {
 	copied := m.copiedBranch == branch && time.Now().Before(m.copiedUntil)
 	icon := glCopyIcon
@@ -97,6 +136,13 @@ func (m *model) copyBranchWithFeedback(branch, label string) {
 	}
 }
 
+func branchLinkTooltip(br string, mr gitlab.MergeRequest) string {
+	if strings.TrimSpace(mr.Title) != "" {
+		return fmt.Sprintf("%s\n%s — 点击在浏览器打开 MR", mr.Title, br)
+	}
+	return "点击在浏览器打开 MR：" + br
+}
+
 func (m *model) renderBranchFieldValue(tab *workbench.Tab, raw any) {
 	s := strings.TrimSpace(value(raw))
 	if s == "" || s == "—" {
@@ -115,20 +161,28 @@ func (m *model) renderBranchFieldValue(tab *workbench.Tab, raw any) {
 			v.Row().FillWidth().Items(v.Center).Gap(6).Children(func() {
 				if hasMR {
 					renderMRBadge(gitlab.MRStateText(mr.State), mr.State)
-					linkBtn := components.Hand(components.LabelButton(br, "打开分支 MR "+br).Ghost().Height(24).PadX(4))
+					linkBtn := components.Hand(
+						v.ButtonBase("打开分支 MR "+br).Height(24).PadX(7).Radius(5).
+							Background(theme.White).Border(1, theme.Border).Tooltip(branchLinkTooltip(br, mr)),
+					).Hover(v.Look{}.Background(theme.Blue).Border(theme.Accent)).
+						Pressed(v.Look{}.Background(theme.BlueHover).Border(theme.Accent)).
+						Children(func() {
+							v.Text(br).FontSize(13).Bold().Color(theme.Accent).Ellipsis()
+						})
 					if linkBtn.Clicked() && mr.WebURL != "" {
 						m.openExternal(mr.WebURL)
 					}
 					m.copyBranchWithFeedback(br, "复制分支 "+br)
-					ts := mr.MergedAt
-					if ts == "" {
-						ts = mr.UpdatedAt
+					m.renderMRPipelineBadge(fmt.Sprintf("打开分支流水线 %d-%d", tab.Issue.ID, mr.ID), mr)
+					ts, tsTip := mr.UpdatedAt, "更新时间"
+					if mr.MergedAt != "" {
+						ts, tsTip = mr.MergedAt, "合并时间"
 					}
 					if ts != "" {
-						v.Text("(" + gitlab.FormatDateTime(ts) + ")").FontSize(11).Muted().Shrink(0)
+						renderMetaTip(fmt.Sprintf("br-field-ts-%d-%d", tab.Issue.ID, idx), "("+gitlab.FormatDateTime(ts)+")", tsTip, theme.InkMuted, false)
 					}
 				} else {
-					v.Text(br).FontSize(13).Ellipsis()
+					renderMetaTip(fmt.Sprintf("br-field-plain-%d-%d", tab.Issue.ID, idx), br, "未找到关联 MR，点击右侧图标可复制分支名", theme.Text, false)
 					m.copyBranchWithFeedback(br, "复制分支 "+br)
 				}
 			})
@@ -156,17 +210,25 @@ func (m *model) renderBranchChipStrip(keyPrefix, text string, tab *workbench.Tab
 			v.Key(fmt.Sprintf("%s-br-%d", keyPrefix, idx))
 			v.Row().Background(theme.Faint).Border(1, theme.Border).Radius(6).PadX(6).PadY(2).Items(v.Center).Gap(5).Children(func() {
 				renderMRBadge(gitlab.MRStateText(mr.State), mr.State)
-				btn := components.Hand(components.LabelButton(br, "打开 MR "+br).Ghost().Height(20).PadX(2))
+				btn := components.Hand(
+					v.ButtonBase("打开 MR "+br).Height(22).PadX(6).Radius(4).
+						Background(theme.White).Border(1, components.TransparentSlot).Tooltip(branchLinkTooltip(br, mr)),
+				).Hover(v.Look{}.Background(theme.Blue).Border(theme.Accent)).
+					Pressed(v.Look{}.Background(theme.BlueHover).Border(theme.Accent)).
+					Children(func() {
+						v.Text(br).FontSize(12).Bold().Color(theme.Accent).Ellipsis()
+					})
 				if btn.Clicked() && mr.WebURL != "" {
 					m.openExternal(mr.WebURL)
 				}
 				m.copyBranchWithFeedback(br, fmt.Sprintf("复制 %s-%s", keyPrefix, br))
-				ts := mr.MergedAt
-				if ts == "" {
-					ts = mr.UpdatedAt
+				m.renderMRPipelineBadge(fmt.Sprintf("打开芯片流水线 %s-%d", keyPrefix, mr.ID), mr)
+				ts, tsTip := mr.UpdatedAt, "更新时间"
+				if mr.MergedAt != "" {
+					ts, tsTip = mr.MergedAt, "合并时间"
 				}
 				if ts != "" {
-					v.Text(gitlab.FormatDateTime(ts)).FontSize(10).Muted().Shrink(0)
+					renderMetaTip(fmt.Sprintf("%s-br-ts-%d", keyPrefix, idx), gitlab.FormatDateTime(ts), tsTip, theme.InkMuted, false)
 				}
 			})
 		}
@@ -236,8 +298,8 @@ func (m *model) gitlabMRsSection(state *tabViewState, tab *workbench.Tab) {
 					titleText += " — " + mrCopy.Title
 				}
 				openBtn := components.Hoverable(
-					v.ButtonBase("打开 MR "+mrCopy.SourceBranch).Basis(0).Grow(1).Radius(4).PadX(4).PadY(2).Tooltip(mrCopy.Title),
-					theme.Hover, theme.Press,
+					v.ButtonBase("打开 MR "+mrCopy.SourceBranch).Basis(0).Grow(1).Radius(4).PadX(4).PadY(2).Tooltip(branchLinkTooltip(mrCopy.SourceBranch, mrCopy)),
+					theme.Blue, theme.BlueHover,
 				).Children(func() {
 					v.Row().FillWidth().Items(v.Center).Gap(4).Children(func() {
 						if mrCopy.Draft {
@@ -250,35 +312,36 @@ func (m *model) gitlabMRsSection(state *tabViewState, tab *workbench.Tab) {
 					m.openExternal(mrCopy.WebURL)
 				}
 				m.copyBranchWithFeedback(mrCopy.SourceBranch, fmt.Sprintf("复制关联分支 %d", mrCopy.ID))
+				m.renderMRPipelineBadge(fmt.Sprintf("打开 MR 流水线 %d", mrCopy.ID), mrCopy)
 				if mrCopy.Author.Name != "" {
-					v.Text(mrCopy.Author.Name).FontSize(11).Muted().Shrink(0)
+					renderMetaTip(fmt.Sprintf("mr-author-%d", mrCopy.ID), mrCopy.Author.Name, "作者", theme.InkMuted, false)
 				}
 				assignee := mrCopy.AssigneeNames()
 				if assignee == "" {
 					assignee = "未指派"
 				}
-				v.Text("指派:" + assignee).FontSize(11).Muted().Shrink(0)
+				renderMetaTip(fmt.Sprintf("mr-assignee-%d", mrCopy.ID), assignee, "指派", theme.InkMuted, false)
 				reviewer := mrCopy.ReviewerNames()
 				if reviewer == "" {
 					reviewer = "无审阅者"
 				}
-				v.Text("审:" + reviewer).FontSize(11).Muted().Shrink(0)
+				renderMetaTip(fmt.Sprintf("mr-reviewer-%d", mrCopy.ID), reviewer, "审阅者", theme.InkMuted, false)
 				if mrCopy.UserNotesCount > 0 {
-					v.Text(fmt.Sprintf("%d评", mrCopy.UserNotesCount)).FontSize(11).Muted().Shrink(0)
+					renderMetaTip(fmt.Sprintf("mr-notes-%d", mrCopy.ID), fmt.Sprintf("%d", mrCopy.UserNotesCount), fmt.Sprintf("%d 条评论", mrCopy.UserNotesCount), theme.InkMuted, false)
 				} else {
-					v.Text("-").FontSize(11).Muted().Shrink(0)
+					renderMetaTip(fmt.Sprintf("mr-notes-%d", mrCopy.ID), "-", "暂无评论", theme.InkMuted, false)
 				}
 				if mrCopy.BlockingDiscussionsResolved {
-					v.Text("✓").FontSize(12).Bold().Color(theme.Success).Shrink(0)
+					renderMetaTip(fmt.Sprintf("mr-disc-%d", mrCopy.ID), "✓", "所有评论已解决", theme.Success, true)
 				} else {
-					v.Text("!").FontSize(12).Bold().Color(theme.WarnPanelBorder).Shrink(0)
+					renderMetaTip(fmt.Sprintf("mr-disc-%d", mrCopy.ID), "!", "有待解决的评论", theme.WarnPanelBorder, true)
 				}
-				ts := mrCopy.UpdatedAt
-				if ts == "" {
-					ts = mrCopy.MergedAt
+				ts, tsTip := mrCopy.UpdatedAt, "更新时间"
+				if ts == "" && mrCopy.MergedAt != "" {
+					ts, tsTip = mrCopy.MergedAt, "合并时间"
 				}
 				if ts != "" {
-					v.Text(gitlab.FormatDateTime(ts)).FontSize(11).Muted().Shrink(0)
+					renderMetaTip(fmt.Sprintf("mr-time-%d", mrCopy.ID), gitlab.FormatDateTime(ts), tsTip, theme.InkMuted, false)
 				}
 			})
 		}
@@ -286,94 +349,25 @@ func (m *model) gitlabMRsSection(state *tabViewState, tab *workbench.Tab) {
 }
 
 func (m *model) gitlabTestsSection(state *tabViewState, tab *workbench.Tab) {
-	if tab == nil || tab.Issue.ID <= 0 {
-		return
-	}
-	hasTests := len(tab.GitLabTests) > 0
-	hasPipes := len(tab.GitLabPipelines) > 0
-	if !hasTests && !hasPipes {
+	if tab == nil || tab.Issue.ID <= 0 || len(tab.GitLabTests) == 0 {
 		return
 	}
 	v.Column().FillWidth().Background(theme.Faint).Radius(9).Pad(12).Gap(6).Children(func() {
-		if hasTests {
-			components.Row(func() {
-				arrow := "▸"
-				if state.testsOpen {
-					arrow = "▾"
-				}
-				if components.Hand(components.LabelButton(fmt.Sprintf("%s 相关的测试 (%d)", arrow, len(tab.GitLabTests)), "切换相关的测试").Ghost().Height(28).PadX(4)).Clicked() {
-					state.testsOpen = !state.testsOpen
-				}
-				counts := map[string]int{}
-				for _, t := range tab.GitLabTests {
-					counts[t.Status]++
-				}
-				for _, st := range []string{"running", "success", "failed", "pending"} {
-					if counts[st] > 0 {
-						renderMRBadge(fmt.Sprintf("%s %d", strings.ToUpper(st[:1])+st[1:], counts[st]), st)
-					}
-				}
-				v.Spacer()
-			})
-			if !state.testsOpen {
-				return
-			}
-			prefix := strings.TrimSpace(m.GitLabConfig.CustomTestPipelinePrefix)
-			for idx, job := range tab.GitLabTests {
-				v.Key(fmt.Sprintf("gl-test-%d-%d", job.ID, idx))
-				j := job
-				v.Row().FillWidth().Background(theme.White).Radius(6).PadX(10).PadY(6).Items(v.Center).Gap(8).Children(func() {
-					statusLabel := j.Status
-					if len(statusLabel) > 0 {
-						statusLabel = strings.ToUpper(statusLabel[:1]) + statusLabel[1:]
-					}
-					renderMRBadge(statusLabel, j.Status)
-					resText := "资源组：" + j.FormatResources()
-					targetURL := ""
-					if prefix != "" && j.GitLabPipelineID > 0 {
-						targetURL = fmt.Sprintf("%s%d", prefix, j.GitLabPipelineID)
-					}
-					if targetURL != "" {
-						btn := components.Hoverable(
-							v.ButtonBase(fmt.Sprintf("打开测试流水线 %d", j.GitLabPipelineID)).Basis(0).Grow(1).Radius(4).PadX(4).PadY(2),
-							theme.Hover, theme.Press,
-						).Children(func() {
-							v.Text(resText).FontSize(13).Color(theme.Accent).Ellipsis()
-						})
-						if btn.Clicked() {
-							m.openExternal(targetURL)
-						}
-					} else {
-						v.Text(resText).FontSize(13).Ellipsis().Basis(0).Grow(1)
-					}
-					v.Text(j.FormatExtraInfo()).FontSize(11).Muted().Shrink(0)
-					if u := j.UserDisplay(); u != "" {
-						v.Text(u).FontSize(11).Muted().Shrink(0)
-					}
-					if j.CreationTime != "" {
-						v.Text(gitlab.FormatDateTime(j.CreationTime)).FontSize(11).Muted().Shrink(0)
-					}
-				})
-			}
-			return
-		}
-
-		// Standard GitLab Pipelines fallback
 		components.Row(func() {
 			arrow := "▸"
 			if state.testsOpen {
 				arrow = "▾"
 			}
-			if components.Hand(components.LabelButton(fmt.Sprintf("%s 相关的流水线 (%d)", arrow, len(tab.GitLabPipelines)), "切换相关的流水线").Ghost().Height(28).PadX(4)).Clicked() {
+			if components.Hand(components.LabelButton(fmt.Sprintf("%s 相关的测试 (%d)", arrow, len(tab.GitLabTests)), "切换相关的测试").Ghost().Height(28).PadX(4)).Clicked() {
 				state.testsOpen = !state.testsOpen
 			}
 			counts := map[string]int{}
-			for _, p := range tab.GitLabPipelines {
-				counts[p.Status]++
+			for _, t := range tab.GitLabTests {
+				counts[t.Status]++
 			}
-			for _, st := range []string{"running", "success", "failed", "pending", "canceled"} {
+			for _, st := range []string{"running", "success", "failed", "pending"} {
 				if counts[st] > 0 {
-					renderMRBadge(fmt.Sprintf("%s %d", st, counts[st]), st)
+					renderMRBadge(fmt.Sprintf("%s %d", strings.ToUpper(st[:1])+st[1:], counts[st]), st)
 				}
 			}
 			v.Spacer()
@@ -381,30 +375,40 @@ func (m *model) gitlabTestsSection(state *tabViewState, tab *workbench.Tab) {
 		if !state.testsOpen {
 			return
 		}
-		for idx, p := range tab.GitLabPipelines {
-			v.Key(fmt.Sprintf("gl-pipe-%d-%d", p.ID, idx))
-			pipe := p
+		prefix := strings.TrimSpace(m.GitLabConfig.CustomTestPipelinePrefix)
+		for idx, job := range tab.GitLabTests {
+			v.Key(fmt.Sprintf("gl-test-%d-%d", job.ID, idx))
+			j := job
 			v.Row().FillWidth().Background(theme.White).Radius(6).PadX(10).PadY(6).Items(v.Center).Gap(8).Children(func() {
-				renderMRBadge(pipe.Status, pipe.Status)
-				label := fmt.Sprintf("#%d  %s", pipe.ID, pipe.Ref)
-				btn := components.Hoverable(
-					v.ButtonBase(fmt.Sprintf("打开流水线 %d", pipe.ID)).Basis(0).Grow(1).Radius(4).PadX(4).PadY(2),
-					theme.Hover, theme.Press,
-				).Children(func() {
-					v.Text(label).FontSize(13).Color(theme.Accent).Ellipsis()
-				})
-				if btn.Clicked() && pipe.WebURL != "" {
-					m.openExternal(pipe.WebURL)
+				statusLabel := j.Status
+				if len(statusLabel) > 0 {
+					statusLabel = strings.ToUpper(statusLabel[:1]) + statusLabel[1:]
 				}
-				if pipe.Source != "" {
-					v.Text(pipe.Source).FontSize(11).Muted().Shrink(0)
+				renderMRBadge(statusLabel, j.Status)
+				resText := "资源组：" + j.FormatResources()
+				targetURL := ""
+				if prefix != "" && j.GitLabPipelineID > 0 {
+					targetURL = fmt.Sprintf("%s%d", prefix, j.GitLabPipelineID)
 				}
-				ts := pipe.UpdatedAt
-				if ts == "" {
-					ts = pipe.CreatedAt
+				if targetURL != "" {
+					btn := components.Hoverable(
+						v.ButtonBase(fmt.Sprintf("打开测试流水线 %d", j.GitLabPipelineID)).Basis(0).Grow(1).Radius(4).PadX(4).PadY(2),
+						theme.Hover, theme.Press,
+					).Children(func() {
+						v.Text(resText).FontSize(13).Color(theme.Accent).Ellipsis()
+					})
+					if btn.Clicked() {
+						m.openExternal(targetURL)
+					}
+				} else {
+					v.Text(resText).FontSize(13).Ellipsis().Basis(0).Grow(1)
 				}
-				if ts != "" {
-					v.Text(gitlab.FormatDateTime(ts)).FontSize(11).Muted().Shrink(0)
+				renderMetaTip(fmt.Sprintf("gl-test-extra-%d", j.ID), j.FormatExtraInfo(), "其他信息", theme.InkMuted, false)
+				if u := j.UserDisplay(); u != "" {
+					renderMetaTip(fmt.Sprintf("gl-test-user-%d", j.ID), u, "用户", theme.InkMuted, false)
+				}
+				if j.CreationTime != "" {
+					renderMetaTip(fmt.Sprintf("gl-test-ts-%d", j.ID), gitlab.FormatDateTime(j.CreationTime), "创建时间", theme.InkMuted, false)
 				}
 			})
 		}

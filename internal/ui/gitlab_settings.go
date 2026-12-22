@@ -76,7 +76,7 @@ func (m *model) parseGitLabEditConfig() (gitlab.Config, error) {
 func (m *model) gitlabSettingsView() {
 	m.syncGitLabEditBuffer()
 	v.Scroll().MaxHeight(470).FillWidth().AlwaysScrollbars().PadRight(8).Children(func() {
-		v.Column().FillWidth().Gap(10).PadTop(4).Children(func() {
+		v.Column().FillWidth().Gap(12).PadTop(4).Children(func() {
 			if !m.Connected() {
 				components.Small("提示：连接 Redmine 后，GitLab 配置将按当前账号隔离保存。")
 			}
@@ -123,29 +123,16 @@ func (m *model) gitlabSettingsView() {
 				})
 			})
 
-			v.Row().FillWidth().Gap(10).Children(func() {
-				v.Column().Basis(0).Grow(1).Gap(4).Children(func() {
-					v.Text("默认项目 ID 或路径").FontSize(13).Bold()
-					v.Key("gl-default-proj")
-					v.TextField(&m.glEditDefaultProj, "GitLab 默认项目", "如 7 或 group/project").FillWidth()
-				})
-				v.Column().Basis(0).Grow(1).Gap(4).Children(func() {
-					v.Text("分支前缀（逗号分隔）").FontSize(13).Bold()
-					v.Key("gl-prefixes")
-					v.TextField(&m.glEditPrefixes, "分支前缀", "hotfix,feature").FillWidth()
-				})
-			})
-
 			v.Column().FillWidth().Gap(4).Children(func() {
-				v.Text("项目别名映射（可选，每行一条：别名=项目ID或路径）").FontSize(13).Bold()
-				v.Key("gl-aliases")
-				v.TextArea(&m.glEditAliasesText, "项目别名映射", "demo-core=7\ndemo-web=group/demo-web").FillWidth().Height(74)
-				components.Small("用于解析形如 demo-core:feature/1234 的跨仓分支引用。")
+				v.Text("默认项目").FontSize(13).Bold()
+				v.Key("gl-default-proj")
+				v.TextField(&m.glEditDefaultProj, "GitLab 默认项目", "项目名、路径或 ID（如 demo-core、group/repo 或 7）").FillWidth()
+				components.Small("支持直接填项目名自动识别；跨仓分支（如 repo:feature/xxx）也会自动匹配。")
 			})
 
-			advLabel := "▸ 高级设置（自定义 MR / 测试接口，可选）"
+			advLabel := "▸ 高级设置（分支规则、项目映射与自定义接口，可选）"
 			if m.glEditAdvancedOpen {
-				advLabel = "▾ 高级设置（自定义 MR / 测试接口，可选）"
+				advLabel = "▾ 高级设置（分支规则、项目映射与自定义接口，可选）"
 			}
 			if components.Hand(components.LabelButton(advLabel, "切换 GitLab 高级设置").Ghost().Height(28).PadX(4)).Clicked() {
 				m.glEditAdvancedOpen = !m.glEditAdvancedOpen
@@ -153,7 +140,19 @@ func (m *model) gitlabSettingsView() {
 
 			if m.glEditAdvancedOpen {
 				v.Column().FillWidth().Background(theme.Faint).Radius(8).Pad(12).Gap(10).Children(func() {
-					components.Small("仅在需要对接自定义聚合 MR 接口或自动化测试任务接口时填写；自定义测试接口为只读 GET 且不发送任何凭据。")
+					v.Column().FillWidth().Gap(4).Children(func() {
+						v.Text("分支前缀（逗号分隔）").FontSize(12).Bold()
+						v.Key("gl-prefixes")
+						v.TextField(&m.glEditPrefixes, "分支前缀", "hotfix,feature").FillWidth()
+					})
+					v.Column().FillWidth().Gap(4).Children(func() {
+						v.Text("项目别名映射（可选，每行一条：别名=项目ID或路径）").FontSize(12).Bold()
+						v.Key("gl-aliases")
+						v.TextArea(&m.glEditAliasesText, "项目别名映射", "demo-core=7\ndemo-web=group/demo-web").FillWidth().Height(74)
+						components.Small("一般无需填写；仅当跨仓别名无法通过项目名自动匹配或存在同名仓库时使用。")
+					})
+					v.Divider()
+					components.Small("以下自定义接口仅在需要对接额外聚合 MR / 自动化测试服务时填写；自定义测试接口为只读 GET 且不发送任何凭据。")
 					v.Column().FillWidth().Gap(4).Children(func() {
 						v.Text("自定义 MR 查询接口（HTTPS，可选）").FontSize(12).Bold()
 						v.Key("gl-custom-mr")

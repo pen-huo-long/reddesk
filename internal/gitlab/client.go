@@ -11,7 +11,9 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -70,6 +72,7 @@ type MergeRequest struct {
 	Reviewers                   []UserRef `json:"reviewers"`
 	UserNotesCount              int       `json:"user_notes_count"`
 	BlockingDiscussionsResolved bool      `json:"blocking_discussions_resolved"`
+	HeadPipeline                *Pipeline `json:"head_pipeline,omitempty"`
 	References                  struct {
 		Full string `json:"full"`
 	} `json:"references"`
@@ -217,12 +220,15 @@ func (j TestJob) UserDisplay() string {
 
 // Client executes read-only requests against one GitLab instance and optional custom endpoints.
 type Client struct {
-	cfg           Config
-	base          *url.URL
-	customMRURL   *url.URL
-	customTestURL *url.URL
-	token         string
-	http          *http.Client
+	cfg                  Config
+	base                 *url.URL
+	customMRURL          *url.URL
+	customTestURL        *url.URL
+	token                string
+	http                 *http.Client
+	projMu               sync.Mutex
+	resolvedProjects     map[string]string
+	resolvedProjectPaths map[string]string
 }
 
 func parseHTTPSURL(raw, field string) (*url.URL, error) {
@@ -282,6 +288,8 @@ func New(cfg Config, token string) (*Client, error) {
 			Timeout:       15 * time.Second,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
+		resolvedProjects:     make(map[string]string),
+		resolvedProjectPaths: make(map[string]string),
 	}
 	if strings.TrimSpace(cfg.URL) != "" {
 		u, err := parseHTTPSURL(cfg.URL, "GitLab 实例地址")
@@ -383,6 +391,108 @@ func (c *Client) apiURL(path string, q url.Values) *url.URL {
 	return &u
 }
 
+func isNumericID(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// ResolveProject resolves a short project name (e.g. "demo-core") to its numeric GitLab project ID.
+// Numeric IDs and namespace paths containing "/" are returned as-is.
+func (c *Client) ResolveProject(ctx context.Context, raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || isNumericID(raw) || strings.Contains(raw, "/") {
+		return raw, nil
+	}
+	key := strings.ToLower(raw)
+	c.projMu.Lock()
+	if id, ok := c.resolvedProjects[key]; ok {
+		c.projMu.Unlock()
+		return id, nil
+	}
+	c.projMu.Unlock()
+	if c.base == nil {
+		return raw, nil
+	}
+	q := url.Values{
+		"search":   {raw},
+		"simple":   {"true"},
+		"per_page": {"50"},
+	}
+	body, err := c.doGet(ctx, c.apiURL("/api/v4/projects", q), true, maxGitLabRespBytes)
+	if err != nil {
+		return "", err
+	}
+	var projects []struct {
+		ID                int    `json:"id"`
+		Name              string `json:"name"`
+		Path              string `json:"path"`
+		PathWithNamespace string `json:"path_with_namespace"`
+	}
+	if err := json.Unmarshal(body, &projects); err != nil {
+		return "", errors.New("无法解析 GitLab 项目搜索结果")
+	}
+	bestID := 0
+	bestPath := ""
+	pickBetter := func(id int, p string) {
+		if id > 0 && (bestID == 0 || id < bestID) {
+			bestID = id
+			bestPath = p
+		}
+	}
+	// 1. 优先精确匹配 path
+	for _, p := range projects {
+		if strings.EqualFold(p.Path, raw) {
+			pickBetter(p.ID, p.PathWithNamespace)
+		}
+	}
+	// 2. 其次精确匹配 name
+	if bestID == 0 {
+		for _, p := range projects {
+			if strings.EqualFold(p.Name, raw) {
+				pickBetter(p.ID, p.PathWithNamespace)
+			}
+		}
+	}
+	// 3. 若总共只返回 1 条则直接采用
+	if bestID == 0 && len(projects) == 1 && projects[0].ID > 0 {
+		bestID = projects[0].ID
+		bestPath = projects[0].PathWithNamespace
+	}
+	if bestID == 0 {
+		return "", fmt.Errorf("未找到名为 %q 的 GitLab 项目，请尝试填写完整路径（如 group/%s）或项目 ID", raw, raw)
+	}
+	idStr := strconv.Itoa(bestID)
+	c.projMu.Lock()
+	if c.resolvedProjects == nil {
+		c.resolvedProjects = make(map[string]string)
+	}
+	if c.resolvedProjectPaths == nil {
+		c.resolvedProjectPaths = make(map[string]string)
+	}
+	c.resolvedProjects[key] = idStr
+	if bestPath != "" {
+		c.resolvedProjectPaths[idStr] = bestPath
+	}
+	c.projMu.Unlock()
+	return idStr, nil
+}
+
+func (c *Client) cachedProjectDisplay(id string) string {
+	c.projMu.Lock()
+	defer c.projMu.Unlock()
+	if p := c.resolvedProjectPaths[id]; p != "" {
+		return fmt.Sprintf("%s (#%s)", p, id)
+	}
+	return "#" + id
+}
+
 // TestConnection verifies connectivity and returns a short status message.
 func (c *Client) TestConnection(ctx context.Context) (string, error) {
 	if c.base == nil {
@@ -411,13 +521,25 @@ func (c *Client) TestConnection(ctx context.Context) (string, error) {
 		if err := json.Unmarshal(body, &u); err != nil {
 			return "", errors.New("无法解析 GitLab 用户信息")
 		}
+		msg := "GitLab 连接成功"
 		if u.Name != "" {
-			return fmt.Sprintf("连接成功：%s (%s)", u.Name, u.Username), nil
+			msg = fmt.Sprintf("连接成功：%s (%s)", u.Name, u.Username)
 		}
-		return "GitLab 连接成功", nil
+		if def := strings.TrimSpace(c.cfg.DefaultProject); def != "" {
+			resolved, rerr := c.ResolveProject(ctx, def)
+			if rerr != nil {
+				return "", rerr
+			}
+			msg += " · 项目 " + c.cachedProjectDisplay(resolved)
+		}
+		return msg, nil
 	}
 	if p := strings.TrimSpace(c.cfg.DefaultProject); p != "" {
-		body, err := c.doGet(ctx, c.apiURL("/api/v4/projects/"+url.PathEscape(p), nil), false, maxGitLabRespBytes)
+		resolved, rerr := c.ResolveProject(ctx, p)
+		if rerr != nil {
+			return "", rerr
+		}
+		body, err := c.doGet(ctx, c.apiURL("/api/v4/projects/"+url.PathEscape(resolved), nil), false, maxGitLabRespBytes)
 		if err != nil {
 			return "", err
 		}
@@ -434,13 +556,22 @@ func (c *Client) TestConnection(ctx context.Context) (string, error) {
 
 // BranchMergeRequests fetches merge requests whose source branch matches parsed.BranchName.
 func (c *Client) BranchMergeRequests(ctx context.Context, parsed ParsedBranch) ([]MergeRequest, error) {
+	projRef := strings.TrimSpace(parsed.ProjectID)
+	if projRef == "" {
+		projRef = strings.TrimSpace(parsed.ProjectAlias)
+	}
 	if c.customMRURL != nil {
 		u := *c.customMRURL
 		q := u.Query()
 		q.Set("scope", "all")
 		q.Set("source_branch", parsed.BranchName)
-		if parsed.ProjectID != "" {
-			q.Set("project_id", parsed.ProjectID)
+		if projRef != "" {
+			if c.base != nil {
+				if resolved, err := c.ResolveProject(ctx, projRef); err == nil && resolved != "" {
+					projRef = resolved
+				}
+			}
+			q.Set("project_id", projRef)
 		}
 		u.RawQuery = q.Encode()
 		body, err := c.doGet(ctx, &u, sameOrigin(c.base, c.customMRURL), maxGitLabRespBytes)
@@ -457,25 +588,34 @@ func (c *Client) BranchMergeRequests(ctx context.Context, parsed ParsedBranch) (
 		"source_branch": {parsed.BranchName},
 		"per_page":      {"50"},
 	}
-	if parsed.ProjectID != "" {
-		body, err := c.doGet(ctx, c.apiURL("/api/v4/projects/"+url.PathEscape(parsed.ProjectID)+"/merge_requests", q), true, maxGitLabRespBytes)
+	if projRef != "" {
+		resolved, err := c.ResolveProject(ctx, projRef)
+		if err != nil {
+			return nil, err
+		}
+		body, err := c.doGet(ctx, c.apiURL("/api/v4/projects/"+url.PathEscape(resolved)+"/merge_requests", q), true, maxGitLabRespBytes)
 		if err != nil {
 			return nil, err
 		}
 		return decodeList[MergeRequest](body)
 	}
 	if def := strings.TrimSpace(c.cfg.DefaultProject); def != "" {
-		body, err := c.doGet(ctx, c.apiURL("/api/v4/projects/"+url.PathEscape(def)+"/merge_requests", q), true, maxGitLabRespBytes)
-		if err == nil {
-			mrs, decErr := decodeList[MergeRequest](body)
-			if decErr != nil {
-				return nil, decErr
+		resolved, rerr := c.ResolveProject(ctx, def)
+		if rerr == nil && resolved != "" {
+			body, err := c.doGet(ctx, c.apiURL("/api/v4/projects/"+url.PathEscape(resolved)+"/merge_requests", q), true, maxGitLabRespBytes)
+			if err == nil {
+				mrs, decErr := decodeList[MergeRequest](body)
+				if decErr != nil {
+					return nil, decErr
+				}
+				if len(mrs) > 0 {
+					return mrs, nil
+				}
+			} else if se, ok := err.(StatusError); ok && (se.Code == http.StatusUnauthorized || se.Code == http.StatusForbidden) {
+				return nil, err
 			}
-			if len(mrs) > 0 {
-				return mrs, nil
-			}
-		} else if se, ok := err.(StatusError); ok && (se.Code == http.StatusUnauthorized || se.Code == http.StatusForbidden) {
-			return nil, err
+		} else if se, ok := rerr.(StatusError); ok && (se.Code == http.StatusUnauthorized || se.Code == http.StatusForbidden) {
+			return nil, rerr
 		}
 	}
 	body, err := c.doGet(ctx, c.apiURL("/api/v4/merge_requests", q), true, maxGitLabRespBytes)
@@ -499,7 +639,11 @@ func (c *Client) IssueMergeRequests(ctx context.Context, issueID int) ([]MergeRe
 	}
 	path := "/api/v4/merge_requests"
 	if def := strings.TrimSpace(c.cfg.DefaultProject); def != "" {
-		path = "/api/v4/projects/" + url.PathEscape(def) + "/merge_requests"
+		resolved, err := c.ResolveProject(ctx, def)
+		if err != nil {
+			return nil, err
+		}
+		path = "/api/v4/projects/" + url.PathEscape(resolved) + "/merge_requests"
 	} else {
 		q.Set("scope", "all")
 	}
@@ -520,6 +664,30 @@ func (c *Client) IssueMergeRequests(ctx context.Context, issueID int) ([]MergeRe
 	return out, nil
 }
 
+// MergeRequestLatestPipeline fetches the latest pipeline associated with an MR IID.
+func (c *Client) MergeRequestLatestPipeline(ctx context.Context, projectID, mrIID int) (*Pipeline, error) {
+	if c.base == nil || projectID <= 0 || mrIID <= 0 {
+		return nil, nil
+	}
+	q := url.Values{
+		"per_page": {"1"},
+	}
+	path := fmt.Sprintf("/api/v4/projects/%d/merge_requests/%d/pipelines", projectID, mrIID)
+	body, err := c.doGet(ctx, c.apiURL(path, q), true, maxGitLabRespBytes)
+	if err != nil {
+		return nil, err
+	}
+	pipes, err := decodeList[Pipeline](body)
+	if err != nil {
+		return nil, err
+	}
+	if len(pipes) == 0 {
+		return nil, nil
+	}
+	p := pipes[0]
+	return &p, nil
+}
+
 // BranchPipelines queries standard GitLab pipelines for a branch ref.
 func (c *Client) BranchPipelines(ctx context.Context, parsed ParsedBranch) ([]Pipeline, error) {
 	if c.base == nil {
@@ -527,16 +695,23 @@ func (c *Client) BranchPipelines(ctx context.Context, parsed ParsedBranch) ([]Pi
 	}
 	proj := strings.TrimSpace(parsed.ProjectID)
 	if proj == "" {
+		proj = strings.TrimSpace(parsed.ProjectAlias)
+	}
+	if proj == "" {
 		proj = strings.TrimSpace(c.cfg.DefaultProject)
 	}
 	if proj == "" {
 		return nil, nil
 	}
+	resolved, err := c.ResolveProject(ctx, proj)
+	if err != nil {
+		return nil, err
+	}
 	q := url.Values{
 		"ref":      {parsed.BranchName},
 		"per_page": {"10"},
 	}
-	body, err := c.doGet(ctx, c.apiURL("/api/v4/projects/"+url.PathEscape(proj)+"/pipelines", q), true, maxGitLabRespBytes)
+	body, err := c.doGet(ctx, c.apiURL("/api/v4/projects/"+url.PathEscape(resolved)+"/pipelines", q), true, maxGitLabRespBytes)
 	if err != nil {
 		return nil, err
 	}

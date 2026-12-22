@@ -77,6 +77,7 @@ func TestFormatHelpers(t *testing.T) {
 
 func TestClientEndpointsAndSecurity(t *testing.T) {
 	var sawTokenOnTest bool
+	var searchCalls int
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/gitlab/api/v4/user":
@@ -85,6 +86,12 @@ func TestClientEndpointsAndSecurity(t *testing.T) {
 				return
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"id": 1, "name": "Demo", "username": "demo"})
+		case "/gitlab/api/v4/projects":
+			searchCalls++
+			_ = json.NewEncoder(w).Encode([]map[string]any{
+				{"id": 123, "name": "demo-core-oem", "path": "demo-core-oem", "path_with_namespace": "team/demo-core-oem"},
+				{"id": 7, "name": "demo-core", "path": "demo-core", "path_with_namespace": "team/demo-core"},
+			})
 		case "/gitlab/api/v4/projects/7/merge_requests":
 			if r.URL.Query().Get("search") == "804" {
 				_ = json.NewEncoder(w).Encode([]MergeRequest{
@@ -98,6 +105,8 @@ func TestClientEndpointsAndSecurity(t *testing.T) {
 			})
 		case "/gitlab/api/v4/projects/7/pipelines":
 			_ = json.NewEncoder(w).Encode([]Pipeline{{ID: 99, Status: "success", Ref: r.URL.Query().Get("ref")}})
+		case "/gitlab/api/v4/projects/7/merge_requests/101/pipelines":
+			_ = json.NewEncoder(w).Encode([]Pipeline{{ID: 701, Status: "success", WebURL: "https://gitlab.example.org/p/701"}})
 		case "/gitlab/api/v4/redirect":
 			http.Redirect(w, r, "https://evil.example.org", http.StatusFound)
 		case "/custom-tests":
@@ -128,10 +137,9 @@ func TestClientEndpointsAndSecurity(t *testing.T) {
 
 	cfg := Config{
 		URL:                     srv.URL + "/gitlab",
-		DefaultProject:          "7",
-		ProjectAliases:          []ProjectAlias{{Name: "core", Project: "7"}},
+		DefaultProject:          "demo-core",
 		CustomTestURL:           srv.URL + "/custom-tests",
-		CustomTestProjectFilter: "core",
+		CustomTestProjectFilter: "demo-core",
 	}
 	c, err := New(cfg, "tok-123")
 	if err != nil {
@@ -140,20 +148,35 @@ func TestClientEndpointsAndSecurity(t *testing.T) {
 	c.http.Transport = srv.Client().Transport
 
 	msg, err := c.TestConnection(t.Context())
-	if err != nil || !strings.Contains(msg, "Demo") {
+	if err != nil || !strings.Contains(msg, "Demo") || !strings.Contains(msg, "team/demo-core (#7)") {
 		t.Fatalf("TestConnection got (%q, %v)", msg, err)
+	}
+	if searchCalls != 1 {
+		t.Fatalf("expected 1 project search call, got %d", searchCalls)
+	}
+	// Cached short name lookup must not trigger a second search request
+	resolvedID, err := c.ResolveProject(t.Context(), "demo-core")
+	if err != nil || resolvedID != "7" || searchCalls != 1 {
+		t.Fatalf("ResolveProject got (%q, %v), searchCalls=%d", resolvedID, err, searchCalls)
 	}
 	mrs, err := c.IssueMergeRequests(t.Context(), 804)
 	if err != nil || len(mrs) != 1 || mrs[0].ID != 1 {
 		t.Fatalf("IssueMergeRequests got (%+v, %v)", mrs, err)
 	}
-	bmrs, err := c.BranchMergeRequests(t.Context(), ParseBranch("core:feature/abc", cfg.ProjectAliases))
+	bmrs, err := c.BranchMergeRequests(t.Context(), ParseBranch("demo-core:feature/abc", nil))
 	if err != nil || len(bmrs) != 1 || bmrs[0].SourceBranch != "feature/abc" {
 		t.Fatalf("BranchMergeRequests got (%+v, %v)", bmrs, err)
 	}
-	pipes, err := c.BranchPipelines(t.Context(), ParseBranch("feature/abc", cfg.ProjectAliases))
+	pipes, err := c.BranchPipelines(t.Context(), ParseBranch("feature/abc", nil))
 	if err != nil || len(pipes) != 1 || pipes[0].ID != 99 {
 		t.Fatalf("BranchPipelines got (%+v, %v)", pipes, err)
+	}
+	latestPipe, err := c.MergeRequestLatestPipeline(t.Context(), 7, 101)
+	if err != nil || latestPipe == nil || latestPipe.ID != 701 || latestPipe.Status != "success" {
+		t.Fatalf("MergeRequestLatestPipeline got (%+v, %v)", latestPipe, err)
+	}
+	if searchCalls != 1 {
+		t.Fatalf("expected cached project lookup to stay at 1 call, got %d", searchCalls)
 	}
 	jobs, err := c.CustomTestJobs(t.Context(), []string{"feature/804", "other:feature/999"})
 	if err != nil || len(jobs) != 1 {

@@ -39,7 +39,6 @@ type Tab struct {
 	GitLabPrimaryMR map[string]gitlab.MergeRequest
 	GitLabAllMRs    []gitlab.MergeRequest
 	GitLabTests     []gitlab.TestJob
-	GitLabPipelines []gitlab.Pipeline
 	GitLabLoading   bool
 	GitLabErr       string
 	GitLabVer       int

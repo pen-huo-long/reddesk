@@ -2,7 +2,10 @@
 
 package ui
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestGitLabIntegration(t *testing.T) {
 	w := openMockWindow(t)
@@ -19,7 +22,13 @@ func TestGitLabIntegration(t *testing.T) {
 	expect("网络重连后进度未更新")
 	click("#8042 网络重连后进度未更新")
 	expect("相关的 MRs (2)")
-	expect("相关的流水线 (2)")
+	expect("✓ passed")
+	joined := strings.Join(w.Texts(), " ")
+	for _, forbidden := range []string{"相关的流水线", "指派:", "审:"} {
+		if strings.Contains(joined, forbidden) {
+			t.Fatalf("unexpected label %q in detail view: %s", forbidden, joined)
+		}
+	}
 
 	// 打开「关联 MR」聚合弹窗（主任务 #8042 + 子任务 #8031）
 	click("关联 MR")
@@ -54,6 +63,7 @@ func TestGitLabIntegration(t *testing.T) {
 	expect("关联 MR  #8042")
 	click("打开 GitLab 设置")
 	expect("GitLab 实例地址")
+	expect("默认项目")
 	click("测试连接")
 	expect("连接成功：林舟 (linzhou)")
 }
