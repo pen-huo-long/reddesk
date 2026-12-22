@@ -1,0 +1,575 @@
+// Package gitlab provides a minimal, same-origin-checked client for GitLab v4 APIs
+// plus optional read-only custom MR/test endpoints.
+package gitlab
+
+import (
+	"context"
+	"crypto/x509"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+)
+
+const (
+	maxGitLabRespBytes = 16 << 20
+	maxCustomTestBytes = 8 << 20
+)
+
+// StatusError carries the HTTP status code from GitLab or a custom endpoint.
+type StatusError struct {
+	Code int
+	Msg  string
+}
+
+func (e StatusError) Error() string {
+	if e.Msg != "" {
+		return e.Msg
+	}
+	switch e.Code {
+	case http.StatusUnauthorized:
+		return "GitLab 认证失败 (401)：请检查个人访问令牌"
+	case http.StatusForbidden:
+		return "GitLab 权限不足 (403)：令牌可能缺少 api / read_api 权限"
+	case http.StatusNotFound:
+		return "GitLab 项目或资源未找到 (404)：请检查项目 ID 或访问权限"
+	default:
+		return fmt.Sprintf("GitLab 响应 HTTP %d", e.Code)
+	}
+}
+
+// UserRef describes a GitLab user entry returned inside MR payloads.
+type UserRef struct {
+	ID       int    `json:"id"`
+	Name     string `json:"name"`
+	Username string `json:"username"`
+	WebURL   string `json:"web_url"`
+}
+
+// MergeRequest models the subset of GitLab v4 Merge Request fields used by RedDesk.
+type MergeRequest struct {
+	ID                          int       `json:"id"`
+	IID                         int       `json:"iid"`
+	ProjectID                   int       `json:"project_id"`
+	Title                       string    `json:"title"`
+	State                       string    `json:"state"`
+	Draft                       bool      `json:"draft"`
+	SourceBranch                string    `json:"source_branch"`
+	TargetBranch                string    `json:"target_branch"`
+	WebURL                      string    `json:"web_url"`
+	CreatedAt                   string    `json:"created_at"`
+	UpdatedAt                   string    `json:"updated_at"`
+	MergedAt                    string    `json:"merged_at"`
+	Author                      UserRef   `json:"author"`
+	Assignee                    *UserRef  `json:"assignee"`
+	Assignees                   []UserRef `json:"assignees"`
+	Reviewers                   []UserRef `json:"reviewers"`
+	UserNotesCount              int       `json:"user_notes_count"`
+	BlockingDiscussionsResolved bool      `json:"blocking_discussions_resolved"`
+	References                  struct {
+		Full string `json:"full"`
+	} `json:"references"`
+}
+
+// ProjectPath returns the namespace/project portion before "!" in references.full.
+func (mr MergeRequest) ProjectPath() string {
+	if mr.References.Full == "" {
+		return ""
+	}
+	if p, _, ok := strings.Cut(mr.References.Full, "!"); ok {
+		return p
+	}
+	return mr.References.Full
+}
+
+// PrimaryAssigneeName returns the first assignee's display name or empty string.
+func (mr MergeRequest) PrimaryAssigneeName() string {
+	if mr.Assignee != nil && strings.TrimSpace(mr.Assignee.Name) != "" {
+		return mr.Assignee.Name
+	}
+	for _, a := range mr.Assignees {
+		if strings.TrimSpace(a.Name) != "" {
+			return a.Name
+		}
+	}
+	return ""
+}
+
+// AssigneeNames joins all assignee names with ", ", or returns "" when unassigned.
+func (mr MergeRequest) AssigneeNames() string {
+	if mr.Assignee != nil && strings.TrimSpace(mr.Assignee.Name) != "" {
+		return mr.Assignee.Name
+	}
+	var names []string
+	for _, a := range mr.Assignees {
+		if n := strings.TrimSpace(a.Name); n != "" {
+			names = append(names, n)
+		}
+	}
+	return strings.Join(names, ", ")
+}
+
+// ReviewerNames joins all reviewer names with ", ", or returns "" when empty.
+func (mr MergeRequest) ReviewerNames() string {
+	var names []string
+	for _, r := range mr.Reviewers {
+		if n := strings.TrimSpace(r.Name); n != "" {
+			names = append(names, n)
+		}
+	}
+	return strings.Join(names, ", ")
+}
+
+// Pipeline models a standard GitLab v4 pipeline summary.
+type Pipeline struct {
+	ID        int    `json:"id"`
+	IID       int    `json:"iid"`
+	Status    string `json:"status"`
+	Ref       string `json:"ref"`
+	Source    string `json:"source"`
+	WebURL    string `json:"web_url"`
+	CreatedAt string `json:"created_at"`
+	UpdatedAt string `json:"updated_at"`
+}
+
+// TestVariable is a key/value entry inside a custom test job record.
+type TestVariable struct {
+	Key   string `json:"key"`
+	Value string `json:"value"`
+}
+
+// TestJob models a record returned by an optional custom autotest jobs endpoint.
+type TestJob struct {
+	ID               int    `json:"id"`
+	Status           string `json:"status"`
+	GitLabPipelineID int    `json:"gitlab_pipeline_id"`
+	CreationTime     string `json:"creation_time"`
+	User             struct {
+		FirstName string `json:"firstname"`
+		LastName  string `json:"lastname"`
+		Name      string `json:"name"`
+	} `json:"user"`
+	Variables []TestVariable `json:"variables"`
+}
+
+// Variable returns the value for key inside TestJob.Variables.
+func (j TestJob) Variable(key string) string {
+	for _, v := range j.Variables {
+		if v.Key == key {
+			return v.Value
+		}
+	}
+	return ""
+}
+
+// FormatResources mirrors redmine-branch-mr.js resource formatting.
+func (j TestJob) FormatResources() string {
+	if grp := strings.TrimSpace(j.Variable("RESOURCES_GROUP")); grp != "" {
+		parts := strings.Split(grp, ",")
+		for i := range parts {
+			parts[i] = strings.TrimSpace(parts[i])
+		}
+		return strings.Join(DedupeStrings(parts), "、")
+	}
+	if res := strings.TrimSpace(j.Variable("RESOURCE")); res != "" {
+		var out []string
+		for _, item := range strings.Split(res, ",") {
+			item = strings.TrimSpace(item)
+			if item == "" {
+				continue
+			}
+			segs := strings.Split(item, "-")
+			for l, r := 0, len(segs)-1; l < r; l, r = l+1, r-1 {
+				segs[l], segs[r] = segs[r], segs[l]
+			}
+			out = append(out, strings.Join(segs, ":"))
+		}
+		return strings.Join(out, "、")
+	}
+	return ""
+}
+
+// FormatExtraInfo combines STORAGE_POOL_TYPES / TESTCASE_PRIORITY / CATALOG_DB_TYPE.
+func (j TestJob) FormatExtraInfo() string {
+	var parts []string
+	for _, k := range []string{"STORAGE_POOL_TYPES", "TESTCASE_PRIORITY", "CATALOG_DB_TYPE"} {
+		if v := strings.TrimSpace(j.Variable(k)); v != "" {
+			parts = append(parts, v)
+		}
+	}
+	if len(parts) == 0 {
+		return "-"
+	}
+	return strings.Join(parts, " / ")
+}
+
+// UserDisplay returns LastName+FirstName when available, else Name.
+func (j TestJob) UserDisplay() string {
+	if full := strings.TrimSpace(j.User.LastName + j.User.FirstName); full != "" {
+		return full
+	}
+	return strings.TrimSpace(j.User.Name)
+}
+
+// Client executes read-only requests against one GitLab instance and optional custom endpoints.
+type Client struct {
+	cfg           Config
+	base          *url.URL
+	customMRURL   *url.URL
+	customTestURL *url.URL
+	token         string
+	http          *http.Client
+}
+
+func parseHTTPSURL(raw, field string) (*url.URL, error) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return nil, fmt.Errorf("%s 必须是有效的 HTTPS 地址（不含查询参数或凭据）", field)
+	}
+	u.Path = strings.TrimRight(u.Path, "/")
+	u.RawPath = ""
+	return u, nil
+}
+
+func parseHTTPOrHTTPSURL(raw, field string) (*url.URL, error) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" || u.User != nil || u.Fragment != "" {
+		return nil, fmt.Errorf("%s 必须是有效的 HTTP/HTTPS 地址", field)
+	}
+	return u, nil
+}
+
+// ValidateConfig checks URL rules without constructing network resources.
+func ValidateConfig(cfg Config) error {
+	if !cfg.Enabled() {
+		return errors.New("请填写 GitLab 实例地址或自定义 MR 接口地址")
+	}
+	if strings.TrimSpace(cfg.URL) != "" {
+		if _, err := parseHTTPSURL(cfg.URL, "GitLab 实例地址"); err != nil {
+			return err
+		}
+	}
+	if strings.TrimSpace(cfg.CustomMRURL) != "" {
+		if _, err := parseHTTPSURL(cfg.CustomMRURL, "自定义 MR 接口地址"); err != nil {
+			return err
+		}
+	}
+	if strings.TrimSpace(cfg.CustomTestURL) != "" {
+		if _, err := parseHTTPOrHTTPSURL(cfg.CustomTestURL, "自定义测试接口地址"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// New validates cfg and creates a Client with redirects disabled.
+func New(cfg Config, token string) (*Client, error) {
+	if err := ValidateConfig(cfg); err != nil {
+		return nil, err
+	}
+	token = strings.TrimSpace(token)
+	if strings.ContainsAny(token, "\r\n") {
+		return nil, errors.New("GitLab 令牌包含非法字符")
+	}
+	c := &Client{
+		cfg:   cfg,
+		token: token,
+		http: &http.Client{
+			Timeout:       15 * time.Second,
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		},
+	}
+	if strings.TrimSpace(cfg.URL) != "" {
+		u, err := parseHTTPSURL(cfg.URL, "GitLab 实例地址")
+		if err != nil {
+			return nil, err
+		}
+		c.base = u
+	}
+	if strings.TrimSpace(cfg.CustomMRURL) != "" {
+		u, err := parseHTTPSURL(cfg.CustomMRURL, "自定义 MR 接口地址")
+		if err != nil {
+			return nil, err
+		}
+		c.customMRURL = u
+	}
+	if strings.TrimSpace(cfg.CustomTestURL) != "" {
+		u, err := parseHTTPOrHTTPSURL(cfg.CustomTestURL, "自定义测试接口地址")
+		if err != nil {
+			return nil, err
+		}
+		c.customTestURL = u
+	}
+	return c, nil
+}
+
+// Config returns a copy of the client's configuration.
+func (c *Client) Config() Config { return c.cfg }
+
+func sameOrigin(a, b *url.URL) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	return strings.EqualFold(a.Scheme, b.Scheme) && strings.EqualFold(a.Host, b.Host)
+}
+
+func (c *Client) doGet(ctx context.Context, target *url.URL, sendToken bool, limit int64) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), nil)
+	if err != nil {
+		return nil, errors.New("无效请求地址")
+	}
+	req.Header.Set("Accept", "application/json")
+	if sendToken && c.token != "" {
+		req.Header.Set("PRIVATE-TOKEN", c.token)
+	}
+	res, err := c.http.Do(req)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		var cert x509.UnknownAuthorityError
+		if errors.As(err, &cert) {
+			return nil, errors.New("GitLab 服务器证书不受信任")
+		}
+		if errors.Is(err, context.DeadlineExceeded) {
+			return nil, errors.New("GitLab 请求超时，请重试")
+		}
+		return nil, errors.New("无法连接 GitLab，请检查网络或地址")
+	}
+	defer res.Body.Close()
+	if res.StatusCode < 200 || res.StatusCode >= 300 {
+		return nil, StatusError{Code: res.StatusCode}
+	}
+	body, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
+	if err != nil || int64(len(body)) > limit {
+		return nil, errors.New("读取响应失败或超过大小限制")
+	}
+	return body, nil
+}
+
+func decodeList[T any](body []byte) ([]T, error) {
+	trimmed := strings.TrimSpace(string(body))
+	if strings.HasPrefix(trimmed, "[") {
+		var list []T
+		if err := json.Unmarshal(body, &list); err != nil {
+			return nil, errors.New("响应 JSON 格式不符合预期")
+		}
+		return list, nil
+	}
+	var env struct {
+		Rows             []T    `json:"rows"`
+		ErrorDescription string `json:"error_description"`
+	}
+	if err := json.Unmarshal(body, &env); err != nil {
+		return nil, errors.New("响应 JSON 格式不符合预期")
+	}
+	if env.ErrorDescription != "" {
+		return nil, errors.New(env.ErrorDescription)
+	}
+	return env.Rows, nil
+}
+
+func (c *Client) apiURL(path string, q url.Values) *url.URL {
+	u := *c.base
+	u.Path = strings.TrimRight(c.base.Path, "/") + path
+	u.RawPath = ""
+	if q != nil {
+		u.RawQuery = q.Encode()
+	}
+	return &u
+}
+
+// TestConnection verifies connectivity and returns a short status message.
+func (c *Client) TestConnection(ctx context.Context) (string, error) {
+	if c.base == nil {
+		if c.customMRURL != nil {
+			u := *c.customMRURL
+			q := u.Query()
+			q.Set("per_page", "1")
+			u.RawQuery = q.Encode()
+			body, err := c.doGet(ctx, &u, sameOrigin(c.base, c.customMRURL), maxGitLabRespBytes)
+			if err != nil {
+				return "", err
+			}
+			if _, err := decodeList[MergeRequest](body); err != nil {
+				return "", err
+			}
+			return "自定义 MR 接口连接成功", nil
+		}
+		return "", errors.New("未配置 GitLab 实例地址")
+	}
+	if c.token != "" {
+		body, err := c.doGet(ctx, c.apiURL("/api/v4/user", nil), true, maxGitLabRespBytes)
+		if err != nil {
+			return "", err
+		}
+		var u UserRef
+		if err := json.Unmarshal(body, &u); err != nil {
+			return "", errors.New("无法解析 GitLab 用户信息")
+		}
+		if u.Name != "" {
+			return fmt.Sprintf("连接成功：%s (%s)", u.Name, u.Username), nil
+		}
+		return "GitLab 连接成功", nil
+	}
+	if p := strings.TrimSpace(c.cfg.DefaultProject); p != "" {
+		body, err := c.doGet(ctx, c.apiURL("/api/v4/projects/"+url.PathEscape(p), nil), false, maxGitLabRespBytes)
+		if err != nil {
+			return "", err
+		}
+		var proj struct {
+			PathWithNamespace string `json:"path_with_namespace"`
+		}
+		if err := json.Unmarshal(body, &proj); err == nil && proj.PathWithNamespace != "" {
+			return "连接成功（匿名）：" + proj.PathWithNamespace, nil
+		}
+		return "GitLab 连接成功（匿名访问）", nil
+	}
+	return "", errors.New("未填写令牌时请至少指定一个默认项目以测试连接")
+}
+
+// BranchMergeRequests fetches merge requests whose source branch matches parsed.BranchName.
+func (c *Client) BranchMergeRequests(ctx context.Context, parsed ParsedBranch) ([]MergeRequest, error) {
+	if c.customMRURL != nil {
+		u := *c.customMRURL
+		q := u.Query()
+		q.Set("scope", "all")
+		q.Set("source_branch", parsed.BranchName)
+		if parsed.ProjectID != "" {
+			q.Set("project_id", parsed.ProjectID)
+		}
+		u.RawQuery = q.Encode()
+		body, err := c.doGet(ctx, &u, sameOrigin(c.base, c.customMRURL), maxGitLabRespBytes)
+		if err != nil {
+			return nil, err
+		}
+		return decodeList[MergeRequest](body)
+	}
+	if c.base == nil {
+		return nil, errors.New("未配置 GitLab 实例地址")
+	}
+	q := url.Values{
+		"scope":         {"all"},
+		"source_branch": {parsed.BranchName},
+		"per_page":      {"50"},
+	}
+	if parsed.ProjectID != "" {
+		body, err := c.doGet(ctx, c.apiURL("/api/v4/projects/"+url.PathEscape(parsed.ProjectID)+"/merge_requests", q), true, maxGitLabRespBytes)
+		if err != nil {
+			return nil, err
+		}
+		return decodeList[MergeRequest](body)
+	}
+	if def := strings.TrimSpace(c.cfg.DefaultProject); def != "" {
+		body, err := c.doGet(ctx, c.apiURL("/api/v4/projects/"+url.PathEscape(def)+"/merge_requests", q), true, maxGitLabRespBytes)
+		if err == nil {
+			mrs, decErr := decodeList[MergeRequest](body)
+			if decErr != nil {
+				return nil, decErr
+			}
+			if len(mrs) > 0 {
+				return mrs, nil
+			}
+		} else if se, ok := err.(StatusError); ok && (se.Code == http.StatusUnauthorized || se.Code == http.StatusForbidden) {
+			return nil, err
+		}
+	}
+	body, err := c.doGet(ctx, c.apiURL("/api/v4/merge_requests", q), true, maxGitLabRespBytes)
+	if err != nil {
+		return nil, err
+	}
+	return decodeList[MergeRequest](body)
+}
+
+// IssueMergeRequests searches MRs matching issueID in source_branch, then filters to whole-word matches.
+func (c *Client) IssueMergeRequests(ctx context.Context, issueID int) ([]MergeRequest, error) {
+	if c.base == nil {
+		return nil, errors.New("未配置 GitLab 实例地址，无法按工单号搜索 MR")
+	}
+	idStr := fmt.Sprintf("%d", issueID)
+	q := url.Values{
+		"search":     {idStr},
+		"in":         {"source_branch"},
+		"per_page":   {"50"},
+		"with_stats": {"true"},
+	}
+	path := "/api/v4/merge_requests"
+	if def := strings.TrimSpace(c.cfg.DefaultProject); def != "" {
+		path = "/api/v4/projects/" + url.PathEscape(def) + "/merge_requests"
+	} else {
+		q.Set("scope", "all")
+	}
+	body, err := c.doGet(ctx, c.apiURL(path, q), true, maxGitLabRespBytes)
+	if err != nil {
+		return nil, err
+	}
+	mrs, err := decodeList[MergeRequest](body)
+	if err != nil {
+		return nil, err
+	}
+	var out []MergeRequest
+	for _, mr := range mrs {
+		if MatchIssueInBranch(mr.SourceBranch, issueID) {
+			out = append(out, mr)
+		}
+	}
+	return out, nil
+}
+
+// BranchPipelines queries standard GitLab pipelines for a branch ref.
+func (c *Client) BranchPipelines(ctx context.Context, parsed ParsedBranch) ([]Pipeline, error) {
+	if c.base == nil {
+		return nil, nil
+	}
+	proj := strings.TrimSpace(parsed.ProjectID)
+	if proj == "" {
+		proj = strings.TrimSpace(c.cfg.DefaultProject)
+	}
+	if proj == "" {
+		return nil, nil
+	}
+	q := url.Values{
+		"ref":      {parsed.BranchName},
+		"per_page": {"10"},
+	}
+	body, err := c.doGet(ctx, c.apiURL("/api/v4/projects/"+url.PathEscape(proj)+"/pipelines", q), true, maxGitLabRespBytes)
+	if err != nil {
+		return nil, err
+	}
+	return decodeList[Pipeline](body)
+}
+
+// CustomTestJobs queries the optional read-only custom test endpoint without sending any credentials.
+func (c *Client) CustomTestJobs(ctx context.Context, branches []string) ([]TestJob, error) {
+	if c.customTestURL == nil || len(branches) == 0 {
+		return nil, nil
+	}
+	filter := strings.TrimSpace(c.cfg.CustomTestProjectFilter)
+	var filtered []string
+	for _, br := range branches {
+		br = strings.TrimSpace(br)
+		if br == "" {
+			continue
+		}
+		if filter != "" && strings.Contains(br, ":") && !strings.HasPrefix(br, filter+":") {
+			continue
+		}
+		filtered = append(filtered, br)
+	}
+	if len(filtered) == 0 {
+		return nil, nil
+	}
+	u := *c.customTestURL
+	q := u.Query()
+	q.Set("var."+c.cfg.BranchVar(), strings.Join(filtered, ","))
+	u.RawQuery = q.Encode()
+	body, err := c.doGet(ctx, &u, false, maxCustomTestBytes)
+	if err != nil {
+		return nil, err
+	}
+	return decodeList[TestJob](body)
+}

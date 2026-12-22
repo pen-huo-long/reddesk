@@ -20,19 +20,23 @@ import (
 	"sync"
 	"time"
 
+	"reddesk/internal/gitlab"
 	"reddesk/internal/redmine"
 )
 
 type Server struct {
 	*httptest.Server
-	Client *redmine.Client
-	state  *mockState
+	Client       *redmine.Client
+	GitLab       *gitlab.Client
+	GitLabConfig gitlab.Config
+	state        *mockState
 }
 
 func Start() *Server {
 	st := newMockState()
 	s := httptest.NewTLSServer(http.HandlerFunc(st.serve))
-	return &Server{s, redmine.Fixture(s), st}
+	glClient, glCfg := gitlab.Fixture(s)
+	return &Server{Server: s, Client: redmine.Fixture(s), GitLab: glClient, GitLabConfig: glCfg, state: st}
 }
 
 type object = map[string]any
@@ -457,6 +461,10 @@ func (st *mockState) attachUploadsLocked(issue *mockIssue, raw any) {
 }
 
 func (st *mockState) serve(w http.ResponseWriter, req *http.Request) {
+	if strings.HasPrefix(req.URL.Path, "/gitlab/") {
+		st.serveGitLab(w, req)
+		return
+	}
 	if req.Header.Get("X-Redmine-API-Key") != "synthetic" {
 		w.WriteHeader(401)
 		return

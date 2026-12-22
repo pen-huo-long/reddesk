@@ -14,5 +14,5 @@ func run() error {
 	os.Unsetenv("REDMINE_BASE_URL")
 	s := mockserver.Start()
 	defer s.Close()
-	return ui.Run("", "", s.Client)
+	return ui.Run("", "", s.Client, ui.GitLabFixture{Client: s.GitLab, Config: s.GitLabConfig})
 }

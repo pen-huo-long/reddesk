@@ -14,6 +14,7 @@ import (
 	"github.com/vivaui/viva/gfx"
 	v "github.com/vivaui/viva/ui"
 	md "github.com/vivaui/viva/ui/markdown"
+	"reddesk/internal/gitlab"
 	r "reddesk/internal/redmine"
 	"reddesk/internal/ui/components"
 	"reddesk/internal/ui/theme"
@@ -74,6 +75,8 @@ type richContext struct {
 	issueRefVer   int
 	userLogins    map[string]string
 	userVer       int
+	branchMRs     map[string]gitlab.MergeRequest
+	branchMRVer   int
 	dark          bool
 }
 
@@ -86,7 +89,7 @@ func (c richContext) key() string {
 	if c.dark {
 		darkFlag = "1"
 	}
-	return c.baseURL + "|" + c.project + "|" + strconv.Itoa(c.localVer) + "|" + strconv.Itoa(c.issueRefVer) + "|" + strconv.Itoa(c.userVer) + "|" + mdFlag + "|" + darkFlag
+	return c.baseURL + "|" + c.project + "|" + strconv.Itoa(c.localVer) + "|" + strconv.Itoa(c.issueRefVer) + "|" + strconv.Itoa(c.userVer) + "|" + strconv.Itoa(c.branchMRVer) + "|" + mdFlag + "|" + darkFlag
 }
 
 func isPipeTableRow(trimmed string) bool {
@@ -670,8 +673,41 @@ func extractIssueRefIDs(src string, allowMarkdown bool) []int {
 	return out
 }
 
+func matchBranchMR(s string, i int, branchMRs map[string]gitlab.MergeRequest) (branch string, mr gitlab.MergeRequest, next int, ok bool) {
+	if len(branchMRs) == 0 {
+		return "", gitlab.MergeRequest{}, 0, false
+	}
+	if i > 0 {
+		prev := s[i-1]
+		if isASCIIAlphaNumUnder(prev) || prev == '/' || prev == '.' || prev == '-' || prev == ':' {
+			return "", gitlab.MergeRequest{}, 0, false
+		}
+	}
+	bestLen := 0
+	for br, candidate := range branchMRs {
+		if len(br) <= bestLen || !strings.HasPrefix(s[i:], br) || candidate.WebURL == "" {
+			continue
+		}
+		end := i + len(br)
+		if end < len(s) {
+			nxt := s[end]
+			if isASCIIAlphaNumUnder(nxt) || nxt == '/' || nxt == '.' || nxt == '-' {
+				continue
+			}
+		}
+		bestLen = len(br)
+		branch = br
+		mr = candidate
+	}
+	if bestLen == 0 {
+		return "", gitlab.MergeRequest{}, 0, false
+	}
+	return branch, mr, i + bestLen, true
+}
+
 func expandRefs(s string, ctx richContext) string {
-	if !isSafeLinkBase(ctx.baseURL) || (!strings.Contains(s, "[[") && !strings.Contains(s, "#")) {
+	hasBranch := len(ctx.branchMRs) > 0
+	if (!isSafeLinkBase(ctx.baseURL) || (!strings.Contains(s, "[[") && !strings.Contains(s, "#"))) && !hasBranch {
 		return s
 	}
 	base := strings.TrimRight(strings.TrimSpace(ctx.baseURL), "/")
@@ -738,6 +774,26 @@ func expandRefs(s string, ctx richContext) string {
 				}
 				b.WriteString(s[i : i+2+closeIdx+2])
 				i = i + 2 + closeIdx + 2
+				continue
+			}
+		}
+		// 关联 GitLab 分支内联状态链接
+		if hasBranch {
+			if br, mr, next, ok := matchBranchMR(s, i, ctx.branchMRs); ok {
+				label := gitlab.MRStateText(mr.State) + " · " + br
+				ts := mr.MergedAt
+				if ts == "" {
+					ts = mr.UpdatedAt
+				}
+				if ts != "" {
+					label += " (" + gitlab.FormatDateTime(ts) + ")"
+				}
+				b.WriteByte('[')
+				b.WriteString(escapeMDLabel(label))
+				b.WriteString("](")
+				b.WriteString(mr.WebURL)
+				b.WriteByte(')')
+				i = next
 				continue
 			}
 		}

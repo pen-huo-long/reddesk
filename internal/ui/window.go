@@ -126,7 +126,7 @@ func (m *model) page() {
 				return
 			}
 			if m.updates.settingsOpen {
-				m.updates.settingsView()
+				m.updates.settingsView(m.gitlabSettingsView)
 				return
 			}
 			if !m.Connected() {
@@ -158,6 +158,7 @@ func (m *model) page() {
 	m.tableModalView()
 	m.multiAssigneeModalView()
 	m.timeEntryEditModalView()
+	m.gitlabListerModalView()
 }
 
 func (m *model) resetUIOnDisconnect() {

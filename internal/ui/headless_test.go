@@ -34,7 +34,7 @@ func openMockWindow(t *testing.T) *headless.Session {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	s := mockserver.Start()
 	t.Cleanup(s.Close)
-	window, err := headless.Open(config(t.Context(), "", "", s.Client), nil, headless.Options{ReferenceText: true})
+	window, err := headless.Open(config(t.Context(), "", "", s.Client, GitLabFixture{Client: s.GitLab, Config: s.GitLabConfig}), nil, headless.Options{ReferenceText: true})
 	if err != nil {
 		t.Fatal(err)
 	}

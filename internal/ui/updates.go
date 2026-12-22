@@ -317,12 +317,12 @@ func (u *updates) updateModalView() {
 	})
 }
 
-func (u *updates) settingsView() {
+func (u *updates) settingsView(renderGitLab func()) {
 	if u.settingsTab == "" {
 		u.settingsTab = "updates"
 	}
 	v.Column().Fill().Items(v.Center).Justify(v.Center).Background(theme.Faint).Children(func() {
-		v.Column().Width(720).Pad(24).Radius(12).Gap(14).Background(theme.White).Border(1, theme.Border).Children(func() {
+		v.Column().Width(760).Pad(24).Radius(12).Gap(14).Background(theme.White).Border(1, theme.Border).Children(func() {
 			components.Row(func() {
 				components.Title("设置")
 				v.Spacer()
@@ -330,12 +330,23 @@ func (u *updates) settingsView() {
 					u.settingsOpen = false
 				}
 			})
-			v.Tabs(&u.settingsTab, []string{"updates", "about"}, func(t string) string {
-				if t == "about" {
+			v.Tabs(&u.settingsTab, []string{"updates", "gitlab", "about"}, func(t string) string {
+				switch t {
+				case "gitlab":
+					return "GitLab 集成"
+				case "about":
 					return "关于"
+				default:
+					return "更新设置"
 				}
-				return "更新设置"
 			}).FillWidth()
+
+			if u.settingsTab == "gitlab" {
+				if renderGitLab != nil {
+					renderGitLab()
+				}
+				return
+			}
 
 			if u.settingsTab == "about" {
 				v.Column().FillWidth().Gap(12).PadTop(4).Children(func() {

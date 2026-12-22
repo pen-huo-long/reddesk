@@ -13,6 +13,7 @@ import (
 	"github.com/vivaui/viva/ui/desktop"
 
 	"reddesk/internal/buildinfo"
+	"reddesk/internal/gitlab"
 	r "reddesk/internal/redmine"
 	"reddesk/internal/store"
 	"reddesk/internal/ui/theme"
@@ -114,6 +115,9 @@ type tabViewState struct {
 	relChildren          []compactRelItem
 	relItems             []compactRelItem
 	relLayout            compactRelLayout
+	gitlabRelInitID      int
+	mrsOpen              bool
+	testsOpen            bool
 }
 
 type model struct {
@@ -199,12 +203,36 @@ type model struct {
 	widgetListVers        map[string]uint64
 	mediaCache            *mediaBitmapCache
 	warmReadTabs          []string
+	glEditLoaded          bool
+	glEditURL             string
+	glEditToken           string
+	glEditTokenDirty      bool
+	glEditDefaultProj     string
+	glEditAliasesText     string
+	glEditPrefixes        string
+	glEditAdvancedOpen    bool
+	glEditCustomMRURL     string
+	glEditCustomTestURL   string
+	glEditCustomPipePref  string
+	glEditCustomBranchVar string
+	glEditCustomProjFilt  string
+	glEditMsg             string
+	glEditErr             string
+	copiedBranch          string
+	copiedUntil           time.Time
+	listerExportMsg       string
+	listerExportUntil     time.Time
 }
 
-func Run(base, key string, fixture *r.Client) error {
+type GitLabFixture struct {
+	Client *gitlab.Client
+	Config gitlab.Config
+}
+
+func Run(base, key string, fixture *r.Client, gl ...GitLabFixture) error {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	m, appCfg, pageCfg := buildConfig(ctx, base, key, fixture)
+	m, appCfg, pageCfg := buildConfig(ctx, base, key, fixture, gl...)
 	return app.RunApplication(func(application *app.Application) error {
 		win, err := desktop.OpenWindow(application, appCfg, pageCfg)
 		if err != nil {
@@ -221,15 +249,19 @@ func Run(base, key string, fixture *r.Client) error {
 	})
 }
 
-func config(ctx context.Context, base, key string, fixture *r.Client) app.Config {
-	_, appCfg, pageCfg := buildConfig(ctx, base, key, fixture)
+func config(ctx context.Context, base, key string, fixture *r.Client, gl ...GitLabFixture) app.Config {
+	_, appCfg, pageCfg := buildConfig(ctx, base, key, fixture, gl...)
 	return desktop.Configure(v.NewPage(pageCfg), appCfg)
 }
 
-func buildConfig(ctx context.Context, base, key string, fixture *r.Client) (*model, app.Config, v.PageConfig) {
+func buildConfig(ctx context.Context, base, key string, fixture *r.Client, gl ...GitLabFixture) (*model, app.Config, v.PageConfig) {
 	delivery := &app.Delivery{}
+	wb := workbench.New(ctx, delivery.Post, base, key, fixture)
+	if len(gl) > 0 && gl[0].Client != nil {
+		wb.SetGitLabFixture(gl[0].Client, gl[0].Config)
+	}
 	m := &model{
-		Model:              workbench.New(ctx, delivery.Post, base, key, fixture),
+		Model:              wb,
 		auto:               key != "" || fixture != nil,
 		strip:              newTabStrip(),
 		quickJumpCtrl:      newQuickJumpTrigger(),

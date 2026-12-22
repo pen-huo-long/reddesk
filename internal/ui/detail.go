@@ -10,6 +10,7 @@ import (
 	"github.com/vivaui/viva/gfx"
 	v "github.com/vivaui/viva/ui"
 
+	"reddesk/internal/gitlab"
 	r "reddesk/internal/redmine"
 	"reddesk/internal/ui/components"
 	"reddesk/internal/ui/theme"
@@ -404,7 +405,19 @@ func (m *model) richContextFor(tab *workbench.Tab) richContext {
 		issueRefVer:   m.IssueRefVer,
 		userLogins:    m.UserLogins,
 		userVer:       m.UserVer,
-		dark:          theme.Dark,
+		branchMRs: func() map[string]gitlab.MergeRequest {
+			if tab != nil {
+				return tab.GitLabPrimaryMR
+			}
+			return nil
+		}(),
+		branchMRVer: func() int {
+			if tab != nil {
+				return tab.GitLabVer
+			}
+			return 0
+		}(),
+		dark: theme.Dark,
 	}
 }
 
@@ -769,6 +782,10 @@ func (m *model) contentView(tab *workbench.Tab) {
 						m.HideIssueEdit(tab.Issue.ID)
 						m.OpenTimeEntry(tab.Issue)
 					}
+				}
+				if detailIconTextAction(detailMRIcon, "关联 MR", "关联 MR", m.GitLabLister != nil && m.GitLabLister.Open && m.GitLabLister.IssueID == tab.Issue.ID).Clicked() {
+					clearNoteHighlight(state)
+					m.OpenGitLabLister(tab.Issue, false)
 				}
 				if detailIconTextAction(detailCommentIcon, "评论", "写评论", false).Clicked() {
 					clearNoteHighlight(state)
@@ -1188,10 +1205,16 @@ func (m *model) contentView(tab *workbench.Tab) {
 						})
 						pair("耗时", formatSpentText(x.Spent, x.TotalSpent), "预期时间", hours(x.Estimate))
 						for i := 0; i < len(primaryExtra); i += 2 {
+							renderExtra := func(it attrItem) func() {
+								if isBranchFieldName(it.k) {
+									return func() { m.renderBranchFieldValue(tab, it.v) }
+								}
+								return func() { v.Wrap(value(it.v)) }
+							}
 							if i+1 < len(primaryExtra) {
-								pair(primaryExtra[i].k, primaryExtra[i].v, primaryExtra[i+1].k, primaryExtra[i+1].v)
+								pairRow(primaryExtra[i].k, renderExtra(primaryExtra[i]), primaryExtra[i+1].k, renderExtra(primaryExtra[i+1]))
 							} else {
-								attr(primaryExtra[i].k, primaryExtra[i].v)
+								attrRow(primaryExtra[i].k, renderExtra(primaryExtra[i]))
 							}
 						}
 
@@ -1247,6 +1270,7 @@ func (m *model) contentView(tab *workbench.Tab) {
 					m.richWithHeadings(state, "描述", x.Description, rctx, x.Attachments, func(hb headingBoxRef) {
 						issueHeadingBoxes = append(issueHeadingBoxes, hb)
 					})
+					m.renderBranchChipStrip("desc", x.Description, tab)
 
 					// 2.5 检查列表（Redmine Checklists 插件数据，支持勾选与默认折叠）
 					if len(x.Checklists) > 0 {
@@ -1260,6 +1284,10 @@ func (m *model) contentView(tab *workbench.Tab) {
 					// 4. 子任务与相关的问题（单行紧凑列表，支持折叠且 0 条或 >5 条默认收起）
 					v.Divider()
 					m.relationsSection(state, x)
+
+					// 4.5 关联的 GitLab MR 与测试/流水线
+					m.gitlabMRsSection(state, tab)
+					m.gitlabTestsSection(state, tab)
 
 					// 5. 评论与动态区（直接接在详情下方）
 					v.Divider()
@@ -1808,6 +1836,7 @@ func (m *model) historyList(scroll v.Box, state *tabViewState, x *r.Issue, rctx 
 			}
 			if row.notes != "" {
 				m.rich(state, fmt.Sprintf("评论 %d", row.index), row.notes, rctx, x.Attachments)
+				m.renderBranchChipStrip(fmt.Sprintf("note-%d", row.index), row.notes, m.ActiveTab())
 			}
 		})
 		v.Divider()

@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"reddesk/internal/gitlab"
 	r "reddesk/internal/redmine"
 )
 
@@ -21,18 +22,28 @@ const (
 )
 
 type Tab struct {
-	Key           string
-	Kind          TabKind
-	Title         string
-	Pinned        bool
-	Row           r.Row
-	Issue         r.Issue
-	Wiki          r.Wiki
-	Loading       bool
-	Err           string
-	PendingNote   int
-	DetailContext context.Context
-	detail        task
+	Key             string
+	Kind            TabKind
+	Title           string
+	Pinned          bool
+	Row             r.Row
+	Issue           r.Issue
+	Wiki            r.Wiki
+	Loading         bool
+	Err             string
+	PendingNote     int
+	DetailContext   context.Context
+	detail          task
+	GitLabBranches  []string
+	GitLabBranchMRs map[string][]gitlab.MergeRequest
+	GitLabPrimaryMR map[string]gitlab.MergeRequest
+	GitLabAllMRs    []gitlab.MergeRequest
+	GitLabTests     []gitlab.TestJob
+	GitLabPipelines []gitlab.Pipeline
+	GitLabLoading   bool
+	GitLabErr       string
+	GitLabVer       int
+	gitlabTask      task
 }
 
 func (t *Tab) Permanent() bool {
@@ -388,6 +399,7 @@ func (m *Model) loadTab(t *Tab) {
 				t.Row.Owner = issue.Assignee.Name
 				t.Row.Progress = issue.Progress
 				t.Title = titleForRow(t.Row)
+				m.LoadTabGitLab(t)
 			} else if t.Kind == TabWiki && wiki.Title != "" {
 				t.Row.Title = wiki.Title
 				t.Title = wiki.Title
@@ -485,6 +497,7 @@ func (m *Model) CloseTab(key string, force bool) bool {
 		return false
 	}
 	t.detail.stop()
+	t.gitlabTask.stop()
 	t.DetailContext = nil
 	m.recordClosed(t)
 	m.Tabs = slices.Delete(m.Tabs, idx, idx+1)

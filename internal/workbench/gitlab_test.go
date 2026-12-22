@@ -1,0 +1,136 @@
+package workbench
+
+import (
+	"context"
+	"sync"
+	"testing"
+	"time"
+
+	"reddesk/internal/gitlab"
+	r "reddesk/internal/redmine"
+)
+
+type fakeGitLabReader struct {
+	mu          sync.Mutex
+	branchCalls int
+	issueCalls  int
+	branchMRs   map[string][]gitlab.MergeRequest
+	issueMRs    map[int][]gitlab.MergeRequest
+	issueErr    error
+	pipes       []gitlab.Pipeline
+	tests       []gitlab.TestJob
+}
+
+func (f *fakeGitLabReader) TestConnection(context.Context) (string, error) {
+	return "连接成功：Demo", nil
+}
+
+func (f *fakeGitLabReader) BranchMergeRequests(_ context.Context, p gitlab.ParsedBranch) ([]gitlab.MergeRequest, error) {
+	f.mu.Lock()
+	f.branchCalls++
+	mrs := f.branchMRs[p.BranchName]
+	f.mu.Unlock()
+	return mrs, nil
+}
+
+func (f *fakeGitLabReader) IssueMergeRequests(_ context.Context, issueID int) ([]gitlab.MergeRequest, error) {
+	f.mu.Lock()
+	f.issueCalls++
+	err := f.issueErr
+	mrs := f.issueMRs[issueID]
+	f.mu.Unlock()
+	return mrs, err
+}
+
+func (f *fakeGitLabReader) BranchPipelines(context.Context, gitlab.ParsedBranch) ([]gitlab.Pipeline, error) {
+	return f.pipes, nil
+}
+
+func (f *fakeGitLabReader) CustomTestJobs(context.Context, []string) ([]gitlab.TestJob, error) {
+	return f.tests, nil
+}
+
+func waitDelivered(t *testing.T, ch chan func()) {
+	t.Helper()
+	deadline := time.After(2 * time.Second)
+	for {
+		select {
+		case fn := <-ch:
+			fn()
+			return
+		case <-deadline:
+			t.Fatal("timed out waiting for posted callback")
+		}
+	}
+}
+
+func TestLoadTabGitLabAndLister(t *testing.T) {
+	ch := make(chan func(), 16)
+	post := func(fn func()) bool {
+		ch <- fn
+		return true
+	}
+	m := New(t.Context(), post, "https://redmine.example.org", "key", nil)
+	fake := &fakeGitLabReader{
+		branchMRs: map[string][]gitlab.MergeRequest{
+			"feature/demo-1": {
+				{ID: 101, State: "opened", SourceBranch: "feature/demo-1", Title: "MR 1", WebURL: "https://gitlab.example.org/mr/101"},
+			},
+		},
+		issueMRs: map[int][]gitlab.MergeRequest{
+			1: {{ID: 101, State: "opened", SourceBranch: "feature/demo-1", Assignee: &gitlab.UserRef{Name: "A"}, BlockingDiscussionsResolved: true}},
+			2: {{ID: 102, State: "merged", SourceBranch: "hotfix/demo-2"}},
+		},
+		pipes: []gitlab.Pipeline{{ID: 50, Status: "success", Ref: "feature/demo-1"}},
+	}
+	m.gitlabClient = fake
+	m.GitLabConfig = gitlab.DefaultConfig()
+	m.GitLabConfig.URL = "https://gitlab.example.org"
+	m.GitLabConfig.DefaultProject = "7"
+
+	tab := &Tab{
+		Key:  "issue:1",
+		Kind: TabIssue,
+		Issue: r.Issue{
+			ID:          1,
+			Subject:     "主任务",
+			Description: "关联分支 feature/demo-1，忽略 <code>feature/ignored</code>",
+			Children:    []r.ChildIssue{{ID: 2, Subject: "子任务"}},
+		},
+	}
+	m.Tabs = []*Tab{tab}
+
+	m.LoadTabGitLab(tab)
+	waitDelivered(t, ch)
+	if len(tab.GitLabBranches) != 1 || tab.GitLabBranches[0] != "feature/demo-1" {
+		t.Fatalf("unexpected extracted branches: %v", tab.GitLabBranches)
+	}
+	if len(tab.GitLabAllMRs) != 1 || tab.GitLabAllMRs[0].ID != 101 {
+		t.Fatalf("unexpected tab MRs: %+v", tab.GitLabAllMRs)
+	}
+	if len(tab.GitLabPipelines) != 1 || tab.GitLabPipelines[0].ID != 50 {
+		t.Fatalf("unexpected pipelines: %+v", tab.GitLabPipelines)
+	}
+
+	// Open lister -> fetches both #1 and #2, defaults to opened
+	m.OpenGitLabLister(tab.Issue, false)
+	waitDelivered(t, ch)
+	if m.GitLabLister.Stats["total"] != 2 || m.GitLabLister.Stats["opened"] != 1 || m.GitLabLister.StateFilter != "opened" {
+		t.Fatalf("unexpected lister state: %+v", m.GitLabLister)
+	}
+	callsAfterFirst := fake.issueCalls
+
+	// Re-open without forceRefresh -> hits 5m cache
+	m.OpenGitLabLister(tab.Issue, false)
+	if fake.issueCalls != callsAfterFirst {
+		t.Fatalf("expected cache hit without new calls, got %d vs %d", fake.issueCalls, callsAfterFirst)
+	}
+
+	// Auth error aborts and sets AuthErrStatus
+	fake.issueErr = gitlab.StatusError{Code: 401}
+	m.OpenGitLabLister(tab.Issue, true)
+	waitDelivered(t, ch)
+	if m.GitLabLister.AuthErrStatus != 401 {
+		t.Fatalf("expected AuthErrStatus 401, got %d", m.GitLabLister.AuthErrStatus)
+	}
+}

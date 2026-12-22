@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"reddesk/internal/gitlab"
 	r "reddesk/internal/redmine"
 	"reddesk/internal/store"
 )
@@ -175,6 +176,21 @@ type Model struct {
 	TimeEdit                        *TimeEntryEditDraft
 	NewIssue                        *NewIssueDraft
 	uploadSeq                       uint64
+	gitlabFixture                   *gitlab.Client
+	gitlabFixtureCfg                gitlab.Config
+	gitlabClient                    gitlabReader
+	gitlabFile                      store.GitLabFile
+	gitlabAccountKey                string
+	GitLabConfig                    gitlab.Config
+	GitLabToken                     string
+	GitLabTokenSaved                bool
+	GitLabTestBusy                  bool
+	GitLabTestMsg                   string
+	GitLabTestErr                   string
+	gitlabTestTask                  task
+	GitLabLister                    *GitLabListerState
+	gitlabListerCache               map[int]*GitLabListerCache
+	gitlabListerTask                task
 }
 
 type SearchSnapshot struct {
@@ -229,6 +245,7 @@ func New(ctx context.Context, post func(func()) bool, base, key string, fixture 
 		fetchedMetaIssues:   make(map[int]bool),
 		checklistBusy:       make(map[int]bool),
 		RelationDrafts:      make(map[int]*RelationDraft),
+		gitlabListerCache:   make(map[int]*GitLabListerCache),
 	}
 }
 
@@ -240,6 +257,8 @@ func (m *Model) Disconnect(msg string) {
 	m.projectOpt.stop()
 	m.trackerOpt.stop()
 	m.timeEditLookup.stop()
+	m.gitlabTestTask.stop()
+	m.gitlabListerTask.stop()
 	if m.issueRefTimer != nil {
 		m.issueRefTimer.Stop()
 		m.issueRefTimer = nil
@@ -248,6 +267,7 @@ func (m *Model) Disconnect(msg string) {
 	m.WikiResults.stop()
 	for _, tab := range m.Tabs {
 		tab.detail.stop()
+		tab.gitlabTask.stop()
 	}
 	for _, ws := range m.WidgetStates {
 		ws.task.stop()
@@ -259,10 +279,14 @@ func (m *Model) Disconnect(msg string) {
 		Base:                m.Base,
 		Err:                 msg,
 		fixture:             m.fixture,
+		gitlabFixture:       m.gitlabFixture,
+		gitlabFixtureCfg:    m.gitlabFixtureCfg,
 		connect:             m.connect,
 		projectOpt:          m.projectOpt,
 		trackerOpt:          m.trackerOpt,
 		timeEditLookup:      m.timeEditLookup,
+		gitlabTestTask:      m.gitlabTestTask,
+		gitlabListerTask:    m.gitlabListerTask,
 		WidgetStates:        make(map[string]*WidgetData),
 		SearchSnapshots:     make(map[string]SearchSnapshot),
 		CommentDrafts:       make(map[int]*CommentDraft),
@@ -288,6 +312,7 @@ func (m *Model) Disconnect(msg string) {
 		fetchedMetaIssues:   make(map[int]bool),
 		checklistBusy:       make(map[int]bool),
 		RelationDrafts:      make(map[int]*RelationDraft),
+		gitlabListerCache:   make(map[int]*GitLabListerCache),
 	}
 }
 
@@ -490,6 +515,7 @@ func (m *Model) login(restoring bool) {
 
 			m.Query = r.Query{}
 			m.Applied = r.Query{}
+			m.loadGitLabConfig(base, u.ID)
 			m.OpenDashboard()
 			m.restoreUpdateTabs(base, u.ID)
 			m.RefreshAllWidgets()
