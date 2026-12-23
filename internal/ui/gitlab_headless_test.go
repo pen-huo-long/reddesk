@@ -98,13 +98,26 @@ func TestDashboardMyMRsWidget(t *testing.T) {
 	click("完成自定义")
 
 	expect("我的 MR")
-	expect("修复网络重连后进度未更新")
+	expect("与我相关 3")
+	expect("我创建的 1")
+	expect("指派给我 2")
+	expect("待我审阅 0")
+	expect("#8042 修复网络重连后进度未更新")
 	check(w.Expect("exists", "工作台 MR 流水线 1001", "within", "3000"))
 	check(w.Expect("exists", "跳转工单 #8042 (MR 1001)", "within", "3000"))
 
-	// 点击标题中的 #8042 跳转到对应工单，并验证正文不再渲染重复分支芯片条
+	// 切换标题右侧平铺筛选（零网络请求）
+	click("筛选 MR 我创建的")
+	expect("#8031 Draft: 清理任务退出句柄")
+	click("筛选 MR 待我审阅")
+	expect("当前分类下暂无待处理的 MR")
+	click("筛选 MR 与我相关")
+	expect("#8042 修复网络重连后进度未更新")
+
+	// 点击标题右侧轻量 #8042 跳转到对应工单，并验证正文原位渲染分支 MR 模块且无重复芯片条
 	click("跳转工单 #8042 (MR 1001)")
 	expect("相关的 MRs (2)")
+	check(w.Expect("exists", "打开正文分支 MR feature/demo-8042 (描述-1-1)", "within", "3000"))
 	if _, err := w.Locate("打开芯片流水线 desc-1001"); err == nil {
 		t.Fatal("expected duplicate branch chip strip under description to be removed")
 	}

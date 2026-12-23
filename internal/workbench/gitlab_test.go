@@ -62,11 +62,11 @@ func (f *fakeGitLabReader) MergeRequestLatestPipeline(context.Context, int, int)
 
 func (f *fakeGitLabReader) MyMergeRequests(_ context.Context, scope string) ([]gitlab.MergeRequest, error) {
 	if scope == "assigned" {
-		return []gitlab.MergeRequest{{ID: 201, IID: 21, ProjectID: 7, State: "opened", Title: "#8042 my assigned MR", SourceBranch: "feature/demo-1"}}, nil
+		return []gitlab.MergeRequest{{ID: 201, IID: 21, ProjectID: 7, State: "opened", Title: "#8042 my assigned MR", SourceBranch: "feature/demo-1", MyAssigned: true}}, nil
 	}
 	return []gitlab.MergeRequest{
-		{ID: 201, IID: 21, ProjectID: 7, State: "opened", Title: "#8042 my assigned MR", SourceBranch: "feature/demo-1"},
-		{ID: 202, IID: 22, ProjectID: 7, State: "opened", Title: "#8031 my review MR", SourceBranch: "hotfix/demo-2"},
+		{ID: 201, IID: 21, ProjectID: 7, State: "opened", Title: "#8042 my assigned MR", SourceBranch: "feature/demo-1", MyAssigned: true, MyAuthored: true},
+		{ID: 202, IID: 22, ProjectID: 7, State: "opened", Title: "#8031 my review MR", SourceBranch: "hotfix/demo-2", MyReviewer: true},
 	}, nil
 }
 
@@ -199,12 +199,23 @@ func TestDashboardMyMRsWidget(t *testing.T) {
 	if ws.MRs[0].HeadPipeline == nil || ws.MRs[0].HeadPipeline.ID != 88 {
 		t.Fatalf("expected head pipeline 88, got %+v", ws.MRs[0].HeadPipeline)
 	}
+	all, authored, assigned, reviewer := ws.MRCounts()
+	if all != 2 || authored != 1 || assigned != 1 || reviewer != 1 {
+		t.Fatalf("expected counts (2,1,1,1), got (%d,%d,%d,%d)", all, authored, assigned, reviewer)
+	}
+	prevVer := ws.ListVersion
 	if !m.UpdateWidgetMRScope("builtin:my_mrs", "assigned") {
 		t.Fatal("failed to update MR scope")
 	}
-	waitDelivered(t, ch)
-	if ws.Total != 1 || ws.MRs[0].ID != 201 {
-		t.Fatalf("expected 1 assigned MR (201), got %+v", ws.MRs)
+	if ws.ListVersion <= prevVer {
+		t.Fatalf("expected scope switch to bump ListVersion without reload, got %d vs %d", ws.ListVersion, prevVer)
+	}
+	filtered := ws.FilteredMRs("assigned")
+	if len(filtered) != 1 || filtered[0].ID != 201 {
+		t.Fatalf("expected 1 assigned MR (201), got %+v", filtered)
+	}
+	if a2, _, _, _ := ws.MRCounts(); a2 != 2 {
+		t.Fatalf("expected full MR counts preserved after scope switch, got %d", a2)
 	}
 }
 

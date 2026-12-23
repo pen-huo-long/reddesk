@@ -6,6 +6,7 @@ import (
 
 	"github.com/vivaui/viva/markdown"
 
+	"reddesk/internal/gitlab"
 	r "reddesk/internal/redmine"
 )
 
@@ -408,6 +409,39 @@ func TestIsPlainTableCell(t *testing.T) {
 	for _, s := range rich {
 		if isPlainTableCell(s) {
 			t.Errorf("expected rich cell for %q", s)
+		}
+	}
+}
+
+func TestSplitLineBranchTokens(t *testing.T) {
+	mrs := map[string]gitlab.MergeRequest{
+		"feature/demo-8042": {ID: 1, State: "merged", WebURL: "https://gitlab.example.org/mr/1"},
+		"hotfix/demo-9001":  {ID: 2, State: "opened", WebURL: "https://gitlab.example.org/mr/2"},
+	}
+
+	toks, ok := splitLineBranchTokens("源分支: feature/demo-8042", mrs)
+	if !ok || len(toks) != 2 || toks[0].text != "源分支: " || toks[1].branch != "feature/demo-8042" {
+		t.Fatalf("unexpected tokens for spaced colon: ok=%v toks=%+v", ok, toks)
+	}
+
+	toks, ok = splitLineBranchTokens("源分支:feature/demo-8042 合并后验证", mrs)
+	if !ok || len(toks) != 3 || toks[0].text != "源分支:" || toks[1].branch != "feature/demo-8042" || toks[2].text != " 合并后验证" {
+		t.Fatalf("unexpected tokens for tight colon: ok=%v toks=%+v", ok, toks)
+	}
+
+	toks, ok = splitLineBranchTokens("对比 feature/demo-8042 和 hotfix/demo-9001", mrs)
+	if !ok || len(toks) != 4 || toks[1].branch != "feature/demo-8042" || toks[3].branch != "hotfix/demo-9001" {
+		t.Fatalf("unexpected tokens for multi-branch line: ok=%v toks=%+v", ok, toks)
+	}
+
+	for _, skip := range []string{
+		"行内代码 `feature/demo-8042` 忽略",
+		"Textile 代码 @feature/demo-8042@ 忽略",
+		"链接 https://gitlab.example.org/feature/demo-8042 忽略",
+		"前缀 proj:feature/demo-8042 忽略",
+	} {
+		if got, matched := splitLineBranchTokens(skip, mrs); matched {
+			t.Errorf("expected skip for %q, got %+v", skip, got)
 		}
 	}
 }

@@ -544,14 +544,16 @@ func (m *model) widgetCardBox(w store.Widget, x, y, width, height float32) {
 	card.Children(func() {
 		components.Row(func() {
 			components.Title(w.Title)
-			if w.Kind != store.WidgetWeekTime && ws.Total > 0 {
+			if w.Kind != store.WidgetWeekTime && w.Kind != store.WidgetMyMRs && ws.Total > 0 {
 				components.Small(fmt.Sprintf("%d 项", ws.Total))
+			}
+			if w.Kind == store.WidgetMyMRs && !m.customizeOpen && width >= 520 {
+				m.dashboardMyMRScopeTabs(w, ws)
 			}
 			v.Spacer()
 			if !m.customizeOpen {
-				if w.Kind == store.WidgetAssigned || w.Kind == store.WidgetMyMRs {
-					hasFilter := (w.Kind == store.WidgetAssigned && (w.Sort != "" || len(w.Statuses) > 0)) ||
-						(w.Kind == store.WidgetMyMRs && w.MRScope != "")
+				if w.Kind == store.WidgetAssigned {
+					hasFilter := w.Sort != "" || len(w.Statuses) > 0
 					isOpen := m.widgetSettingsOpen && m.widgetSettingsID == w.ID
 					btnBg := theme.Faint
 					btnHover := theme.Hover
@@ -560,10 +562,6 @@ func (m *model) widgetCardBox(w store.Widget, x, y, width, height float32) {
 						btnBg = theme.Blue
 						btnHover = theme.BlueHover
 						iconColor = theme.Accent
-					}
-					tip := "排序与状态筛选"
-					if w.Kind == store.WidgetMyMRs {
-						tip = "筛选 MR 范围"
 					}
 					setBtn := components.IconButton(components.IconButtonSpec{
 						Label:     "设置 " + w.Title,
@@ -574,7 +572,7 @@ func (m *model) widgetCardBox(w store.Widget, x, y, width, height float32) {
 						HoverBg:   btnHover,
 						PressBg:   theme.Press,
 						Ink:       iconColor,
-						Tooltip:   tip,
+						Tooltip:   "排序与状态筛选",
 						SkipFocus: true,
 					})
 					if setBtn.Clicked() {
@@ -593,11 +591,7 @@ func (m *model) widgetCardBox(w store.Widget, x, y, width, height float32) {
 							Offset:  4,
 							Instant: true,
 						}, func() {
-							if w.Kind == store.WidgetMyMRs {
-								m.widgetMRSettingsContent(w)
-							} else {
-								m.widgetSettingsContent(w)
-							}
+							m.widgetSettingsContent(w)
 						})
 					}
 				}
@@ -627,6 +621,11 @@ func (m *model) widgetCardBox(w store.Widget, x, y, width, height float32) {
 				}
 			}
 		})
+		if w.Kind == store.WidgetMyMRs && !m.customizeOpen && width < 520 {
+			v.Flow().FillWidth().Gap(6).Children(func() {
+				m.dashboardMyMRScopeTabs(w, ws)
+			})
+		}
 		if ws.Busy {
 			components.Small("正在加载…")
 			return

@@ -251,6 +251,37 @@ func branchLinkTooltip(br string, mr gitlab.MergeRequest) string {
 	return "点击在浏览器打开 MR：" + br
 }
 
+type branchMRWidgetLabels struct {
+	linkLabel string
+	copyLabel string
+	pipeLabel string
+	tsKey     string
+}
+
+func (m *model) renderBranchMRInline(br string, mr gitlab.MergeRequest, labels branchMRWidgetLabels) {
+	renderMRBadge(gitlab.MRStateText(mr.State), mr.State)
+	linkBtn := components.Hand(
+		v.ButtonBase(labels.linkLabel).Height(24).PadX(7).Radius(5).
+			Background(theme.White).Border(1, theme.Border).Tooltip(branchLinkTooltip(br, mr)),
+	).Hover(v.Look{}.Background(theme.Blue).Border(theme.Accent)).
+		Pressed(v.Look{}.Background(theme.BlueHover).Border(theme.Accent)).
+		Children(func() {
+			v.Text(br).FontSize(13).Bold().Color(theme.Accent).Ellipsis()
+		})
+	if linkBtn.Clicked() && mr.WebURL != "" {
+		m.openExternal(mr.WebURL)
+	}
+	m.copyBranchWithFeedback(br, labels.copyLabel)
+	m.renderMRPipelineBadge(labels.pipeLabel, mr)
+	ts, tsTip := mr.UpdatedAt, "更新时间"
+	if mr.MergedAt != "" {
+		ts, tsTip = mr.MergedAt, "合并时间"
+	}
+	if ts != "" {
+		renderMetaTip(labels.tsKey, "("+gitlab.FormatDateTime(ts)+")", tsTip, theme.InkMuted, false)
+	}
+}
+
 func (m *model) renderBranchFieldValue(tab *workbench.Tab, raw any) {
 	s := strings.TrimSpace(value(raw))
 	if s == "" || s == "—" {
@@ -268,27 +299,12 @@ func (m *model) renderBranchFieldValue(tab *workbench.Tab, raw any) {
 			mr, hasMR := tab.GitLabPrimaryMR[br]
 			v.Row().FillWidth().Items(v.Center).Gap(6).Children(func() {
 				if hasMR {
-					renderMRBadge(gitlab.MRStateText(mr.State), mr.State)
-					linkBtn := components.Hand(
-						v.ButtonBase("打开分支 MR "+br).Height(24).PadX(7).Radius(5).
-							Background(theme.White).Border(1, theme.Border).Tooltip(branchLinkTooltip(br, mr)),
-					).Hover(v.Look{}.Background(theme.Blue).Border(theme.Accent)).
-						Pressed(v.Look{}.Background(theme.BlueHover).Border(theme.Accent)).
-						Children(func() {
-							v.Text(br).FontSize(13).Bold().Color(theme.Accent).Ellipsis()
-						})
-					if linkBtn.Clicked() && mr.WebURL != "" {
-						m.openExternal(mr.WebURL)
-					}
-					m.copyBranchWithFeedback(br, "复制分支 "+br)
-					m.renderMRPipelineBadge(fmt.Sprintf("打开分支流水线 %d-%d", tab.Issue.ID, mr.ID), mr)
-					ts, tsTip := mr.UpdatedAt, "更新时间"
-					if mr.MergedAt != "" {
-						ts, tsTip = mr.MergedAt, "合并时间"
-					}
-					if ts != "" {
-						renderMetaTip(fmt.Sprintf("br-field-ts-%d-%d", tab.Issue.ID, idx), "("+gitlab.FormatDateTime(ts)+")", tsTip, theme.InkMuted, false)
-					}
+					m.renderBranchMRInline(br, mr, branchMRWidgetLabels{
+						linkLabel: "打开分支 MR " + br,
+						copyLabel: "复制分支 " + br,
+						pipeLabel: fmt.Sprintf("打开分支流水线 %d-%d", tab.Issue.ID, mr.ID),
+						tsKey:     fmt.Sprintf("br-field-ts-%d-%d", tab.Issue.ID, idx),
+					})
 				} else {
 					renderMetaTip(fmt.Sprintf("br-field-plain-%d-%d", tab.Issue.ID, idx), br, "未找到关联 MR，点击右侧图标可复制分支名", theme.Text, false)
 					m.copyBranchWithFeedback(br, "复制分支 "+br)
@@ -411,52 +427,40 @@ func (m *model) gitlabMRsSection(state *tabViewState, tab *workbench.Tab) {
 	})
 }
 
-func (m *model) widgetMRSettingsContent(w store.Widget) {
+func (m *model) dashboardMyMRScopeTabs(w store.Widget, ws *workbench.WidgetData) {
+	all, authored, assigned, reviewer := ws.MRCounts()
 	type scopeOpt struct {
 		key   string
 		label string
+		count int
 	}
 	opts := []scopeOpt{
-		{"", "全部与我相关"},
-		{"assigned", "指派给我"},
-		{"reviewer", "待我审阅"},
-		{"authored", "我创建的"},
+		{"", "与我相关", all},
+		{"authored", "我创建的", authored},
+		{"assigned", "指派给我", assigned},
+		{"reviewer", "待我审阅", reviewer},
 	}
-	v.Column().FillWidth().Gap(8).Children(func() {
-		v.Row().FillWidth().Items(v.Center).Children(func() {
-			v.Text("MR 范围").FontSize(12).Bold().Color(theme.InkMuted)
-			v.Spacer()
-			if w.MRScope != "" {
-				if components.Hand(components.LabelButton("重置默认", "重置 MR 范围").Ghost().Height(22).PadX(6)).Clicked() {
-					m.UpdateWidgetMRScope(w.ID, "")
-				}
+	for _, opt := range opts {
+		selected := w.MRScope == opt.key
+		bg, fg, hoverBg, border := theme.White, theme.InkMuted, theme.Hover, theme.Border
+		if selected {
+			bg, fg, hoverBg, border = theme.Blue, theme.Accent, theme.BlueHover, theme.Accent
+		}
+		text := fmt.Sprintf("%s %d", opt.label, opt.count)
+		btn := components.Hoverable(
+			v.ButtonBase("筛选 MR "+opt.label).Height(24).PadX(8).Radius(12).Shrink(0).
+				Background(bg).Border(1, border),
+			hoverBg, theme.Press,
+		).Children(func() {
+			t := v.Text(text).FontSize(11).Color(fg)
+			if selected {
+				t.Bold()
 			}
 		})
-		for i := 0; i < len(opts); i += 2 {
-			v.Row().FillWidth().Gap(6).Children(func() {
-				for j := range 2 {
-					if i+j >= len(opts) {
-						return
-					}
-					opt := opts[i+j]
-					selected := w.MRScope == opt.key
-					bg, fg, hoverBg, border := theme.Faint, theme.Text, theme.Hover, theme.Border
-					if selected {
-						bg, fg, hoverBg, border = theme.Blue, theme.Accent, theme.BlueHover, theme.Accent
-					}
-					btn := components.Hoverable(
-						v.ButtonBase("MR范围 "+opt.label).Basis(0).Grow(1).Height(28).Radius(6).Background(bg).Border(1, border),
-						hoverBg, theme.Press,
-					).Children(func() {
-						v.Text(opt.label).FontSize(12).Color(fg)
-					})
-					if btn.Clicked() {
-						m.UpdateWidgetMRScope(w.ID, opt.key)
-					}
-				}
-			})
+		if btn.Clicked() && !selected {
+			m.UpdateWidgetMRScope(w.ID, opt.key)
 		}
-	})
+	}
 }
 
 func (m *model) dashboardMyMRsBody(w store.Widget, ws *workbench.WidgetData) {
@@ -476,8 +480,13 @@ func (m *model) dashboardMyMRsBody(w store.Widget, ws *workbench.WidgetData) {
 		v.Wrap(ws.Err).FillWidth().Color(theme.Warn)
 		return
 	}
-	if len(ws.MRs) == 0 {
-		components.Small("暂无待处理的 MR")
+	mrs := ws.FilteredMRs(w.MRScope)
+	if len(mrs) == 0 {
+		if len(ws.MRs) > 0 {
+			components.Small("当前分类下暂无待处理的 MR")
+		} else {
+			components.Small("暂无待处理的 MR")
+		}
 		return
 	}
 	if m.widgetLists == nil {
@@ -495,9 +504,9 @@ func (m *model) dashboardMyMRsBody(w store.Widget, ws *workbench.WidgetData) {
 		listState.NoTypeahead = true
 	}
 	v.Key("widget-mr-list/" + w.ID)
-	v.List(listState, len(ws.MRs), func(lr v.ListRow) {
+	v.List(listState, len(mrs), func(lr v.ListRow) {
 		lr.Element.FillWidth().PadBottom(8)
-		m.dashboardMRRow(ws.MRs[lr.Index])
+		m.dashboardMRRow(mrs[lr.Index])
 	}).Basis(0).Grow(1).FillWidth().AlwaysScrollbars().PadRight(12)
 }
 
@@ -505,72 +514,66 @@ func (m *model) dashboardMRRow(mr gitlab.MergeRequest) {
 	now := time.Now()
 	mrCopy := mr
 	v.Column().FillWidth().Background(theme.White).Border(1, theme.Border).Radius(7).PadX(10).PadY(7).Gap(4).Children(func() {
-		// 第一行：流水线状态图标 + Draft 标签 + 标题（#ID 可跳转到工单，其余文字点击打开浏览器）
+		// 第一行：流水线状态图标 + Draft 标签 + 完整连贯标题（点击打开浏览器）+ 最右侧轻量 #ID 跳转胶囊
 		v.Row().FillWidth().Items(v.Center).Gap(5).Children(func() {
 			m.renderMRPipelineBadge(fmt.Sprintf("工作台 MR 流水线 %d", mrCopy.ID), mrCopy)
 			if mrCopy.Draft {
 				renderMRBadge("Draft", "locked")
 			}
-			segs := gitlab.SplitTitleIssueRefs(mrCopy.Title)
-			if len(segs) == 0 {
-				segs = []gitlab.TitleSegment{{Text: mrCopy.SourceBranch}}
+			fullTitle := strings.TrimSpace(mrCopy.Title)
+			if fullTitle == "" {
+				fullTitle = mrCopy.SourceBranch
 			}
-			growIdx := -1
-			for i, seg := range segs {
-				if seg.IssueID == 0 && strings.TrimSpace(seg.Text) != "" {
-					growIdx = i
-				}
-			}
-			mrTip := mrCopy.Title
+			mrTip := fullTitle
 			if mrTip != "" {
 				mrTip += "\n点击在浏览器打开 MR"
 			} else {
 				mrTip = "点击在浏览器打开 MR"
 			}
-			for i, seg := range segs {
-				if seg.IssueID > 0 {
-					issueID := seg.IssueID
-					tip := fmt.Sprintf("跳转到工单 #%d", issueID)
-					if ref, ok := m.IssueRefs[issueID]; ok && strings.TrimSpace(ref.Subject) != "" {
-						if ref.Status != "" {
-							tip = fmt.Sprintf("#%d [%s] %s", issueID, ref.Status, ref.Subject)
-						} else {
-							tip = fmt.Sprintf("#%d %s", issueID, ref.Subject)
-						}
-					}
-					btn := components.Hand(
-						v.ButtonBase(fmt.Sprintf("跳转工单 #%d (MR %d)", issueID, mrCopy.ID)).
-							Height(22).PadX(5).Radius(4).Shrink(0).
-							Background(theme.Blue).Border(1, theme.AccentSoft).Tooltip(tip),
-					).Hover(v.Look{}.Background(theme.BlueHover).Border(theme.Accent)).
-						Pressed(v.Look{}.Background(theme.BlueHover).Border(theme.Accent)).
-						Children(func() {
-							v.Text(seg.Text).FontSize(12).Bold().Color(theme.Accent)
-						})
-					if btn.Clicked() {
-						m.navigateToRow(r.Row{ID: issueID}, true)
-					}
+			titleBtn := components.Hoverable(
+				v.ButtonBase(fmt.Sprintf("打开工作台 MR %d", mrCopy.ID)).
+					Basis(0).Grow(1).Height(22).PadX(4).Radius(4).Tooltip(mrTip),
+				theme.Blue, theme.BlueHover,
+			).Children(func() {
+				v.Text(fullTitle).FontSize(13).Bold().Color(theme.Text).Ellipsis().Basis(0).Grow(1)
+			})
+			if titleBtn.Clicked() && mrCopy.WebURL != "" {
+				m.openExternal(mrCopy.WebURL)
+			}
+			// 从标题提取去重后的工单 ID（最多展示前 2 个）作为最右侧轻量跳转标签
+			seen := make(map[int]bool, 2)
+			var issueIDs []int
+			for _, seg := range gitlab.SplitTitleIssueRefs(mrCopy.Title) {
+				if seg.IssueID <= 0 || seen[seg.IssueID] {
 					continue
 				}
-				txt := strings.TrimSpace(seg.Text)
-				if txt == "" {
-					continue
+				seen[seg.IssueID] = true
+				issueIDs = append(issueIDs, seg.IssueID)
+				if len(issueIDs) >= 2 {
+					break
 				}
-				base := v.ButtonBase(fmt.Sprintf("打开工作台 MR %d-%d", mrCopy.ID, i)).
-					Height(22).PadX(4).Radius(4).Tooltip(mrTip)
-				if i == growIdx {
-					base = base.Basis(0).Grow(1)
-				} else {
-					base = base.Shrink(0)
-				}
-				titleBtn := components.Hoverable(base, theme.Blue, theme.BlueHover).Children(func() {
-					t := v.Text(txt).FontSize(13).Bold().Color(theme.Text).Ellipsis()
-					if i == growIdx {
-						t.Basis(0).Grow(1)
+			}
+			for _, issueID := range issueIDs {
+				tip := fmt.Sprintf("打开工单 #%d", issueID)
+				if ref, ok := m.IssueRefs[issueID]; ok && strings.TrimSpace(ref.Subject) != "" {
+					if ref.Status != "" {
+						tip = fmt.Sprintf("#%d [%s] %s\n点击打开工单", issueID, ref.Status, ref.Subject)
+					} else {
+						tip = fmt.Sprintf("#%d %s\n点击打开工单", issueID, ref.Subject)
 					}
-				})
-				if titleBtn.Clicked() && mrCopy.WebURL != "" {
-					m.openExternal(mrCopy.WebURL)
+				}
+				id := issueID
+				btn := components.Hand(
+					v.ButtonBase(fmt.Sprintf("跳转工单 #%d (MR %d)", id, mrCopy.ID)).
+						Height(20).PadX(6).Radius(10).Shrink(0).
+						Background(theme.Faint).Border(1, theme.Border).Tooltip(tip),
+				).Hover(v.Look{}.Background(theme.Blue).Border(theme.Accent)).
+					Pressed(v.Look{}.Background(theme.BlueHover).Border(theme.Accent)).
+					Children(func() {
+						v.Text(fmt.Sprintf("#%d", id)).FontSize(11).Color(theme.Accent)
+					})
+				if btn.Clicked() {
+					m.navigateToRow(r.Row{ID: id}, true)
 				}
 			}
 		})

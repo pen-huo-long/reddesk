@@ -679,7 +679,10 @@ func matchBranchMR(s string, i int, branchMRs map[string]gitlab.MergeRequest) (b
 	}
 	if i > 0 {
 		prev := s[i-1]
-		if isASCIIAlphaNumUnder(prev) || prev == '/' || prev == '.' || prev == '-' || prev == ':' {
+		if isASCIIAlphaNumUnder(prev) || prev == '/' || prev == '.' || prev == '-' {
+			return "", gitlab.MergeRequest{}, 0, false
+		}
+		if prev == ':' && i >= 2 && (isASCIIAlphaNumUnder(s[i-2]) || s[i-2] == '-' || s[i-2] == '.') {
 			return "", gitlab.MergeRequest{}, 0, false
 		}
 	}
@@ -3286,6 +3289,198 @@ func (m *model) rich(state *tabViewState, id, src string, ctx richContext, attac
 	m.richWithHeadings(state, id, src, ctx, attachments, nil)
 }
 
+type branchLineToken struct {
+	text   string
+	branch string
+	mr     gitlab.MergeRequest
+}
+
+// splitLineBranchTokens splits a single non-code line around matched GitLab branch names,
+// skipping inline code (`...`, @...@), Markdown links/images, and bare URLs.
+func splitLineBranchTokens(line string, branchMRs map[string]gitlab.MergeRequest) ([]branchLineToken, bool) {
+	if len(branchMRs) == 0 || line == "" {
+		return nil, false
+	}
+	var tokens []branchLineToken
+	matched := false
+	segStart := 0
+	n := len(line)
+	for i := 0; i < n; {
+		// 跳过反引号行内代码 `...`
+		if line[i] == '`' {
+			ticks := 1
+			for i+ticks < n && line[i+ticks] == '`' {
+				ticks++
+			}
+			if end := strings.Index(line[i+ticks:], line[i:i+ticks]); end >= 0 {
+				i = i + ticks + end + ticks
+				continue
+			}
+			i += ticks
+			continue
+		}
+		// 跳过 Textile 行内代码 @...@
+		if line[i] == '@' {
+			if end := strings.IndexByte(line[i+1:], '@'); end >= 0 {
+				i = i + 1 + end + 1
+				continue
+			}
+		}
+		// 跳过 Markdown 图片/链接 [...](...) 或 ![...](...)
+		if (line[i] == '[' || (line[i] == '!' && i+1 < n && line[i+1] == '[')) && !strings.HasPrefix(line[i:], "[[") {
+			start := i
+			if line[i] == '!' {
+				start = i + 1
+			}
+			if closeBr := findClosingBracket(line, start); closeBr >= 0 && closeBr+1 < n && line[closeBr+1] == '(' {
+				if closePar := findClosingParen(line, closeBr+1); closePar >= 0 {
+					i = closePar + 1
+					continue
+				}
+			}
+		}
+		// 跳过裸 URL http:// / https://
+		if strings.HasPrefix(line[i:], "http://") || strings.HasPrefix(line[i:], "https://") {
+			end := i
+			for end < n && line[end] > ' ' && line[end] != ')' && line[end] != ']' {
+				end++
+			}
+			i = end
+			continue
+		}
+		if br, mr, next, ok := matchBranchMR(line, i, branchMRs); ok {
+			if i > segStart {
+				tokens = append(tokens, branchLineToken{text: line[segStart:i]})
+			}
+			tokens = append(tokens, branchLineToken{branch: br, mr: mr})
+			matched = true
+			i = next
+			segStart = next
+			continue
+		}
+		i++
+	}
+	if !matched {
+		return nil, false
+	}
+	if segStart < n {
+		tokens = append(tokens, branchLineToken{text: line[segStart:]})
+	}
+	return tokens, true
+}
+
+func (m *model) renderTextWithBranchMRs(state *tabViewState, segID, src string, ctx richContext, attachments []r.Attachment, fontSize, lineHeight float32) {
+	if len(ctx.branchMRs) == 0 || src == "" {
+		m.richBlock(state, segID, src, ctx, attachments, fontSize, lineHeight)
+		return
+	}
+	type chunk struct {
+		isBranch bool
+		text     string
+		tokens   []branchLineToken
+	}
+	lines := strings.Split(strings.ReplaceAll(src, "\r\n", "\n"), "\n")
+	var chunks []chunk
+	var buf []string
+	flush := func() {
+		if len(buf) == 0 {
+			return
+		}
+		chunks = append(chunks, chunk{text: strings.Join(buf, "\n")})
+		buf = nil
+	}
+	preDepth := 0
+	fence := ""
+	inBC := false
+	hasBranch := false
+	for _, line := range lines {
+		t := strings.TrimSpace(line)
+		opens := len(htmlPreOpen.FindAllStringIndex(line, -1))
+		closes := len(htmlPreClose.FindAllStringIndex(line, -1))
+		if preDepth > 0 {
+			buf = append(buf, line)
+			preDepth += opens - closes
+			if preDepth < 0 {
+				preDepth = 0
+			}
+			continue
+		}
+		if fence != "" {
+			buf = append(buf, line)
+			if t == fence {
+				fence = ""
+			}
+			continue
+		}
+		if strings.HasPrefix(t, "```") || strings.HasPrefix(t, "~~~") {
+			fence = t[:3]
+			buf = append(buf, line)
+			continue
+		}
+		if opens > 0 {
+			preDepth += opens - closes
+			if preDepth < 0 {
+				preDepth = 0
+			}
+			buf = append(buf, line)
+			continue
+		}
+		if inBC {
+			buf = append(buf, line)
+			if t == "" {
+				inBC = false
+			}
+			continue
+		}
+		if textileBC.MatchString(t) {
+			inBC = true
+			buf = append(buf, line)
+			continue
+		}
+		if toks, ok := splitLineBranchTokens(line, ctx.branchMRs); ok {
+			flush()
+			chunks = append(chunks, chunk{isBranch: true, tokens: toks})
+			hasBranch = true
+			continue
+		}
+		buf = append(buf, line)
+	}
+	if !hasBranch {
+		m.richBlock(state, segID, src, ctx, attachments, fontSize, lineHeight)
+		return
+	}
+	flush()
+	v.Column().FillWidth().Gap(2).Children(func() {
+		for idx, ch := range chunks {
+			if !ch.isBranch {
+				if strings.TrimSpace(ch.text) == "" {
+					continue
+				}
+				m.richBlock(state, fmt.Sprintf("%s-p%d", segID, idx), ch.text, ctx, attachments, fontSize, lineHeight)
+				continue
+			}
+			v.Flow().FillWidth().Items(v.Center).Gap(5).Children(func() {
+				for ti, tok := range ch.tokens {
+					if tok.branch == "" {
+						txt := strings.TrimSpace(tok.text)
+						if txt != "" {
+							v.Text(txt).FontSize(fontSize).Color(theme.Text)
+						}
+						continue
+					}
+					v.Key(fmt.Sprintf("%s-br-%d-%d", segID, idx, ti))
+					m.renderBranchMRInline(tok.branch, tok.mr, branchMRWidgetLabels{
+						linkLabel: fmt.Sprintf("打开正文分支 MR %s (%s-%d-%d)", tok.branch, segID, idx, ti),
+						copyLabel: fmt.Sprintf("复制正文分支 %s (%s-%d-%d)", tok.branch, segID, idx, ti),
+						pipeLabel: fmt.Sprintf("打开正文分支流水线 %d (%s-%d-%d)", tok.mr.ID, segID, idx, ti),
+						tsKey:     fmt.Sprintf("body-br-ts-%s-%d-%d", segID, idx, ti),
+					})
+				}
+			})
+		}
+	})
+}
+
 func (m *model) richWithHeadings(state *tabViewState, id, src string, ctx richContext, attachments []r.Attachment, onHeading func(headingBoxRef)) {
 	if state.raw || src == "" {
 		body(src)
@@ -3325,7 +3520,7 @@ func (m *model) richWithHeadings(state *tabViewState, id, src string, ctx richCo
 	}
 	segs := cached.segs
 	if len(segs) == 1 && segs[0].kind == segText {
-		m.richBlock(state, id, src, ctx, attachments, 15, 23)
+		m.renderTextWithBranchMRs(state, id, src, ctx, attachments, 15, 23)
 		return
 	}
 	headings := cached.headings
@@ -3397,7 +3592,7 @@ func (m *model) richWithHeadings(state *tabViewState, id, src string, ctx richCo
 						segID = id
 						usedPrimary = true
 					}
-					m.richBlock(state, segID, seg.text, ctx, attachments, 15, 23)
+					m.renderTextWithBranchMRs(state, segID, seg.text, ctx, attachments, 15, 23)
 				}
 			}
 		})

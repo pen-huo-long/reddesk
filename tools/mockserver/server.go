@@ -118,6 +118,7 @@ func newMockState() *mockState {
 		id: 8042, project: 1, tracker: 1, status: 1, priority: 2, owner: 1, version: 1, category: 1, progress: 60,
 		title: "网络重连后进度未更新",
 		description: "h2. 复现步骤\n断线重连后进度仍停留在 68%，刷新后恢复。请 @linzhou 协助复核（\"MR !1024\":https://example.org/demo/-/merge_requests/1024）。\n\n" +
+			"源分支: feature/demo-8042\n\n" +
 			"涉及接口 @resource_capabilities()@、@prepare_inventory()@、@do_refresh()@ 以及路径 @src/demo_test/inventory_test.cpp@。\n\n" +
 			"*%{color:red}重要提示：%* 请在复测前确认版本一致，详见 #8042#note-8。" +
 			"\n\n!{width: 80%}progress.png(进度)!\n\n!{width: 334px}.clipboard-202612021115-udogd.png!\n\n<pre><code class=\"shell\">\necho \"hello reddesk\"\n</code></pre>\n\n" +

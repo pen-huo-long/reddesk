@@ -171,12 +171,21 @@ func TestMyMergeRequestsScopes(t *testing.T) {
 	if err != nil || len(all) != 3 || all[0].ID != 3 || all[1].ID != 2 || all[2].ID != 1 {
 		t.Fatalf("expected [3,2,1], got (%+v, %v)", all, err)
 	}
+	if !all[0].MyReviewer || all[0].MyAssigned || all[0].MyAuthored {
+		t.Fatalf("expected MR 3 to be reviewer only, got %+v", all[0])
+	}
+	if !all[1].MyAuthored || all[1].MyAssigned || all[1].MyReviewer {
+		t.Fatalf("expected MR 2 to be authored only, got %+v", all[1])
+	}
+	if !all[2].MyAssigned || !all[2].MyAuthored || all[2].MyReviewer {
+		t.Fatalf("expected MR 1 to be assigned+authored, got %+v", all[2])
+	}
 	assigned, err := c.MyMergeRequests(t.Context(), "assigned")
-	if err != nil || len(assigned) != 1 || assigned[0].ID != 1 {
+	if err != nil || len(assigned) != 1 || assigned[0].ID != 1 || !assigned[0].MyAssigned {
 		t.Fatalf("assigned got (%+v, %v)", assigned, err)
 	}
 	rev, err := c.MyMergeRequests(t.Context(), "reviewer")
-	if err != nil || len(rev) != 1 || rev[0].ID != 3 {
+	if err != nil || len(rev) != 1 || rev[0].ID != 3 || !rev[0].MyReviewer {
 		t.Fatalf("reviewer got (%+v, %v)", rev, err)
 	}
 }

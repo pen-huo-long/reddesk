@@ -28,6 +28,61 @@ type WidgetData struct {
 	query            r.Query
 }
 
+// MRCounts returns total and per-role counts across all cached MRs.
+func (ws *WidgetData) MRCounts() (all, authored, assigned, reviewer int) {
+	if ws == nil {
+		return 0, 0, 0, 0
+	}
+	all = len(ws.MRs)
+	for _, mr := range ws.MRs {
+		if mr.MyAuthored {
+			authored++
+		}
+		if mr.MyAssigned {
+			assigned++
+		}
+		if mr.MyReviewer {
+			reviewer++
+		}
+	}
+	return all, authored, assigned, reviewer
+}
+
+// FilteredMRs returns the cached MR subset matching scope ("", "authored", "assigned", "reviewer").
+func (ws *WidgetData) FilteredMRs(scope string) []gitlab.MergeRequest {
+	if ws == nil {
+		return nil
+	}
+	switch normalizeWidgetMRScope(scope) {
+	case "authored":
+		var out []gitlab.MergeRequest
+		for _, mr := range ws.MRs {
+			if mr.MyAuthored {
+				out = append(out, mr)
+			}
+		}
+		return out
+	case "assigned":
+		var out []gitlab.MergeRequest
+		for _, mr := range ws.MRs {
+			if mr.MyAssigned {
+				out = append(out, mr)
+			}
+		}
+		return out
+	case "reviewer":
+		var out []gitlab.MergeRequest
+		for _, mr := range ws.MRs {
+			if mr.MyReviewer {
+				out = append(out, mr)
+			}
+		}
+		return out
+	default:
+		return ws.MRs
+	}
+}
+
 func widgetPageSize(w store.Widget) int {
 	rowSpan := w.RowSpan
 	if rowSpan <= 0 {
@@ -192,7 +247,6 @@ func (m *Model) refreshWidgetMode(id string, silent bool) {
 			ws.Err = "尚未配置 GitLab，请在「设置 → GitLab 集成」中完成配置"
 			return
 		}
-		scope := widget.MRScope
 		if !silent {
 			ws.LoadingMore = false
 			ws.Offset = 0
@@ -203,7 +257,7 @@ func (m *Model) refreshWidgetMode(id string, silent bool) {
 			var changed bool
 			var err error
 			if silent {
-				mrs, changed, err = gl.MyMergeRequestsIfModified(ctx, scope)
+				mrs, changed, err = gl.MyMergeRequestsIfModified(ctx, "")
 				if err == nil && !changed {
 					post(func() {
 						if seq == ws.task.seq && m.gitlabClient == gl {
@@ -214,7 +268,7 @@ func (m *Model) refreshWidgetMode(id string, silent bool) {
 					return
 				}
 			} else {
-				mrs, err = gl.MyMergeRequests(ctx, scope)
+				mrs, err = gl.MyMergeRequests(ctx, "")
 			}
 			if err == nil && ctx.Err() == nil && len(mrs) > 0 {
 				enrichMRPipelines(ctx, gl, mrs, 20)
@@ -512,6 +566,10 @@ func (m *Model) UpdateWidgetMRScope(id, scope string) bool {
 	next[idx].MRScope = normalizeWidgetMRScope(scope)
 	if !m.SaveWidgets(next) {
 		return false
+	}
+	if ws := m.WidgetStates[id]; ws != nil && !ws.LastSyncedAt.IsZero() && ws.Err == "" {
+		ws.ListVersion++
+		return true
 	}
 	m.RefreshWidget(id)
 	return true

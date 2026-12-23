@@ -76,6 +76,9 @@ type MergeRequest struct {
 	References                  struct {
 		Full string `json:"full"`
 	} `json:"references"`
+	MyAuthored bool `json:"-"`
+	MyAssigned bool `json:"-"`
+	MyReviewer bool `json:"-"`
 }
 
 // ProjectPath returns the namespace/project portion before "!" in references.full.
@@ -835,11 +838,27 @@ func (c *Client) myMergeRequests(ctx context.Context, scope string, useETag bool
 			"per_page": {"50"},
 		}
 	}
+	applyRole := func(list []MergeRequest, role string) {
+		for i := range list {
+			switch role {
+			case "assigned":
+				list[i].MyAssigned = true
+			case "authored":
+				list[i].MyAuthored = true
+			case "reviewer":
+				list[i].MyReviewer = true
+			}
+		}
+	}
 	switch strings.TrimSpace(scope) {
 	case "assigned":
-		return fetch(baseQ("assigned_to_me"))
+		list, changed, err := fetch(baseQ("assigned_to_me"))
+		applyRole(list, "assigned")
+		return list, changed, err
 	case "authored":
-		return fetch(baseQ("created_by_me"))
+		list, changed, err := fetch(baseQ("created_by_me"))
+		applyRole(list, "authored")
+		return list, changed, err
 	case "reviewer":
 		user, err := c.currentUserUsername(ctx)
 		if err != nil {
@@ -847,15 +866,21 @@ func (c *Client) myMergeRequests(ctx context.Context, scope string, useETag bool
 		}
 		q := baseQ("all")
 		q.Set("reviewer_username", user)
-		return fetch(q)
+		list, changed, err := fetch(q)
+		applyRole(list, "reviewer")
+		return list, changed, err
 	}
 
+	type roleList struct {
+		role string
+		list []MergeRequest
+	}
 	var mu sync.Mutex
 	var anyChanged bool
 	var firstErr error
 	var wg sync.WaitGroup
-	var subLists [][]MergeRequest
-	add := func(list []MergeRequest, changed bool, err error) {
+	var subLists []roleList
+	add := func(role string, list []MergeRequest, changed bool, err error) {
 		mu.Lock()
 		defer mu.Unlock()
 		if err != nil {
@@ -866,16 +891,20 @@ func (c *Client) myMergeRequests(ctx context.Context, scope string, useETag bool
 		}
 		if changed {
 			anyChanged = true
-			subLists = append(subLists, list)
+			applyRole(list, role)
+			subLists = append(subLists, roleList{role: role, list: list})
 		}
 	}
-	for _, sc := range []string{"assigned_to_me", "created_by_me"} {
+	for _, item := range []struct{ role, sc string }{
+		{"assigned", "assigned_to_me"},
+		{"authored", "created_by_me"},
+	} {
 		wg.Add(1)
-		go func(s string) {
+		go func(role, s string) {
 			defer wg.Done()
 			list, changed, err := fetch(baseQ(s))
-			add(list, changed, err)
-		}(sc)
+			add(role, list, changed, err)
+		}(item.role, item.sc)
 	}
 	if user, err := c.currentUserUsername(ctx); err == nil && user != "" {
 		wg.Add(1)
@@ -884,7 +913,7 @@ func (c *Client) myMergeRequests(ctx context.Context, scope string, useETag bool
 			q := baseQ("all")
 			q.Set("reviewer_username", user)
 			list, changed, rerr := fetch(q)
-			add(list, changed, rerr)
+			add("reviewer", list, changed, rerr)
 		}()
 	}
 	wg.Wait()
@@ -900,11 +929,17 @@ func (c *Client) myMergeRequests(ctx context.Context, scope string, useETag bool
 		return out, err == nil, err
 	}
 	merged := make(map[int]MergeRequest)
-	for _, list := range subLists {
-		for _, mr := range list {
-			if mr.ID > 0 {
-				merged[mr.ID] = mr
+	for _, sub := range subLists {
+		for _, mr := range sub.list {
+			if mr.ID <= 0 {
+				continue
 			}
+			if prev, exists := merged[mr.ID]; exists {
+				mr.MyAuthored = mr.MyAuthored || prev.MyAuthored
+				mr.MyAssigned = mr.MyAssigned || prev.MyAssigned
+				mr.MyReviewer = mr.MyReviewer || prev.MyReviewer
+			}
+			merged[mr.ID] = mr
 		}
 	}
 	out := make([]MergeRequest, 0, len(merged))
