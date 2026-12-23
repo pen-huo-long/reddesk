@@ -1123,6 +1123,7 @@ func TestCommentPreviewUploadAndSubmit(t *testing.T) {
 	// 切回分栏模式并追加多段文本，验证编辑/预览同步滚动
 	click("分栏模式 评论")
 	click("评论内容")
+	check(w.Keys("ctrl+end"))
 	var longLines strings.Builder
 	for i := 1; i <= 20; i++ {
 		longLines.WriteString("\n第")

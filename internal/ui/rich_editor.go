@@ -26,20 +26,25 @@ const (
 )
 
 type editorSyncState struct {
-	field         v.Field
-	lastSrc       string
-	lastEditY     float32
-	lastPreviewY  float32
-	initialized   bool
-	anchors       []scrollAnchor
-	anchorRaw     string
-	anchorRows    int
-	anchorLineH   float32
-	anchorEditMax float32
-	anchorPrevMax float32
-	anchorDocH    float32
-	anchorDocSrc  string
-	anchorValid   bool
+	field            v.Field
+	boundPtr         *string
+	lastSrc          string
+	lastEditY        float32
+	lastPreviewY     float32
+	initialized      bool
+	previewOriginY   float32
+	previewOriginSet bool
+	previewDocs      []*richDocument
+	anchors          []scrollAnchor
+	anchorRaw        string
+	anchorRows       int
+	anchorLineH      float32
+	anchorEditMax    float32
+	anchorPrevMax    float32
+	anchorDocH       float32
+	anchorDocCount   int
+	anchorDocSig     string
+	anchorValid      bool
 }
 
 type scrollAnchor struct {
@@ -48,9 +53,11 @@ type scrollAnchor struct {
 }
 
 var (
-	anchorStripPrefix = regexp.MustCompile(`^(?:h[1-6]\.\s+|bq\.\s+|bc(?:\([^()]*\))?\.\s+|\*+\s+|#+\s+)`)
-	anchorStripSpan   = regexp.MustCompile(`%\{[^{}\n]*\}`)
-	anchorPureImage   = regexp.MustCompile(`^!.*!$`)
+	anchorStripPrefix  = regexp.MustCompile(`^(?:h[1-6]\.\s+|bq\.\s+|bc(?:\([^()]*\))?\.\s+|\*+\s+|#+\s+|>\s*)`)
+	anchorStripSpan    = regexp.MustCompile(`%\{[^{}\n]*\}`)
+	anchorPureImage    = regexp.MustCompile(`^!.*!$`)
+	anchorInlineLink   = regexp.MustCompile(`"([^"]+)":https?://[^\s<>"'）)]+`)
+	anchorInlineImgAny = regexp.MustCompile(`![^!\n]+!`)
 )
 
 func (m *model) editorSyncState(id string) *editorSyncState {
@@ -116,6 +123,8 @@ func anchorNeedle(rawLine string) string {
 		return ""
 	}
 	s = anchorStripPrefix.ReplaceAllString(s, "")
+	s = anchorInlineLink.ReplaceAllString(s, "$1")
+	s = anchorInlineImgAny.ReplaceAllString(s, "")
 	s = anchorStripSpan.ReplaceAllString(s, "")
 	s = strings.NewReplacer("*", "", "_", "", "@", "", "%", "", "`", "").Replace(s)
 	s = strings.TrimSpace(s)
@@ -129,11 +138,27 @@ func anchorNeedle(rawLine string) string {
 	return strings.TrimSpace(string(runes))
 }
 
-func buildScrollAnchors(raw string, rows []gfx.TextRow, lineH, editMax float32, doc *richDocument, previewMax float32) []scrollAnchor {
+func buildScrollAnchors(raw string, rows []gfx.TextRow, lineH, editMax float32, docs []*richDocument, originY float32, originSet bool, previewMax float32) []scrollAnchor {
+	const searchWindow = 800
 	anchors := []scrollAnchor{{editY: 0, previewY: 0}}
-	if doc != nil && lineH > 0 && len(rows) > 0 && editMax > 0 && previewMax > 0 {
-		plain := doc.PlainText()
+	if len(docs) > 0 && lineH > 0 && len(rows) > 0 && editMax > 0 && previewMax > 0 {
+		docIdx := 0
 		plainPos := 0
+		findIn := func(dIdx, from int, needle string) (found int, ok bool) {
+			if dIdx < 0 || dIdx >= len(docs) || docs[dIdx] == nil {
+				return 0, false
+			}
+			p := docs[dIdx].PlainText()
+			if from >= len(p) {
+				return 0, false
+			}
+			end := min(from+searchWindow, len(p))
+			rel := strings.Index(p[from:end], needle)
+			if rel < 0 {
+				return 0, false
+			}
+			return from + rel, true
+		}
 		for rowIdx, row := range rows {
 			if row.Start < 0 || row.End > len(raw) || row.Start >= row.End {
 				continue
@@ -142,22 +167,28 @@ func buildScrollAnchors(raw string, rows []gfx.TextRow, lineH, editMax float32, 
 			if needle == "" {
 				continue
 			}
-			if plainPos >= len(plain) {
-				break
+			found, ok := findIn(docIdx, plainPos, needle)
+			if !ok && docIdx+1 < len(docs) {
+				if nf, nok := findIn(docIdx+1, 0, needle); nok {
+					docIdx++
+					found, ok = nf, true
+				}
 			}
-			rel := strings.Index(plain[plainPos:], needle)
-			if rel < 0 {
+			if !ok {
 				continue
 			}
-			found := plainPos + rel
-			rect, ok := doc.CaretAt(found)
-			if !ok {
+			doc := docs[docIdx]
+			rect, cok := doc.CaretAt(found)
+			if !cok {
 				continue
 			}
 			ey := float32(rowIdx) * lineH
 			py := rect.Y - doc.paintY
+			if originSet {
+				py = rect.Y - originY
+			}
 			last := anchors[len(anchors)-1]
-			if ey > last.editY+0.5 && ey < editMax-0.5 && py > last.previewY+0.5 && py < previewMax-0.5 {
+			if ey > last.editY+0.5 && ey <= editMax-0.5 && py > last.previewY+0.5 && py <= previewMax-0.5 {
 				anchors = append(anchors, scrollAnchor{editY: ey, previewY: py})
 				plainPos = found + len(needle)
 			}
@@ -172,7 +203,7 @@ func buildScrollAnchors(raw string, rows []gfx.TextRow, lineH, editMax float32, 
 	return anchors
 }
 
-func (m *model) syncSplitScroll(st *editorSyncState, raw string, previewScroll v.Box, doc *richDocument) {
+func (m *model) syncSplitScroll(st *editorSyncState, raw string, previewScroll v.Box, docs []*richDocument) {
 	area := st.field.GetArea()
 	pst := previewScroll.ScrollState()
 	if area == nil || !area.Painted || pst == nil {
@@ -199,11 +230,15 @@ func (m *model) syncSplitScroll(st *editorSyncState, raw string, previewScroll v
 		return
 	}
 	var docH float32
-	var docSrc string
-	if doc != nil {
-		docH = doc.Height()
-		docSrc = doc.rawSrc
+	var sigB strings.Builder
+	for _, d := range docs {
+		if d == nil {
+			continue
+		}
+		docH += d.Height()
+		sigB.WriteString(fmt.Sprintf("%d:%d|", len(d.rawSrc), int(d.Height())))
 	}
+	docSig := sigB.String()
 	if !st.anchorValid ||
 		st.anchorRaw != raw ||
 		st.anchorRows != len(area.Rows) ||
@@ -211,15 +246,17 @@ func (m *model) syncSplitScroll(st *editorSyncState, raw string, previewScroll v
 		st.anchorEditMax != editMax ||
 		st.anchorPrevMax != previewMax ||
 		st.anchorDocH != docH ||
-		st.anchorDocSrc != docSrc {
-		st.anchors = buildScrollAnchors(raw, area.Rows, area.LineHeight, editMax, doc, previewMax)
+		st.anchorDocCount != len(docs) ||
+		st.anchorDocSig != docSig {
+		st.anchors = buildScrollAnchors(raw, area.Rows, area.LineHeight, editMax, docs, st.previewOriginY, st.previewOriginSet, previewMax)
 		st.anchorRaw = raw
 		st.anchorRows = len(area.Rows)
 		st.anchorLineH = area.LineHeight
 		st.anchorEditMax = editMax
 		st.anchorPrevMax = previewMax
 		st.anchorDocH = docH
-		st.anchorDocSrc = docSrc
+		st.anchorDocCount = len(docs)
+		st.anchorDocSig = docSig
 		st.anchorValid = true
 	}
 	anchors := st.anchors
@@ -331,14 +368,84 @@ func editorSelectionRange(st *editorSyncState, src string) (int, int) {
 	return total, total
 }
 
-func commitEditorText(st *editorSyncState, dst *string, next string, selStart, selEnd int) {
-	*dst = next
-	st.field.SetText(next)
-	st.field.Select(selStart, selEnd)
-	if ed := st.field.GetEditor(); ed != nil {
-		ed.SetSelection(text.Range{Start: selStart, End: selEnd})
+func ensureFieldEditor(st *editorSyncState) *text.Editor {
+	ed := st.field.GetEditor()
+	if ed == nil {
+		_ = st.field.Text()
+		ed = st.field.GetEditor()
 	}
-	st.lastSrc = next
+	return ed
+}
+
+func commonPrefixLen(a, b string) int {
+	n := min(len(a), len(b))
+	i := 0
+	for i < n && a[i] == b[i] {
+		i++
+	}
+	for i > 0 && ((i < len(a) && !utf8.RuneStart(a[i])) || (i < len(b) && !utf8.RuneStart(b[i]))) {
+		i--
+	}
+	return i
+}
+
+func commonSuffixLen(a, b string) int {
+	n := min(len(a), len(b))
+	i := 0
+	for i < n && a[len(a)-1-i] == b[len(b)-1-i] {
+		i++
+	}
+	for i > 0 && !utf8.RuneStart(a[len(a)-i]) {
+		i--
+	}
+	return i
+}
+
+func commitEditorText(st *editorSyncState, dst *string, next string, selStart, selEnd int) {
+	ed := ensureFieldEditor(st)
+	if ed == nil {
+		*dst = next
+		st.field.SetText(next)
+		st.field.Select(selStart, selEnd)
+		st.lastSrc = next
+		return
+	}
+	old := ed.String()
+	prefix := commonPrefixLen(old, next)
+	suffix := commonSuffixLen(old[prefix:], next[prefix:])
+	start := ed.RuneIndex(prefix)
+	end := ed.RuneIndex(len(old) - suffix)
+	inserted := next[prefix : len(next)-suffix]
+	after := text.Range{Start: selStart, End: selEnd}
+	ed.BreakUndoGroup()
+	err := ed.ReplaceRangesWith(
+		[]text.Replacement{{Range: text.Range{Start: start, End: end}, Text: inserted}},
+		text.ReplaceRangesOptions{AfterSelection: &after},
+	)
+	if err != nil {
+		ed.SetSelection(text.Range{Start: start, End: end})
+		ed.Insert(inserted)
+		ed.SetSelection(after)
+	}
+	ed.BreakUndoGroup()
+	cur := ed.String()
+	*dst = cur
+	st.lastSrc = cur
+}
+
+func pasteSnippetAtCaret(st *editorSyncState, dst *string, snippet string) {
+	ed := ensureFieldEditor(st)
+	if ed == nil {
+		appendTextileSnippet(dst, snippet)
+		st.field.SetText(*dst)
+		st.field.Select(len(*dst), len(*dst))
+		st.lastSrc = *dst
+		return
+	}
+	ed.Paste(snippet)
+	cur := ed.String()
+	*dst = cur
+	st.lastSrc = cur
 }
 
 func applyEditorInlineWrap(st *editorSyncState, dst *string, prefix, suffix string) {
@@ -383,14 +490,18 @@ func appendTextileSnippet(dst *string, snippet string) {
 	}
 }
 
-func syncFieldWithText(st *editorSyncState, text *string) {
-	if *text != st.lastSrc {
-		st.field.SetText(*text)
-		st.lastSrc = *text
+func syncFieldWithText(st *editorSyncState, dst *string) {
+	if st.boundPtr != dst || *dst != st.lastSrc {
+		st.field.SetText(*dst)
+		if ed := st.field.GetEditor(); ed != nil {
+			ed.ClearHistory()
+		}
+		st.boundPtr = dst
+		st.lastSrc = *dst
 		return
 	}
-	if cur := st.field.Text(); cur != *text {
-		*text = cur
+	if cur := st.field.Text(); cur != *dst {
+		*dst = cur
 		st.lastSrc = cur
 	}
 }
@@ -485,17 +596,16 @@ func (m *model) richEditor(cfg richEditorConfig) {
 					}
 					if len(valid) > 0 {
 						cfg.OnPasteFiles(valid)
+						snippets := make([]string, 0, len(valid))
 						for _, p := range valid {
 							name := filepath.Base(p)
 							if isImageExt(name) {
-								appendTextileSnippet(cfg.Text, "!"+name+"!")
+								snippets = append(snippets, "!"+name+"!")
 							} else {
-								appendTextileSnippet(cfg.Text, "attachment:"+name)
+								snippets = append(snippets, "attachment:"+name)
 							}
 						}
-						st.field.SetText(*cfg.Text)
-						st.field.Select(len(*cfg.Text), len(*cfg.Text))
-						st.lastSrc = *cfg.Text
+						pasteSnippetAtCaret(st, cfg.Text, strings.Join(snippets, "\n"))
 						return true
 					}
 				}
@@ -505,10 +615,7 @@ func (m *model) richEditor(cfg richEditorConfig) {
 					m.pasteSeq++
 					name := fmt.Sprintf("clipboard-%s-%d.png", time.Now().Format("20060102150405"), m.pasteSeq)
 					cfg.OnPasteImage(name, data)
-					appendTextileSnippet(cfg.Text, "!"+name+"!")
-					st.field.SetText(*cfg.Text)
-					st.field.Select(len(*cfg.Text), len(*cfg.Text))
-					st.lastSrc = *cfg.Text
+					pasteSnippetAtCaret(st, cfg.Text, "!"+name+"!")
 					return true
 				}
 			}
@@ -516,6 +623,13 @@ func (m *model) richEditor(cfg richEditorConfig) {
 		}
 
 		renderPreview := func(fill bool) v.Box {
+			st.previewDocs = st.previewDocs[:0]
+			previewCtx := cfg.Ctx
+			previewCtx.onDoc = func(d *richDocument) {
+				if d != nil {
+					st.previewDocs = append(st.previewDocs, d)
+				}
+			}
 			box := v.Scroll().Height(h).AlwaysScrollbars().Background(theme.White).Pad(10).Draw(func(d *v.DrawContext) {
 				if cfg.State != nil && d.Rect.Width > 0 {
 					cfg.State.contentWidth = d.Rect.Width - 20
@@ -527,11 +641,16 @@ func (m *model) richEditor(cfg richEditorConfig) {
 				box = box.Basis(0).Grow(1)
 			}
 			box.Children(func() {
-				if strings.TrimSpace(*cfg.Text) == "" {
-					components.Small("无预览")
-					return
-				}
-				m.rich(cfg.State, "编辑器预览-"+cfg.ID, *cfg.Text, cfg.Ctx, cfg.Attachments)
+				v.Column().FillWidth().Draw(func(d *v.DrawContext) {
+					st.previewOriginY = d.Rect.Y
+					st.previewOriginSet = true
+				}).Children(func() {
+					if strings.TrimSpace(*cfg.Text) == "" {
+						components.Small("无预览")
+						return
+					}
+					m.rich(cfg.State, "编辑器预览-"+cfg.ID, *cfg.Text, previewCtx, cfg.Attachments)
+				})
 			})
 			return box
 		}
@@ -549,11 +668,7 @@ func (m *model) richEditor(cfg richEditorConfig) {
 				v.Row().Width(1).Height(h).Shrink(0).Background(theme.Border)
 				previewScroll = renderPreview(false)
 			})
-			var doc *richDocument
-			if cfg.State != nil && cfg.State.read.docs != nil {
-				doc = cfg.State.read.docs["编辑器预览-"+cfg.ID]
-			}
-			m.syncSplitScroll(st, *cfg.Text, previewScroll, doc)
+			m.syncSplitScroll(st, *cfg.Text, previewScroll, st.previewDocs)
 		default:
 			v.TextArea(&st.field, cfg.FieldLabel, cfg.Placeholder).FillWidth().Height(h).OnPaste(onPaste)
 			syncFieldWithText(st, cfg.Text)

@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/text"
 	r "reddesk/internal/redmine"
 )
 
@@ -50,6 +51,9 @@ func TestAnchorNeedleSkipsImagesAndSyntax(t *testing.T) {
 		{"h2. 复现步骤", "复现步骤"},
 		{"* *重要* 提示", "重要 提示"},
 		{"<pre><code>", ""},
+		{"> 引用文本内容", "引用文本内容"},
+		{`查看 "文档说明":https://example.org/doc 细节`, "查看 文档说明 细节"},
+		{"前文 !inline.png! 后文", "前文  后文"},
 		{"a", ""},
 	}
 	for _, tc := range cases {
@@ -383,5 +387,65 @@ func TestParseQuickJumpAndDefaultCollapse(t *testing.T) {
 	}
 	if defaultSectionOpen(0) || !defaultSectionOpen(1) || !defaultSectionOpen(5) || defaultSectionOpen(6) {
 		t.Fatalf("expected 0 collapsed, 1..5 open, >5 collapsed")
+	}
+}
+
+func TestEditorPasteAtCaretAndUndoSemantics(t *testing.T) {
+	txt := "第一行\n第二行"
+	st := &editorSyncState{}
+	syncFieldWithText(st, &txt)
+	ed := ensureFieldEditor(st)
+	if ed == nil {
+		t.Fatal("expected initialized editor")
+	}
+	if ed.CanUndo() {
+		t.Fatal("initial load must clear undo history")
+	}
+	if ed.Undo() || txt != "第一行\n第二行" || ed.String() != "第一行\n第二行" {
+		t.Fatalf("undo with no edits must not clear text: %q", ed.String())
+	}
+
+	// 将光标移到 "第一行\n" 之后（中间位置，非文末）并粘贴图片
+	caret := len([]rune("第一行\n"))
+	ed.SetSelection(text.Range{Start: caret, End: caret})
+	pasteSnippetAtCaret(st, &txt, "!clipboard-1.png!")
+	want := "第一行\n!clipboard-1.png!第二行"
+	if txt != want || ed.String() != want {
+		t.Fatalf("paste at caret got %q (ed=%q), want %q", txt, ed.String(), want)
+	}
+
+	// 撤销粘贴图片：恢复原文本且不触发全选
+	if !ed.Undo() {
+		t.Fatal("expected undo after paste to succeed")
+	}
+	syncFieldWithText(st, &txt)
+	if txt != "第一行\n第二行" || ed.String() != "第一行\n第二行" {
+		t.Fatalf("undo paste got %q, want %q", txt, "第一行\n第二行")
+	}
+	if sel := ed.Selection(); sel.Start != sel.End {
+		t.Fatalf("undo paste must not select all text, got selection %+v", sel)
+	}
+	// 再次撤销应为 no-op，不能清空全文
+	if ed.Undo() || ed.String() != "第一行\n第二行" {
+		t.Fatalf("second undo must be no-op, got %q", ed.String())
+	}
+
+	// 选中 "第二行" 做工具栏包裹，撤销应只还原该选区而非全选全文
+	s := len([]rune("第一行\n"))
+	e := len([]rune("第一行\n第二行"))
+	ed.SetSelection(text.Range{Start: s, End: e})
+	applyEditorInlineWrap(st, &txt, "*", "*")
+	if txt != "第一行\n*第二行*" {
+		t.Fatalf("wrap got %q, want %q", txt, "第一行\n*第二行*")
+	}
+	if !ed.Undo() {
+		t.Fatal("expected undo after wrap to succeed")
+	}
+	syncFieldWithText(st, &txt)
+	if txt != "第一行\n第二行" {
+		t.Fatalf("undo wrap got %q, want %q", txt, "第一行\n第二行")
+	}
+	if sel := ed.Selection(); sel.Start != s || sel.End != e {
+		t.Fatalf("undo wrap selection got %+v, want %d..%d", sel, s, e)
 	}
 }

@@ -78,6 +78,7 @@ type richContext struct {
 	branchMRs     map[string]gitlab.MergeRequest
 	branchMRVer   int
 	dark          bool
+	onDoc         func(*richDocument)
 }
 
 func (c richContext) key() string {
@@ -1052,8 +1053,9 @@ func isASCIIAlphaNumUnder(b byte) bool {
 }
 
 // consumeTextileCode 解析 Textile 行内代码 @code@：
-// 左侧不能紧接标识符/点（避免邮箱）；扫描闭合 @ 时，若遇到新开 @ 后紧跟标识符字符
-// （如 "@alice 和 @bob"），立即判定不是行内代码，防止吞掉两个 @mention 中间的正文。
+// 左侧不能紧接标识符/点（避免邮箱）；扫描闭合 @ 时，若遇到新开 @ 后紧跟标识符字符：
+// - 若其左侧是词内 ASCII 非分隔字符（如 "@admin1234@example@"、"@ssh root@10.0.0.1@"），视作代码内嵌 '@' 继续向后寻找闭合 '@'；
+// - 否则（如 "@alice 和 @bob"）判定为下一个 @mention/代码起始，立即退出防止吞掉正文。
 func consumeTextileCode(line string, i int) (code string, next int, ok bool) {
 	n := len(line)
 	if i >= n || line[i] != '@' {
@@ -1070,14 +1072,41 @@ func consumeTextileCode(line string, i int) (code string, next int, ok bool) {
 			if j == i+1 {
 				return "", 0, false
 			}
-			// 若该 '@' 后紧跟标识符字符，说明它是下一个 @mention 的起始而非闭合符
+			// 若该 '@' 后紧跟标识符字符，区分词内嵌 '@' 与新的 @mention 起始
 			if j+1 < n && isASCIIAlphaNumUnder(line[j+1]) {
+				prev := line[j-1]
+				if prev > ' ' && prev < 127 && prev != '(' && prev != '[' && prev != '{' && prev != '"' && prev != '\'' && prev != ',' && prev != ';' {
+					continue
+				}
 				return "", 0, false
 			}
 			return line[i+1 : j], j + 1, true
 		}
 	}
 	return "", 0, false
+}
+
+func formatMarkdownCodeSpan(code string) string {
+	maxRun, cur := 0, 0
+	for i := 0; i < len(code); i++ {
+		if code[i] == '`' {
+			cur++
+			if cur > maxRun {
+				maxRun = cur
+			}
+		} else {
+			cur = 0
+		}
+	}
+	if maxRun == 0 {
+		return "`" + code + "`"
+	}
+	fence := strings.Repeat("`", maxRun+1)
+	if strings.HasPrefix(code, "`") || strings.HasSuffix(code, "`") ||
+		(strings.HasPrefix(code, " ") && strings.HasSuffix(code, " ") && strings.Trim(code, " ") != "") {
+		return fence + " " + code + " " + fence
+	}
+	return fence + code + fence
 }
 
 func isMentionTrailingBlocked(b byte) bool {
@@ -1188,9 +1217,7 @@ func transformTextileInline(line string, ctx richContext) string {
 		if line[i] == '@' {
 			if code, next, ok := consumeTextileCode(line, i); ok {
 				flushPlain()
-				b.WriteByte('`')
-				b.WriteString(code)
-				b.WriteByte('`')
+				b.WriteString(formatMarkdownCodeSpan(code))
 				i = next
 				continue
 			}
@@ -1345,7 +1372,35 @@ func transformInline(line string, ctx richContext) string {
 		cleanDest, end := scanURL(m, sm[4])
 		return "[" + escapeMDLabel(m[sm[2]:sm[3]]) + "](" + cleanDest + ")" + m[end:]
 	})
-	line = textileCode.ReplaceAllString(line, "`$1`")
+	var cb strings.Builder
+	cb.Grow(len(line))
+	for i := 0; i < len(line); {
+		if line[i] == '`' {
+			ticks := 1
+			for i+ticks < len(line) && line[i+ticks] == '`' {
+				ticks++
+			}
+			if end := strings.Index(line[i+ticks:], line[i:i+ticks]); end >= 0 {
+				next := i + ticks + end + ticks
+				cb.WriteString(line[i:next])
+				i = next
+				continue
+			}
+			cb.WriteString(line[i : i+ticks])
+			i += ticks
+			continue
+		}
+		if line[i] == '@' {
+			if code, next, ok := consumeTextileCode(line, i); ok {
+				cb.WriteString(formatMarkdownCodeSpan(code))
+				i = next
+				continue
+			}
+		}
+		cb.WriteByte(line[i])
+		i++
+	}
+	line = cb.String()
 	line = applyTextileStyles(line)
 	return expandRefs(line, ctx)
 }
@@ -3321,8 +3376,8 @@ func splitLineBranchTokens(line string, branchMRs map[string]gitlab.MergeRequest
 		}
 		// 跳过 Textile 行内代码 @...@
 		if line[i] == '@' {
-			if end := strings.IndexByte(line[i+1:], '@'); end >= 0 {
-				i = i + 1 + end + 1
+			if _, next, ok := consumeTextileCode(line, i); ok {
+				i = next
 				continue
 			}
 		}
@@ -3859,6 +3914,9 @@ func (m *model) richBlock(state *tabViewState, id, src string, ctx richContext, 
 			doc.selectAll()
 		}
 	})
+	if ctx.onDoc != nil {
+		ctx.onDoc(doc)
+	}
 	if id != "Wiki" && !strings.Contains(id, "#") {
 		for _, a := range attachments {
 			if doc.images[a.ID] {

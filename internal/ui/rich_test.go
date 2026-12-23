@@ -437,11 +437,57 @@ func TestSplitLineBranchTokens(t *testing.T) {
 	for _, skip := range []string{
 		"行内代码 `feature/demo-8042` 忽略",
 		"Textile 代码 @feature/demo-8042@ 忽略",
+		"含 @ 的代码 @admin1234@feature/demo-8042@ 忽略",
 		"链接 https://gitlab.example.org/feature/demo-8042 忽略",
 		"前缀 proj:feature/demo-8042 忽略",
 	} {
 		if got, matched := splitLineBranchTokens(skip, mrs); matched {
 			t.Errorf("expected skip for %q, got %+v", skip, got)
+		}
+	}
+}
+
+func TestTextileInlineCodeWithEmbeddedAt(t *testing.T) {
+	ctx := richContext{
+		baseURL: "https://example.invalid/redmine",
+		project: "demo",
+		userLogins: map[string]string{
+			"alice": "林舟",
+			"bob":   "周宁",
+		},
+	}
+
+	codeCases := []struct {
+		in, want string
+	}{
+		{"密码 @admin1234@example@", "密码 `admin1234@example`"},
+		{"登录 @ssh root@10.0.0.1@ 验证", "登录 `ssh root@10.0.0.1` 验证"},
+		{"账号 @user@host.local@ 可用", "账号 `user@host.local` 可用"},
+		{"表达式 @a@b@c@ 结束", "表达式 `a@b@c` 结束"},
+		{"带反引号 @echo `id`@host@", "带反引号 ``echo `id`@host``"},
+		{"@foo@ 和 @bar@", "`foo` 和 `bar`"},
+	}
+	for _, tc := range codeCases {
+		got := transformTextileInline(tc.in, ctx)
+		if got != tc.want {
+			t.Errorf("transformTextileInline(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+		gotPlain := transformInline(tc.in, ctx)
+		if gotPlain != tc.want {
+			t.Errorf("transformInline(%q) = %q, want %q", tc.in, gotPlain, tc.want)
+		}
+	}
+
+	mentionCases := []struct {
+		in, want string
+	}{
+		{"请 @alice 和 @bob 确认", "请 @林舟 和 @周宁 确认"},
+		{"请 @alice 通知 @bob 查看 @admin1234@example@", "请 @林舟 通知 @周宁 查看 `admin1234@example`"},
+	}
+	for _, tc := range mentionCases {
+		got := transformTextileInline(tc.in, ctx)
+		if got != tc.want {
+			t.Errorf("transformTextileInline(%q) = %q, want %q", tc.in, got, tc.want)
 		}
 	}
 }
