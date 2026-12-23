@@ -49,6 +49,10 @@ var (
 )
 
 func detailIconAction(icon gfx.Icon, label string, disabled bool) v.Box {
+	return detailIconActionTip(icon, label, label, disabled)
+}
+
+func detailIconActionTip(icon gfx.Icon, label, tip string, disabled bool) v.Box {
 	color := theme.InkMuted
 	if disabled {
 		color = theme.Border
@@ -63,7 +67,7 @@ func detailIconAction(icon gfx.Icon, label string, disabled bool) v.Box {
 		HoverBg:   theme.Hover,
 		PressBg:   theme.Press,
 		Ink:       color,
-		Tooltip:   label,
+		Tooltip:   tip,
 		Disabled:  disabled,
 		SkipFocus: true,
 	})
@@ -740,7 +744,11 @@ func (m *model) contentView(tab *workbench.Tab) {
 				breadcrumb = "Wiki    /    " + tab.Row.Project + " / " + tab.Row.Wiki
 			}
 			v.Text(breadcrumb).Color(theme.Accent).Bold().Ellipsis().Grow(1)
-			if detailIconAction(detailRefreshIcon, "刷新", tab.Loading).Clicked() {
+			refreshTip := "刷新"
+			if !tab.LastSyncedAt.IsZero() {
+				refreshTip = "刷新（上次同步 " + tab.LastSyncedAt.Local().Format("15:04") + "）"
+			}
+			if detailIconActionTip(detailRefreshIcon, "刷新", refreshTip, tab.Loading).Clicked() {
 				clearNoteHighlight(state)
 				m.ReloadTab(tab.Key)
 			}
@@ -1270,7 +1278,6 @@ func (m *model) contentView(tab *workbench.Tab) {
 					m.richWithHeadings(state, "描述", x.Description, rctx, x.Attachments, func(hb headingBoxRef) {
 						issueHeadingBoxes = append(issueHeadingBoxes, hb)
 					})
-					m.renderBranchChipStrip("desc", x.Description, tab)
 
 					// 2.5 检查列表（Redmine Checklists 插件数据，支持勾选与默认折叠）
 					if len(x.Checklists) > 0 {
@@ -1836,7 +1843,6 @@ func (m *model) historyList(scroll v.Box, state *tabViewState, x *r.Issue, rctx 
 			}
 			if row.notes != "" {
 				m.rich(state, fmt.Sprintf("评论 %d", row.index), row.notes, rctx, x.Attachments)
-				m.renderBranchChipStrip(fmt.Sprintf("note-%d", row.index), row.notes, m.ActiveTab())
 			}
 		})
 		v.Divider()

@@ -5,6 +5,7 @@ import (
 	"slices"
 	"time"
 
+	"reddesk/internal/gitlab"
 	r "reddesk/internal/redmine"
 	"reddesk/internal/store"
 )
@@ -15,12 +16,15 @@ type WidgetData struct {
 	LoadingMore      bool
 	Err              string
 	Rows             []r.Row
+	MRs              []gitlab.MergeRequest
 	Total            int
 	Offset           int
 	More             bool
 	Entries          []r.TimeEntry
 	WeekFrom, WeekTo string
 	ListVersion      uint64
+	LastSyncedAt     time.Time
+	LastCheckedAt    time.Time
 	query            r.Query
 }
 
@@ -136,13 +140,25 @@ func (m *Model) RefreshWeekTimeWidgets() {
 
 func (m *Model) RefreshIssueWidgets() {
 	for _, w := range m.Widgets {
-		if w.Kind != store.WidgetWeekTime {
+		if w.Kind != store.WidgetWeekTime && w.Kind != store.WidgetMyMRs {
+			m.RefreshWidget(w.ID)
+		}
+	}
+}
+
+func (m *Model) RefreshGitLabWidgets() {
+	for _, w := range m.Widgets {
+		if w.Kind == store.WidgetMyMRs {
 			m.RefreshWidget(w.ID)
 		}
 	}
 }
 
 func (m *Model) RefreshWidget(id string) {
+	m.refreshWidgetMode(id, false)
+}
+
+func (m *Model) refreshWidgetMode(id string, silent bool) {
 	c := m.client
 	if c == nil {
 		return
@@ -160,8 +176,78 @@ func (m *Model) RefreshWidget(id string) {
 	ws := m.WidgetState(id)
 	ctx, seq := ws.task.begin(m.ctx)
 	post := m.post
-	ws.Busy = true
-	ws.Err = ""
+	if !silent {
+		ws.Busy = true
+		ws.Err = ""
+	}
+	ws.LastCheckedAt = time.Now()
+
+	if widget.Kind == store.WidgetMyMRs {
+		gl := m.gitlabClient
+		if gl == nil {
+			ws.Busy = false
+			ws.LoadingMore = false
+			ws.MRs = nil
+			ws.Total = 0
+			ws.Err = "尚未配置 GitLab，请在「设置 → GitLab 集成」中完成配置"
+			return
+		}
+		scope := widget.MRScope
+		if !silent {
+			ws.LoadingMore = false
+			ws.Offset = 0
+			ws.More = false
+		}
+		go func() {
+			var mrs []gitlab.MergeRequest
+			var changed bool
+			var err error
+			if silent {
+				mrs, changed, err = gl.MyMergeRequestsIfModified(ctx, scope)
+				if err == nil && !changed {
+					post(func() {
+						if seq == ws.task.seq && m.gitlabClient == gl {
+							ws.LastCheckedAt = time.Now()
+							m.autoRefreshFailures = 0
+						}
+					})
+					return
+				}
+			} else {
+				mrs, err = gl.MyMergeRequests(ctx, scope)
+			}
+			if err == nil && ctx.Err() == nil && len(mrs) > 0 {
+				enrichMRPipelines(ctx, gl, mrs, 20)
+			}
+			post(func() {
+				if seq != ws.task.seq || m.gitlabClient != gl || m.client != c {
+					return
+				}
+				if !silent {
+					ws.Busy = false
+				}
+				if err != nil {
+					if silent {
+						m.noteAutoRefreshFailure()
+						return
+					}
+					ws.Err = err.Error()
+					return
+				}
+				now := time.Now()
+				ws.LastSyncedAt = now
+				ws.LastCheckedAt = now
+				m.autoRefreshFailures = 0
+				ws.MRs = mrs
+				ws.Total = len(mrs)
+				ws.ListVersion++
+				if ids := gitlab.ExtractTitleIssueIDs(mrs); len(ids) > 0 {
+					m.EnsureIssueRefs(ids, 0)
+				}
+			})
+		}()
+		return
+	}
 
 	if widget.Kind == store.WidgetWeekTime {
 		from, to := CurrentWeekRange(time.Now())
@@ -172,8 +258,14 @@ func (m *Model) RefreshWidget(id string) {
 				if seq != ws.task.seq || m.client != c {
 					return
 				}
-				ws.Busy = false
+				if !silent {
+					ws.Busy = false
+				}
 				if err != nil {
+					if silent {
+						m.noteAutoRefreshFailure()
+						return
+					}
 					if errors.Is(err, r.Status(401)) {
 						m.Logout(err.Error())
 						return
@@ -185,6 +277,10 @@ func (m *Model) RefreshWidget(id string) {
 					ws.Err = err.Error()
 					return
 				}
+				now := time.Now()
+				ws.LastSyncedAt = now
+				ws.LastCheckedAt = now
+				m.autoRefreshFailures = 0
 				ws.Entries = entries
 			})
 		}()
@@ -198,9 +294,11 @@ func (m *Model) RefreshWidget(id string) {
 		ws.Err = errMsg
 		return
 	}
-	ws.LoadingMore = false
-	ws.Offset = 0
-	ws.More = false
+	if !silent {
+		ws.LoadingMore = false
+		ws.Offset = 0
+		ws.More = false
+	}
 	ws.query = q
 	go func() {
 		p, err := c.Search(ctx, q, 0)
@@ -208,8 +306,14 @@ func (m *Model) RefreshWidget(id string) {
 			if seq != ws.task.seq || m.client != c {
 				return
 			}
-			ws.Busy = false
+			if !silent {
+				ws.Busy = false
+			}
 			if err != nil {
+				if silent {
+					m.noteAutoRefreshFailure()
+					return
+				}
 				if errors.Is(err, r.Status(401)) {
 					m.Logout(err.Error())
 					return
@@ -217,6 +321,10 @@ func (m *Model) RefreshWidget(id string) {
 				ws.Err = err.Error()
 				return
 			}
+			now := time.Now()
+			ws.LastSyncedAt = now
+			ws.LastCheckedAt = now
+			m.autoRefreshFailures = 0
 			total := max(p.Total, len(p.Rows))
 			ws.Rows = p.Rows
 			ws.Total = total
@@ -241,7 +349,7 @@ func (m *Model) LoadMoreWidget(id string) {
 			break
 		}
 	}
-	if widget == nil || widget.Kind == store.WidgetWeekTime {
+	if widget == nil || widget.Kind == store.WidgetWeekTime || widget.Kind == store.WidgetMyMRs {
 		return
 	}
 	ws := m.WidgetState(id)
@@ -384,6 +492,29 @@ func (m *Model) RemoveWidget(id string) bool {
 	}
 	next := slices.Delete(slices.Clone(m.Widgets), idx, idx+1)
 	return m.SaveWidgets(next)
+}
+
+func normalizeWidgetMRScope(scope string) string {
+	switch scope {
+	case "assigned", "reviewer", "authored":
+		return scope
+	default:
+		return ""
+	}
+}
+
+func (m *Model) UpdateWidgetMRScope(id, scope string) bool {
+	idx := slices.IndexFunc(m.Widgets, func(item store.Widget) bool { return item.ID == id })
+	if idx < 0 {
+		return false
+	}
+	next := slices.Clone(m.Widgets)
+	next[idx].MRScope = normalizeWidgetMRScope(scope)
+	if !m.SaveWidgets(next) {
+		return false
+	}
+	m.RefreshWidget(id)
+	return true
 }
 
 func (m *Model) UpdateWidgetFilter(id, sort string, statuses []int) bool {

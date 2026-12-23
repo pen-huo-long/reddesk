@@ -8,6 +8,7 @@ import (
 
 	"reddesk/internal/gitlab"
 	r "reddesk/internal/redmine"
+	"reddesk/internal/store"
 )
 
 type fakeGitLabReader struct {
@@ -33,6 +34,11 @@ func (f *fakeGitLabReader) BranchMergeRequests(_ context.Context, p gitlab.Parse
 	return mrs, nil
 }
 
+func (f *fakeGitLabReader) BranchMergeRequestsIfModified(ctx context.Context, p gitlab.ParsedBranch) ([]gitlab.MergeRequest, bool, error) {
+	mrs, err := f.BranchMergeRequests(ctx, p)
+	return mrs, false, err
+}
+
 func (f *fakeGitLabReader) IssueMergeRequests(_ context.Context, issueID int) ([]gitlab.MergeRequest, error) {
 	f.mu.Lock()
 	f.issueCalls++
@@ -52,6 +58,21 @@ func (f *fakeGitLabReader) MergeRequestLatestPipeline(context.Context, int, int)
 	}
 	p := f.pipes[0]
 	return &p, nil
+}
+
+func (f *fakeGitLabReader) MyMergeRequests(_ context.Context, scope string) ([]gitlab.MergeRequest, error) {
+	if scope == "assigned" {
+		return []gitlab.MergeRequest{{ID: 201, IID: 21, ProjectID: 7, State: "opened", Title: "#8042 my assigned MR", SourceBranch: "feature/demo-1"}}, nil
+	}
+	return []gitlab.MergeRequest{
+		{ID: 201, IID: 21, ProjectID: 7, State: "opened", Title: "#8042 my assigned MR", SourceBranch: "feature/demo-1"},
+		{ID: 202, IID: 22, ProjectID: 7, State: "opened", Title: "#8031 my review MR", SourceBranch: "hotfix/demo-2"},
+	}, nil
+}
+
+func (f *fakeGitLabReader) MyMergeRequestsIfModified(ctx context.Context, scope string) ([]gitlab.MergeRequest, bool, error) {
+	mrs, err := f.MyMergeRequests(ctx, scope)
+	return mrs, false, err
 }
 
 func (f *fakeGitLabReader) CustomTestJobs(context.Context, []string) ([]gitlab.TestJob, error) {
@@ -140,5 +161,102 @@ func TestLoadTabGitLabAndLister(t *testing.T) {
 	waitDelivered(t, ch)
 	if m.GitLabLister.AuthErrStatus != 401 {
 		t.Fatalf("expected AuthErrStatus 401, got %d", m.GitLabLister.AuthErrStatus)
+	}
+}
+
+func TestDashboardMyMRsWidget(t *testing.T) {
+	ch := make(chan func(), 16)
+	post := func(fn func()) bool {
+		ch <- fn
+		return true
+	}
+	m := New(t.Context(), post, "https://redmine.example.org", "key", nil)
+	rc, err := r.New("https://redmine.example.org", "key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.client = rc
+	fake := &fakeGitLabReader{
+		pipes: []gitlab.Pipeline{{ID: 88, Status: "running"}},
+	}
+	m.gitlabClient = fake
+	m.GitLabConfig = gitlab.DefaultConfig()
+	m.GitLabConfig.URL = "https://gitlab.example.org"
+
+	ok := m.AddWidget(store.Widget{
+		ID:    "builtin:my_mrs",
+		Kind:  store.WidgetMyMRs,
+		Title: "我的 MR",
+	})
+	if !ok {
+		t.Fatal("failed to add my_mrs widget")
+	}
+	waitDelivered(t, ch)
+	ws := m.WidgetState("builtin:my_mrs")
+	if ws.Total != 2 || len(ws.MRs) != 2 {
+		t.Fatalf("expected 2 MRs, got total=%d len=%d err=%q", ws.Total, len(ws.MRs), ws.Err)
+	}
+	if ws.MRs[0].HeadPipeline == nil || ws.MRs[0].HeadPipeline.ID != 88 {
+		t.Fatalf("expected head pipeline 88, got %+v", ws.MRs[0].HeadPipeline)
+	}
+	if !m.UpdateWidgetMRScope("builtin:my_mrs", "assigned") {
+		t.Fatal("failed to update MR scope")
+	}
+	waitDelivered(t, ch)
+	if ws.Total != 1 || ws.MRs[0].ID != 201 {
+		t.Fatalf("expected 1 assigned MR (201), got %+v", ws.MRs)
+	}
+}
+
+func TestAutoRefreshCooldownAndInactive(t *testing.T) {
+	ch := make(chan func(), 16)
+	post := func(fn func()) bool {
+		ch <- fn
+		return true
+	}
+	m := New(t.Context(), post, "https://redmine.example.org", "key", nil)
+	rc, err := r.New("https://redmine.example.org", "key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.client = rc
+	fake := &fakeGitLabReader{
+		branchMRs: map[string][]gitlab.MergeRequest{
+			"feature/demo-1": {{ID: 101, IID: 11, ProjectID: 7, State: "opened", SourceBranch: "feature/demo-1"}},
+		},
+	}
+	m.gitlabClient = fake
+	m.SetAutoRefreshInterval(5 * time.Minute)
+	defer m.SetAutoRefreshInterval(0)
+
+	tab := &Tab{
+		Key:            "issue:1",
+		Kind:           TabIssue,
+		Issue:          r.Issue{ID: 1, Subject: "Test", Updated: "2026-12-22T00:00:00Z"},
+		GitLabBranches: []string{"feature/demo-1"},
+		LastCheckedAt:  time.Now(),
+	}
+	m.Tabs = []*Tab{tab}
+	m.ActiveKey = tab.Key
+
+	// Within 5m cooldown -> skipped
+	m.MaybeRefreshActive()
+	if fake.branchCalls != 0 {
+		t.Fatalf("expected cooldown to skip probe, got %d calls", fake.branchCalls)
+	}
+
+	// Inactive window -> skipped even when stale
+	tab.LastCheckedAt = time.Now().Add(-10 * time.Minute)
+	m.SetWindowActive(false)
+	m.MaybeRefreshActive()
+	if fake.branchCalls != 0 {
+		t.Fatalf("expected inactive window to skip probe, got %d calls", fake.branchCalls)
+	}
+
+	// Back to active -> triggers probe once
+	m.SetWindowActive(true)
+	waitDelivered(t, ch)
+	if fake.branchCalls != 1 {
+		t.Fatalf("expected 1 probe call on reactivate, got %d", fake.branchCalls)
 	}
 }

@@ -429,6 +429,86 @@ func PipelineStatusDisplay(status string) string {
 	}
 }
 
+// TitleSegment represents either plain title text or an inline #ID issue reference.
+type TitleSegment struct {
+	Text    string
+	IssueID int
+}
+
+func isASCIIIdentByte(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
+}
+
+// SplitTitleIssueRefs splits an MR title into plain segments and #ID references (1..8 digits).
+func SplitTitleIssueRefs(title string) []TitleSegment {
+	if title == "" || !strings.Contains(title, "#") {
+		if title == "" {
+			return nil
+		}
+		return []TitleSegment{{Text: title}}
+	}
+	var segs []TitleSegment
+	n := len(title)
+	plainStart := 0
+	for i := 0; i < n; {
+		if title[i] != '#' {
+			i++
+			continue
+		}
+		// Skip if preceded by identifier char or another '#'
+		if i > 0 && (isASCIIIdentByte(title[i-1]) || title[i-1] == '#') {
+			i++
+			continue
+		}
+		j := i + 1
+		if j >= n || title[j] < '1' || title[j] > '9' {
+			i++
+			continue
+		}
+		for j < n && title[j] >= '0' && title[j] <= '9' && j-(i+1) < 8 {
+			j++
+		}
+		// Reject if followed immediately by another digit (e.g. >8 digits)
+		if j < n && title[j] >= '0' && title[j] <= '9' {
+			i = j
+			continue
+		}
+		id, err := strconv.Atoi(title[i+1 : j])
+		if err != nil || id <= 0 {
+			i = j
+			continue
+		}
+		if i > plainStart {
+			segs = append(segs, TitleSegment{Text: title[plainStart:i]})
+		}
+		segs = append(segs, TitleSegment{Text: title[i:j], IssueID: id})
+		plainStart = j
+		i = j
+	}
+	if plainStart < n {
+		segs = append(segs, TitleSegment{Text: title[plainStart:]})
+	}
+	if len(segs) == 0 {
+		return []TitleSegment{{Text: title}}
+	}
+	return segs
+}
+
+// ExtractTitleIssueIDs collects deduplicated #ID references found across MR titles.
+func ExtractTitleIssueIDs(mrs []MergeRequest) []int {
+	var out []int
+	seen := make(map[int]bool)
+	for _, mr := range mrs {
+		for _, seg := range SplitTitleIssueRefs(mr.Title) {
+			if seg.IssueID > 0 && !seen[seg.IssueID] {
+				seen[seg.IssueID] = true
+				out = append(out, seg.IssueID)
+			}
+		}
+	}
+	return out
+}
+
 // DedupeStrings preserves first-seen order while removing empty and duplicate strings.
 func DedupeStrings(items []string) []string {
 	var out []string

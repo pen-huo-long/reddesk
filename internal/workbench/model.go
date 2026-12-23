@@ -191,6 +191,12 @@ type Model struct {
 	GitLabLister                    *GitLabListerState
 	gitlabListerCache               map[int]*GitLabListerCache
 	gitlabListerTask                task
+	autoRefreshInterval             time.Duration
+	windowActive                    bool
+	windowMinimized                 bool
+	autoRefreshFailures             int
+	autoRefreshCancel               context.CancelFunc
+	autoProbeTask                   task
 }
 
 type SearchSnapshot struct {
@@ -246,6 +252,7 @@ func New(ctx context.Context, post func(func()) bool, base, key string, fixture 
 		checklistBusy:       make(map[int]bool),
 		RelationDrafts:      make(map[int]*RelationDraft),
 		gitlabListerCache:   make(map[int]*GitLabListerCache),
+		windowActive:        true,
 	}
 }
 
@@ -259,6 +266,11 @@ func (m *Model) Disconnect(msg string) {
 	m.timeEditLookup.stop()
 	m.gitlabTestTask.stop()
 	m.gitlabListerTask.stop()
+	m.autoProbeTask.stop()
+	if m.autoRefreshCancel != nil {
+		m.autoRefreshCancel()
+		m.autoRefreshCancel = nil
+	}
 	if m.issueRefTimer != nil {
 		m.issueRefTimer.Stop()
 		m.issueRefTimer = nil
@@ -313,6 +325,9 @@ func (m *Model) Disconnect(msg string) {
 		checklistBusy:       make(map[int]bool),
 		RelationDrafts:      make(map[int]*RelationDraft),
 		gitlabListerCache:   make(map[int]*GitLabListerCache),
+		autoRefreshInterval: m.autoRefreshInterval,
+		windowActive:        m.windowActive,
+		windowMinimized:     m.windowMinimized,
 	}
 }
 

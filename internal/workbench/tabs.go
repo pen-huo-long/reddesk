@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"reddesk/internal/gitlab"
 	r "reddesk/internal/redmine"
@@ -43,6 +44,8 @@ type Tab struct {
 	GitLabErr       string
 	GitLabVer       int
 	gitlabTask      task
+	LastSyncedAt    time.Time
+	LastCheckedAt   time.Time
 }
 
 func (t *Tab) Permanent() bool {
@@ -117,6 +120,7 @@ func (m *Model) ActivateTab(key string) {
 	m.ActiveKey = key
 	m.mru = slices.DeleteFunc(m.mru, func(k string) bool { return k == key })
 	m.mru = append(m.mru, key)
+	m.MaybeRefreshActive()
 }
 
 func (m *Model) insertTab(t *Tab, afterActive bool) {
@@ -270,14 +274,20 @@ func (m *Model) ReloadTab(key string) {
 }
 
 func (m *Model) loadTab(t *Tab) {
+	m.loadTabMode(t, false)
+}
+
+func (m *Model) loadTabMode(t *Tab, silent bool) {
 	c := m.client
 	if c == nil || (t.Kind != TabIssue && t.Kind != TabWiki) {
 		return
 	}
 	ctx, seq := t.detail.begin(m.ctx)
 	t.DetailContext = ctx
-	t.Loading = true
-	t.Err = ""
+	if !silent {
+		t.Loading = true
+		t.Err = ""
+	}
 	post := m.post
 	row := t.Row
 	go func() {
@@ -293,8 +303,14 @@ func (m *Model) loadTab(t *Tab) {
 			if seq != t.detail.seq || m.findTab(t.Key) != t || m.client != c {
 				return
 			}
-			t.Loading = false
+			if !silent {
+				t.Loading = false
+			}
 			if err != nil {
+				if silent {
+					m.noteAutoRefreshFailure()
+					return
+				}
 				if errors.Is(err, r.Status(401)) {
 					m.Logout(err.Error())
 					return
@@ -302,6 +318,10 @@ func (m *Model) loadTab(t *Tab) {
 				t.Err = err.Error()
 				return
 			}
+			now := time.Now()
+			t.LastSyncedAt = now
+			t.LastCheckedAt = now
+			m.autoRefreshFailures = 0
 			t.Issue = issue
 			m.CacheIssue(issue)
 			if t.Kind == TabIssue && issue.ID > 0 {

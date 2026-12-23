@@ -9,6 +9,8 @@ import (
 	v "github.com/vivaui/viva/ui"
 
 	"reddesk/internal/gitlab"
+	r "reddesk/internal/redmine"
+	"reddesk/internal/store"
 	"reddesk/internal/ui/components"
 	"reddesk/internal/ui/theme"
 	"reddesk/internal/workbench"
@@ -151,7 +153,7 @@ func mrStateColors(state string) (bg, fg gfx.Color) {
 
 func renderMRBadge(text, state string) {
 	bg, fg := mrStateColors(state)
-	v.Row().Background(bg).Radius(9).PadX(7).PadY(1).Shrink(0).Items(v.Center).Justify(v.Center).Children(func() {
+	v.Row().Background(bg).Radius(9).PadX(7).PadY(1).Shrink(0).Items(v.Center).Justify(v.Center).Unselectable().Children(func() {
 		v.Text(text).FontSize(11).Bold().Color(fg)
 	})
 }
@@ -159,8 +161,13 @@ func renderMRBadge(text, state string) {
 func renderMetaTip(key, text, tip string, color gfx.Color, bold bool) {
 	v.Key(key)
 	id := v.ID()
-	box := v.Row().Shrink(0).Items(v.Center).PadX(4).PadY(1).Radius(4)
-	box = box.HitWith(id, key, gfx.HitOptions{Role: gfx.RoleGroup, SkipFocus: true, SkipTab: true})
+	box := v.Row().Shrink(0).Items(v.Center).PadX(4).PadY(1).Radius(4).Unselectable()
+	box = box.HitWith(id, key, gfx.HitOptions{
+		Role:      gfx.RoleGroup,
+		Cursor:    gfx.PointerCursorDefault,
+		SkipFocus: true,
+		SkipTab:   true,
+	})
 	if tip != "" {
 		box = box.Tooltip(tip)
 	}
@@ -291,51 +298,6 @@ func (m *model) renderBranchFieldValue(tab *workbench.Tab, raw any) {
 	})
 }
 
-func (m *model) renderBranchChipStrip(keyPrefix, text string, tab *workbench.Tab) {
-	if tab == nil || len(tab.GitLabPrimaryMR) == 0 || strings.TrimSpace(text) == "" {
-		return
-	}
-	branches := gitlab.ExtractBranches(text, m.GitLabConfig.NormalizedPrefixes())
-	var matched []string
-	for _, br := range branches {
-		if _, ok := tab.GitLabPrimaryMR[br]; ok {
-			matched = append(matched, br)
-		}
-	}
-	if len(matched) == 0 {
-		return
-	}
-	v.Row().FillWidth().Items(v.Center).Gap(8).PadTop(2).Children(func() {
-		for idx, br := range matched {
-			mr := tab.GitLabPrimaryMR[br]
-			v.Key(fmt.Sprintf("%s-br-%d", keyPrefix, idx))
-			v.Row().Background(theme.Faint).Border(1, theme.Border).Radius(6).PadX(6).PadY(2).Items(v.Center).Gap(5).Children(func() {
-				renderMRBadge(gitlab.MRStateText(mr.State), mr.State)
-				btn := components.Hand(
-					v.ButtonBase("打开 MR "+br).Height(22).PadX(6).Radius(4).
-						Background(theme.White).Border(1, components.TransparentSlot).Tooltip(branchLinkTooltip(br, mr)),
-				).Hover(v.Look{}.Background(theme.Blue).Border(theme.Accent)).
-					Pressed(v.Look{}.Background(theme.BlueHover).Border(theme.Accent)).
-					Children(func() {
-						v.Text(br).FontSize(12).Bold().Color(theme.Accent).Ellipsis()
-					})
-				if btn.Clicked() && mr.WebURL != "" {
-					m.openExternal(mr.WebURL)
-				}
-				m.copyBranchWithFeedback(br, fmt.Sprintf("复制 %s-%s", keyPrefix, br))
-				m.renderMRPipelineBadge(fmt.Sprintf("打开芯片流水线 %s-%d", keyPrefix, mr.ID), mr)
-				ts, tsTip := mr.UpdatedAt, "更新时间"
-				if mr.MergedAt != "" {
-					ts, tsTip = mr.MergedAt, "合并时间"
-				}
-				if ts != "" {
-					renderMetaTip(fmt.Sprintf("%s-br-ts-%d", keyPrefix, idx), gitlab.FormatDateTime(ts), tsTip, theme.InkMuted, false)
-				}
-			})
-		}
-	})
-}
-
 func (m *model) gitlabMRsSection(state *tabViewState, tab *workbench.Tab) {
 	if tab == nil || tab.Issue.ID <= 0 {
 		return
@@ -446,6 +408,209 @@ func (m *model) gitlabMRsSection(state *tabViewState, tab *workbench.Tab) {
 				}
 			})
 		}
+	})
+}
+
+func (m *model) widgetMRSettingsContent(w store.Widget) {
+	type scopeOpt struct {
+		key   string
+		label string
+	}
+	opts := []scopeOpt{
+		{"", "全部与我相关"},
+		{"assigned", "指派给我"},
+		{"reviewer", "待我审阅"},
+		{"authored", "我创建的"},
+	}
+	v.Column().FillWidth().Gap(8).Children(func() {
+		v.Row().FillWidth().Items(v.Center).Children(func() {
+			v.Text("MR 范围").FontSize(12).Bold().Color(theme.InkMuted)
+			v.Spacer()
+			if w.MRScope != "" {
+				if components.Hand(components.LabelButton("重置默认", "重置 MR 范围").Ghost().Height(22).PadX(6)).Clicked() {
+					m.UpdateWidgetMRScope(w.ID, "")
+				}
+			}
+		})
+		for i := 0; i < len(opts); i += 2 {
+			v.Row().FillWidth().Gap(6).Children(func() {
+				for j := range 2 {
+					if i+j >= len(opts) {
+						return
+					}
+					opt := opts[i+j]
+					selected := w.MRScope == opt.key
+					bg, fg, hoverBg, border := theme.Faint, theme.Text, theme.Hover, theme.Border
+					if selected {
+						bg, fg, hoverBg, border = theme.Blue, theme.Accent, theme.BlueHover, theme.Accent
+					}
+					btn := components.Hoverable(
+						v.ButtonBase("MR范围 "+opt.label).Basis(0).Grow(1).Height(28).Radius(6).Background(bg).Border(1, border),
+						hoverBg, theme.Press,
+					).Children(func() {
+						v.Text(opt.label).FontSize(12).Color(fg)
+					})
+					if btn.Clicked() {
+						m.UpdateWidgetMRScope(w.ID, opt.key)
+					}
+				}
+			})
+		}
+	})
+}
+
+func (m *model) dashboardMyMRsBody(w store.Widget, ws *workbench.WidgetData) {
+	if !m.GitLabConfigured() {
+		v.Column().Basis(0).Grow(1).FillWidth().Items(v.Center).Justify(v.Center).Gap(10).Children(func() {
+			components.Small("尚未配置 GitLab 实例地址或访问令牌")
+			if components.Hand(v.Button("前往 GitLab 设置").Outline()).Clicked() {
+				m.updates.modalOpen = false
+				m.updates.settingsOpen = true
+				m.updates.settingsTab = "gitlab"
+				m.glEditLoaded = false
+			}
+		})
+		return
+	}
+	if ws.Err != "" {
+		v.Wrap(ws.Err).FillWidth().Color(theme.Warn)
+		return
+	}
+	if len(ws.MRs) == 0 {
+		components.Small("暂无待处理的 MR")
+		return
+	}
+	if m.widgetLists == nil {
+		m.widgetLists = make(map[string]*v.ListState)
+	}
+	if m.widgetListVers == nil {
+		m.widgetListVers = make(map[string]uint64)
+	}
+	listState := m.widgetLists[w.ID]
+	if listState == nil || m.widgetListVers[w.ID] != ws.ListVersion {
+		listState = &v.ListState{NoTypeahead: true}
+		m.widgetLists[w.ID] = listState
+		m.widgetListVers[w.ID] = ws.ListVersion
+	} else {
+		listState.NoTypeahead = true
+	}
+	v.Key("widget-mr-list/" + w.ID)
+	v.List(listState, len(ws.MRs), func(lr v.ListRow) {
+		lr.Element.FillWidth().PadBottom(8)
+		m.dashboardMRRow(ws.MRs[lr.Index])
+	}).Basis(0).Grow(1).FillWidth().AlwaysScrollbars().PadRight(12)
+}
+
+func (m *model) dashboardMRRow(mr gitlab.MergeRequest) {
+	now := time.Now()
+	mrCopy := mr
+	v.Column().FillWidth().Background(theme.White).Border(1, theme.Border).Radius(7).PadX(10).PadY(7).Gap(4).Children(func() {
+		// 第一行：流水线状态图标 + Draft 标签 + 标题（#ID 可跳转到工单，其余文字点击打开浏览器）
+		v.Row().FillWidth().Items(v.Center).Gap(5).Children(func() {
+			m.renderMRPipelineBadge(fmt.Sprintf("工作台 MR 流水线 %d", mrCopy.ID), mrCopy)
+			if mrCopy.Draft {
+				renderMRBadge("Draft", "locked")
+			}
+			segs := gitlab.SplitTitleIssueRefs(mrCopy.Title)
+			if len(segs) == 0 {
+				segs = []gitlab.TitleSegment{{Text: mrCopy.SourceBranch}}
+			}
+			growIdx := -1
+			for i, seg := range segs {
+				if seg.IssueID == 0 && strings.TrimSpace(seg.Text) != "" {
+					growIdx = i
+				}
+			}
+			mrTip := mrCopy.Title
+			if mrTip != "" {
+				mrTip += "\n点击在浏览器打开 MR"
+			} else {
+				mrTip = "点击在浏览器打开 MR"
+			}
+			for i, seg := range segs {
+				if seg.IssueID > 0 {
+					issueID := seg.IssueID
+					tip := fmt.Sprintf("跳转到工单 #%d", issueID)
+					if ref, ok := m.IssueRefs[issueID]; ok && strings.TrimSpace(ref.Subject) != "" {
+						if ref.Status != "" {
+							tip = fmt.Sprintf("#%d [%s] %s", issueID, ref.Status, ref.Subject)
+						} else {
+							tip = fmt.Sprintf("#%d %s", issueID, ref.Subject)
+						}
+					}
+					btn := components.Hand(
+						v.ButtonBase(fmt.Sprintf("跳转工单 #%d (MR %d)", issueID, mrCopy.ID)).
+							Height(22).PadX(5).Radius(4).Shrink(0).
+							Background(theme.Blue).Border(1, theme.AccentSoft).Tooltip(tip),
+					).Hover(v.Look{}.Background(theme.BlueHover).Border(theme.Accent)).
+						Pressed(v.Look{}.Background(theme.BlueHover).Border(theme.Accent)).
+						Children(func() {
+							v.Text(seg.Text).FontSize(12).Bold().Color(theme.Accent)
+						})
+					if btn.Clicked() {
+						m.navigateToRow(r.Row{ID: issueID}, true)
+					}
+					continue
+				}
+				txt := strings.TrimSpace(seg.Text)
+				if txt == "" {
+					continue
+				}
+				base := v.ButtonBase(fmt.Sprintf("打开工作台 MR %d-%d", mrCopy.ID, i)).
+					Height(22).PadX(4).Radius(4).Tooltip(mrTip)
+				if i == growIdx {
+					base = base.Basis(0).Grow(1)
+				} else {
+					base = base.Shrink(0)
+				}
+				titleBtn := components.Hoverable(base, theme.Blue, theme.BlueHover).Children(func() {
+					t := v.Text(txt).FontSize(13).Bold().Color(theme.Text).Ellipsis()
+					if i == growIdx {
+						t.Basis(0).Grow(1)
+					}
+				})
+				if titleBtn.Clicked() && mrCopy.WebURL != "" {
+					m.openExternal(mrCopy.WebURL)
+				}
+			}
+		})
+
+		// 第二行：项目!IID + 分支名 + 复制 + 关键元信息（均采用悬停提示，无文本光标覆盖）
+		v.Row().FillWidth().Items(v.Center).Gap(6).Children(func() {
+			refText := strings.TrimSpace(mrCopy.References.Full)
+			if refText == "" && mrCopy.IID > 0 {
+				refText = fmt.Sprintf("!%d", mrCopy.IID)
+			}
+			if refText != "" {
+				renderMetaTip(fmt.Sprintf("dash-mr-ref-%d", mrCopy.ID), refText, "所属项目", theme.InkMuted, false)
+			}
+			v.Text(mrCopy.SourceBranch).FontSize(11).Muted().Ellipsis().Basis(0).Grow(1)
+			m.copyBranchWithFeedback(mrCopy.SourceBranch, fmt.Sprintf("复制工作台分支 %d", mrCopy.ID))
+			if mrCopy.Author.Name != "" {
+				renderMetaTip(fmt.Sprintf("dash-mr-author-%d", mrCopy.ID), mrCopy.Author.Name, "作者", theme.InkMuted, false)
+			}
+			assignee := mrCopy.AssigneeNames()
+			if assignee == "" {
+				assignee = "未指派"
+			}
+			renderMetaTip(fmt.Sprintf("dash-mr-assignee-%d", mrCopy.ID), assignee, "指派", theme.InkMuted, false)
+			if reviewer := mrCopy.ReviewerNames(); reviewer != "" {
+				renderMetaTip(fmt.Sprintf("dash-mr-reviewer-%d", mrCopy.ID), reviewer, "审阅者", theme.InkMuted, false)
+			}
+			if mrCopy.UserNotesCount > 0 {
+				renderMetaTip(fmt.Sprintf("dash-mr-notes-%d", mrCopy.ID), fmt.Sprintf("%d", mrCopy.UserNotesCount), fmt.Sprintf("%d 条评论", mrCopy.UserNotesCount), theme.InkMuted, false)
+			} else {
+				renderMetaTip(fmt.Sprintf("dash-mr-notes-%d", mrCopy.ID), "-", "暂无评论", theme.InkMuted, false)
+			}
+			if mrCopy.BlockingDiscussionsResolved {
+				renderMetaTip(fmt.Sprintf("dash-mr-disc-%d", mrCopy.ID), "✓", "所有评论已解决", theme.Success, true)
+			} else {
+				renderMetaTip(fmt.Sprintf("dash-mr-disc-%d", mrCopy.ID), "!", "有待解决的评论", theme.WarnPanelBorder, true)
+			}
+			if mrCopy.UpdatedAt != "" {
+				renderMetaTip(fmt.Sprintf("dash-mr-time-%d", mrCopy.ID), gitlab.FormatRelativeTime(mrCopy.UpdatedAt, now), "更新时间 "+gitlab.FormatDateTime(mrCopy.UpdatedAt), theme.InkMuted, false)
+			}
+		})
 	})
 }
 

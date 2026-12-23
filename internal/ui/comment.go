@@ -91,6 +91,9 @@ func (m *model) commentComposer(state *tabViewState, x *r.Issue, rctx richContex
 			OnPasteImage: func(filename string, data []byte) {
 				m.AddCommentBytes(x.ID, filename, data)
 			},
+			OnResize: func(_ float32, _ bool) {
+				state.scrollToBottom = 2
+			},
 		})
 
 		if len(draft.Attachments) > 0 {

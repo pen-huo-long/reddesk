@@ -39,6 +39,7 @@ type updates struct {
 	allowInMock               bool
 	checkInterval             time.Duration
 	beforeInstall             func()
+	onAutoRefreshChange       func(time.Duration)
 }
 
 func (u *updates) supported() bool {
@@ -413,6 +414,30 @@ func (u *updates) settingsView(renderGitLab func()) {
 					u.changelogView(u.release.Notes)
 					u.updateActions(false)
 				}
+				v.Divider()
+				components.Row(func() {
+					v.Text("自动刷新间隔").FontSize(13).Bold()
+					opts := []int{0, 2, 5, 10, 15, -1}
+					cur := u.settings.AutoRefreshMinutes
+					v.Select(&cur, opts, func(m int) string {
+						switch m {
+						case -1:
+							return "关闭"
+						case 0:
+							return "默认（5 分钟）"
+						default:
+							return fmt.Sprintf("%d 分钟", m)
+						}
+					}).Label("自动刷新间隔").Width(160)
+					if cur != u.settings.AutoRefreshMinutes {
+						u.settings.AutoRefreshMinutes = cur
+						u.save()
+						if u.onAutoRefreshChange != nil {
+							u.onAutoRefreshChange(u.settings.AutoRefreshInterval())
+						}
+					}
+				})
+				components.Small("窗口回到前台、切换标签页或前台停留超过间隔时静默检测变更；后台与最小化时暂停（零请求）。")
 			})
 		})
 	})

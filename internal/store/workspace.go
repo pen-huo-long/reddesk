@@ -19,6 +19,7 @@ const (
 	WidgetAuthored WidgetKind = "authored"
 	WidgetWatched  WidgetKind = "watched"
 	WidgetPreset   WidgetKind = "preset"
+	WidgetMyMRs    WidgetKind = "my_mrs"
 )
 
 const (
@@ -35,6 +36,7 @@ type Widget struct {
 	Limit    int        `json:"limit,omitempty"`
 	Sort     string     `json:"sort,omitempty"`     // "", "status", "created_desc", "done_asc"
 	Statuses []int      `json:"statuses,omitempty"` // 空表示全部未关闭状态；非空为复选的状态 ID 列表
+	MRScope  string     `json:"mr_scope,omitempty"` // "", "assigned", "reviewer", "authored"
 	Col      int        `json:"col"`
 	Row      int        `json:"row"`
 	ColSpan  int        `json:"col_span,omitempty"`

@@ -75,6 +75,112 @@ func TestFormatHelpers(t *testing.T) {
 	}
 }
 
+func TestSplitTitleIssueRefs(t *testing.T) {
+	segs := SplitTitleIssueRefs("#8042 fix(foo#123): 关联 #8031 与 ##999")
+	if len(segs) != 4 {
+		t.Fatalf("expected 4 segments, got %+v", segs)
+	}
+	if segs[0].IssueID != 8042 || segs[0].Text != "#8042" {
+		t.Fatalf("unexpected seg[0]: %+v", segs[0])
+	}
+	if segs[1].IssueID != 0 || !strings.Contains(segs[1].Text, "foo#123") {
+		t.Fatalf("unexpected seg[1]: %+v", segs[1])
+	}
+	if segs[2].IssueID != 8031 || segs[2].Text != "#8031" {
+		t.Fatalf("unexpected seg[2]: %+v", segs[2])
+	}
+	if segs[3].IssueID != 0 || segs[3].Text != " 与 ##999" {
+		t.Fatalf("unexpected seg[3]: %+v", segs[3])
+	}
+	ids := ExtractTitleIssueIDs([]MergeRequest{{Title: "#8042 a"}, {Title: "b #8031 #8042"}})
+	if len(ids) != 2 || ids[0] != 8042 || ids[1] != 8031 {
+		t.Fatalf("unexpected ExtractTitleIssueIDs: %v", ids)
+	}
+}
+
+func TestMyMergeRequestsETag304(t *testing.T) {
+	hits := 0
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/gitlab/api/v4/merge_requests":
+			hits++
+			if r.Header.Get("If-None-Match") == `"v1"` {
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
+			w.Header().Set("ETag", `"v1"`)
+			_ = json.NewEncoder(w).Encode([]MergeRequest{{ID: 10, State: "opened", SourceBranch: "feature/etag"}})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	c, err := New(Config{URL: srv.URL + "/gitlab"}, "tok")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.http.Transport = srv.Client().Transport
+
+	mrs, changed, err := c.MyMergeRequestsIfModified(t.Context(), "assigned")
+	if err != nil || !changed || len(mrs) != 1 || mrs[0].ID != 10 {
+		t.Fatalf("first fetch got (%+v, %v, %v)", mrs, changed, err)
+	}
+	mrs2, changed2, err2 := c.MyMergeRequestsIfModified(t.Context(), "assigned")
+	if err2 != nil || changed2 || len(mrs2) != 0 {
+		t.Fatalf("second fetch expected 304, got (%+v, %v, %v)", mrs2, changed2, err2)
+	}
+	if hits != 2 {
+		t.Fatalf("expected 2 requests, got %d", hits)
+	}
+}
+
+func TestMyMergeRequestsScopes(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/gitlab/api/v4/user":
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": 1, "name": "Demo", "username": "demo"})
+		case "/gitlab/api/v4/merge_requests":
+			q := r.URL.Query()
+			switch {
+			case q.Get("scope") == "assigned_to_me":
+				_ = json.NewEncoder(w).Encode([]MergeRequest{{ID: 1, State: "opened", UpdatedAt: "2026-12-20T10:00:00Z"}})
+			case q.Get("scope") == "created_by_me":
+				_ = json.NewEncoder(w).Encode([]MergeRequest{
+					{ID: 1, State: "opened", UpdatedAt: "2026-12-20T10:00:00Z"},
+					{ID: 2, State: "opened", UpdatedAt: "2026-12-21T10:00:00Z"},
+				})
+			case q.Get("reviewer_username") == "demo":
+				_ = json.NewEncoder(w).Encode([]MergeRequest{{ID: 3, State: "opened", UpdatedAt: "2026-12-22T10:00:00Z"}})
+			default:
+				_ = json.NewEncoder(w).Encode([]MergeRequest{})
+			}
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	c, err := New(Config{URL: srv.URL + "/gitlab"}, "tok")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.http.Transport = srv.Client().Transport
+
+	all, err := c.MyMergeRequests(t.Context(), "")
+	if err != nil || len(all) != 3 || all[0].ID != 3 || all[1].ID != 2 || all[2].ID != 1 {
+		t.Fatalf("expected [3,2,1], got (%+v, %v)", all, err)
+	}
+	assigned, err := c.MyMergeRequests(t.Context(), "assigned")
+	if err != nil || len(assigned) != 1 || assigned[0].ID != 1 {
+		t.Fatalf("assigned got (%+v, %v)", assigned, err)
+	}
+	rev, err := c.MyMergeRequests(t.Context(), "reviewer")
+	if err != nil || len(rev) != 1 || rev[0].ID != 3 {
+		t.Fatalf("reviewer got (%+v, %v)", rev, err)
+	}
+}
+
 func TestClientEndpointsAndSecurity(t *testing.T) {
 	var sawTokenOnTest bool
 	var searchCalls int

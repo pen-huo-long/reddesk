@@ -132,6 +132,7 @@ type IssueBrief struct {
 	Project  Ref
 	Progress int
 	Closed   bool
+	Updated  string
 }
 
 // IsDimmedIssueStatus 判断工单状态是否应置灰并加删除线（如已关闭、已验证、已拒绝等）。
@@ -522,6 +523,7 @@ func (c *Client) IssueBriefs(ctx context.Context, ids []int) map[int]IssueBrief 
 				Project:  item.Project,
 				Progress: item.Progress,
 				Closed:   IsDimmedIssueStatus(item.Status.Name, item.Status.IsClosed, item.Closed),
+				Updated:  item.Updated,
 			}
 		}
 	}

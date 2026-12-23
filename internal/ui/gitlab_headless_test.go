@@ -79,3 +79,39 @@ func TestGitLabIntegration(t *testing.T) {
 	click("测试连接")
 	expect("连接成功：林舟 (linzhou)")
 }
+
+func TestDashboardMyMRsWidget(t *testing.T) {
+	w := openMockWindow(t)
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("%v\n%v", err, w.Texts())
+		}
+	}
+	expect := func(text string) { t.Helper(); check(w.Expect("text", text, "within", "3000")) }
+	click := func(label string) { t.Helper(); check(w.ClickLabel(label)) }
+
+	expect("指派给我的问题")
+	click("自定义布局")
+	click("+ 添加模块")
+	click("我的 MR")
+	click("完成自定义")
+
+	expect("我的 MR")
+	expect("修复网络重连后进度未更新")
+	check(w.Expect("exists", "工作台 MR 流水线 1001", "within", "3000"))
+	check(w.Expect("exists", "跳转工单 #8042 (MR 1001)", "within", "3000"))
+
+	// 点击标题中的 #8042 跳转到对应工单，并验证正文不再渲染重复分支芯片条
+	click("跳转工单 #8042 (MR 1001)")
+	expect("相关的 MRs (2)")
+	if _, err := w.Locate("打开芯片流水线 desc-1001"); err == nil {
+		t.Fatal("expected duplicate branch chip strip under description to be removed")
+	}
+	joined := strings.Join(w.Texts(), " ")
+	for _, forbidden := range []string{"相关的流水线", "指派:", "审:"} {
+		if strings.Contains(joined, forbidden) {
+			t.Fatalf("unexpected label %q in detail view: %s", forbidden, joined)
+		}
+	}
+}

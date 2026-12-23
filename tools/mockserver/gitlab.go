@@ -19,7 +19,7 @@ func syntheticMRs() []gitlab.MergeRequest {
 			ID:                          1001,
 			IID:                         101,
 			ProjectID:                   7,
-			Title:                       "修复网络重连后进度未更新",
+			Title:                       "#8042 修复网络重连后进度未更新",
 			State:                       "opened",
 			Draft:                       false,
 			SourceBranch:                "feature/demo-8042",
@@ -64,7 +64,7 @@ func syntheticMRs() []gitlab.MergeRequest {
 			ID:                          1003,
 			IID:                         105,
 			ProjectID:                   7,
-			Title:                       "验证快照清理逻辑",
+			Title:                       "#8031 验证快照清理逻辑",
 			State:                       "opened",
 			Draft:                       false,
 			SourceBranch:                "hotfix/demo-8031",
@@ -86,7 +86,7 @@ func syntheticMRs() []gitlab.MergeRequest {
 			ID:                          1004,
 			IID:                         106,
 			ProjectID:                   7,
-			Title:                       "Draft: 清理任务退出句柄",
+			Title:                       "#8031 Draft: 清理任务退出句柄",
 			State:                       "opened",
 			Draft:                       true,
 			SourceBranch:                "hotfix/demo-8031-draft",
@@ -166,7 +166,31 @@ func (st *mockState) serveGitLab(w http.ResponseWriter, req *http.Request) {
 		var out []gitlab.MergeRequest
 		sb := strings.TrimSpace(q.Get("source_branch"))
 		search := strings.TrimSpace(q.Get("search"))
+		stateFilter := strings.TrimSpace(q.Get("state"))
+		scope := strings.TrimSpace(q.Get("scope"))
+		revUser := strings.TrimSpace(q.Get("reviewer_username"))
 		for _, mr := range all {
+			if stateFilter != "" && stateFilter != "all" && mr.State != stateFilter {
+				continue
+			}
+			if scope == "assigned_to_me" && (mr.Assignee == nil || mr.Assignee.Username != "linzhou") {
+				continue
+			}
+			if scope == "created_by_me" && mr.Author.Username != "linzhou" {
+				continue
+			}
+			if revUser != "" {
+				foundRev := false
+				for _, rv := range mr.Reviewers {
+					if rv.Username == revUser {
+						foundRev = true
+						break
+					}
+				}
+				if !foundRev {
+					continue
+				}
+			}
 			if sb != "" && mr.SourceBranch != sb {
 				continue
 			}

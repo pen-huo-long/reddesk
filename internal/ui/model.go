@@ -179,6 +179,8 @@ type model struct {
 	editorResizeID        string
 	editorResizeStartY    float32
 	editorResizeStartH    float32
+	editorResizeAuto      bool
+	editorResizeLastStep  time.Time
 	localBitmapSeq        uint64
 	pasteSeq              uint64
 	avatarVer             int
@@ -290,6 +292,14 @@ func buildConfig(ctx context.Context, base, key string, fixture *r.Client, gl ..
 			m.saveWindowState()
 			_ = m.SaveTabsForUpdate()
 		},
+		onAutoRefreshChange: func(d time.Duration) {
+			if fixture == nil {
+				m.SetAutoRefreshInterval(d)
+			}
+		},
+	}
+	if fixture == nil {
+		m.SetAutoRefreshInterval(updater.Load().AutoRefreshInterval())
 	}
 	ws := store.DefaultWindowState()
 	if fixture == nil {
@@ -378,6 +388,18 @@ func buildConfig(ctx context.Context, base, key string, fixture *r.Client, gl ..
 			m.captureCurrentWindowFrame()
 			m.saveWindowState()
 			closeWin()
+		},
+		OnActivate: func() {
+			m.SetWindowActive(true)
+		},
+		OnDeactivate: func() gfx.EventResult {
+			m.editorResizeID = ""
+			m.editorResizeAuto = false
+			m.SetWindowActive(false)
+			return gfx.EventResult{}
+		},
+		OnMinimize: func(minimized bool) {
+			m.SetWindowMinimized(minimized)
 		},
 		OnClosed: func() {
 			m.saveWindowState()

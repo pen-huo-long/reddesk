@@ -229,6 +229,8 @@ type Client struct {
 	projMu               sync.Mutex
 	resolvedProjects     map[string]string
 	resolvedProjectPaths map[string]string
+	currentUsername      string
+	etags                map[string]string
 }
 
 func parseHTTPSURL(raw, field string) (*url.URL, error) {
@@ -290,6 +292,7 @@ func New(cfg Config, token string) (*Client, error) {
 		},
 		resolvedProjects:     make(map[string]string),
 		resolvedProjectPaths: make(map[string]string),
+		etags:                make(map[string]string),
 	}
 	if strings.TrimSpace(cfg.URL) != "" {
 		u, err := parseHTTPSURL(cfg.URL, "GitLab 实例地址")
@@ -326,37 +329,64 @@ func sameOrigin(a, b *url.URL) bool {
 }
 
 func (c *Client) doGet(ctx context.Context, target *url.URL, sendToken bool, limit int64) ([]byte, error) {
+	body, _, err := c.doGetConditional(ctx, target, sendToken, limit, false)
+	return body, err
+}
+
+func (c *Client) doGetConditional(ctx context.Context, target *url.URL, sendToken bool, limit int64, useETag bool) ([]byte, bool, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), nil)
 	if err != nil {
-		return nil, errors.New("无效请求地址")
+		return nil, false, errors.New("无效请求地址")
 	}
 	req.Header.Set("Accept", "application/json")
 	if sendToken && c.token != "" {
 		req.Header.Set("PRIVATE-TOKEN", c.token)
 	}
+	key := target.String()
+	if useETag {
+		c.projMu.Lock()
+		tag := c.etags[key]
+		c.projMu.Unlock()
+		if tag != "" {
+			req.Header.Set("If-None-Match", tag)
+		}
+	}
 	res, err := c.http.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
-			return nil, ctx.Err()
+			return nil, false, ctx.Err()
 		}
 		var cert x509.UnknownAuthorityError
 		if errors.As(err, &cert) {
-			return nil, errors.New("GitLab 服务器证书不受信任")
+			return nil, false, errors.New("GitLab 服务器证书不受信任")
 		}
 		if errors.Is(err, context.DeadlineExceeded) {
-			return nil, errors.New("GitLab 请求超时，请重试")
+			return nil, false, errors.New("GitLab 请求超时，请重试")
 		}
-		return nil, errors.New("无法连接 GitLab，请检查网络或地址")
+		return nil, false, errors.New("无法连接 GitLab，请检查网络或地址")
 	}
 	defer res.Body.Close()
+	if useETag && res.StatusCode == http.StatusNotModified {
+		return nil, true, nil
+	}
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
-		return nil, StatusError{Code: res.StatusCode}
+		return nil, false, StatusError{Code: res.StatusCode}
 	}
 	body, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
 	if err != nil || int64(len(body)) > limit {
-		return nil, errors.New("读取响应失败或超过大小限制")
+		return nil, false, errors.New("读取响应失败或超过大小限制")
 	}
-	return body, nil
+	if useETag {
+		if tag := strings.TrimSpace(res.Header.Get("ETag")); tag != "" {
+			c.projMu.Lock()
+			if c.etags == nil || len(c.etags) >= 256 {
+				c.etags = make(map[string]string)
+			}
+			c.etags[key] = tag
+			c.projMu.Unlock()
+		}
+	}
+	return body, false, nil
 }
 
 func decodeList[T any](body []byte) ([]T, error) {
@@ -556,6 +586,16 @@ func (c *Client) TestConnection(ctx context.Context) (string, error) {
 
 // BranchMergeRequests fetches merge requests whose source branch matches parsed.BranchName.
 func (c *Client) BranchMergeRequests(ctx context.Context, parsed ParsedBranch) ([]MergeRequest, error) {
+	mrs, _, err := c.branchMergeRequests(ctx, parsed, false)
+	return mrs, err
+}
+
+// BranchMergeRequestsIfModified uses ETag/If-None-Match to skip unchanged MR lists.
+func (c *Client) BranchMergeRequestsIfModified(ctx context.Context, parsed ParsedBranch) ([]MergeRequest, bool, error) {
+	return c.branchMergeRequests(ctx, parsed, true)
+}
+
+func (c *Client) branchMergeRequests(ctx context.Context, parsed ParsedBranch, useETag bool) ([]MergeRequest, bool, error) {
 	projRef := strings.TrimSpace(parsed.ProjectID)
 	if projRef == "" {
 		projRef = strings.TrimSpace(parsed.ProjectAlias)
@@ -574,14 +614,18 @@ func (c *Client) BranchMergeRequests(ctx context.Context, parsed ParsedBranch) (
 			q.Set("project_id", projRef)
 		}
 		u.RawQuery = q.Encode()
-		body, err := c.doGet(ctx, &u, sameOrigin(c.base, c.customMRURL), maxGitLabRespBytes)
+		body, notMod, err := c.doGetConditional(ctx, &u, sameOrigin(c.base, c.customMRURL), maxGitLabRespBytes, useETag)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
-		return decodeList[MergeRequest](body)
+		if notMod {
+			return nil, false, nil
+		}
+		mrs, decErr := decodeList[MergeRequest](body)
+		return mrs, decErr == nil, decErr
 	}
 	if c.base == nil {
-		return nil, errors.New("未配置 GitLab 实例地址")
+		return nil, false, errors.New("未配置 GitLab 实例地址")
 	}
 	q := url.Values{
 		"scope":         {"all"},
@@ -591,38 +635,49 @@ func (c *Client) BranchMergeRequests(ctx context.Context, parsed ParsedBranch) (
 	if projRef != "" {
 		resolved, err := c.ResolveProject(ctx, projRef)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
-		body, err := c.doGet(ctx, c.apiURL("/api/v4/projects/"+url.PathEscape(resolved)+"/merge_requests", q), true, maxGitLabRespBytes)
+		body, notMod, err := c.doGetConditional(ctx, c.apiURL("/api/v4/projects/"+url.PathEscape(resolved)+"/merge_requests", q), true, maxGitLabRespBytes, useETag)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
-		return decodeList[MergeRequest](body)
+		if notMod {
+			return nil, false, nil
+		}
+		mrs, decErr := decodeList[MergeRequest](body)
+		return mrs, decErr == nil, decErr
 	}
 	if def := strings.TrimSpace(c.cfg.DefaultProject); def != "" {
 		resolved, rerr := c.ResolveProject(ctx, def)
 		if rerr == nil && resolved != "" {
-			body, err := c.doGet(ctx, c.apiURL("/api/v4/projects/"+url.PathEscape(resolved)+"/merge_requests", q), true, maxGitLabRespBytes)
+			body, notMod, err := c.doGetConditional(ctx, c.apiURL("/api/v4/projects/"+url.PathEscape(resolved)+"/merge_requests", q), true, maxGitLabRespBytes, useETag)
 			if err == nil {
+				if notMod {
+					return nil, false, nil
+				}
 				mrs, decErr := decodeList[MergeRequest](body)
 				if decErr != nil {
-					return nil, decErr
+					return nil, false, decErr
 				}
 				if len(mrs) > 0 {
-					return mrs, nil
+					return mrs, true, nil
 				}
 			} else if se, ok := err.(StatusError); ok && (se.Code == http.StatusUnauthorized || se.Code == http.StatusForbidden) {
-				return nil, err
+				return nil, false, err
 			}
 		} else if se, ok := rerr.(StatusError); ok && (se.Code == http.StatusUnauthorized || se.Code == http.StatusForbidden) {
-			return nil, rerr
+			return nil, false, rerr
 		}
 	}
-	body, err := c.doGet(ctx, c.apiURL("/api/v4/merge_requests", q), true, maxGitLabRespBytes)
+	body, notMod, err := c.doGetConditional(ctx, c.apiURL("/api/v4/merge_requests", q), true, maxGitLabRespBytes, useETag)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	return decodeList[MergeRequest](body)
+	if notMod {
+		return nil, false, nil
+	}
+	mrs, decErr := decodeList[MergeRequest](body)
+	return mrs, decErr == nil, decErr
 }
 
 // IssueMergeRequests searches MRs matching issueID in source_branch, then filters to whole-word matches.
@@ -716,6 +771,148 @@ func (c *Client) BranchPipelines(ctx context.Context, parsed ParsedBranch) ([]Pi
 		return nil, err
 	}
 	return decodeList[Pipeline](body)
+}
+
+func (c *Client) currentUserUsername(ctx context.Context) (string, error) {
+	c.projMu.Lock()
+	if c.currentUsername != "" {
+		u := c.currentUsername
+		c.projMu.Unlock()
+		return u, nil
+	}
+	c.projMu.Unlock()
+	if c.base == nil || c.token == "" {
+		return "", errors.New("需要配置 GitLab 地址与个人访问令牌")
+	}
+	body, err := c.doGet(ctx, c.apiURL("/api/v4/user", nil), true, maxGitLabRespBytes)
+	if err != nil {
+		return "", err
+	}
+	var u UserRef
+	if err := json.Unmarshal(body, &u); err != nil || strings.TrimSpace(u.Username) == "" {
+		return "", errors.New("无法解析 GitLab 当前用户名")
+	}
+	c.projMu.Lock()
+	c.currentUsername = strings.TrimSpace(u.Username)
+	name := c.currentUsername
+	c.projMu.Unlock()
+	return name, nil
+}
+
+// MyMergeRequests fetches opened merge requests related to the current token owner.
+// scope may be "", "assigned", "authored", or "reviewer".
+func (c *Client) MyMergeRequests(ctx context.Context, scope string) ([]MergeRequest, error) {
+	mrs, _, err := c.myMergeRequests(ctx, scope, false)
+	return mrs, err
+}
+
+// MyMergeRequestsIfModified uses ETag/If-None-Match to skip unchanged "my MR" lists.
+func (c *Client) MyMergeRequestsIfModified(ctx context.Context, scope string) ([]MergeRequest, bool, error) {
+	return c.myMergeRequests(ctx, scope, true)
+}
+
+func (c *Client) myMergeRequests(ctx context.Context, scope string, useETag bool) ([]MergeRequest, bool, error) {
+	if c.base == nil {
+		return nil, false, errors.New("未配置 GitLab 实例地址")
+	}
+	fetch := func(q url.Values) ([]MergeRequest, bool, error) {
+		body, notMod, err := c.doGetConditional(ctx, c.apiURL("/api/v4/merge_requests", q), true, maxGitLabRespBytes, useETag)
+		if err != nil {
+			return nil, false, err
+		}
+		if notMod {
+			return nil, false, nil
+		}
+		list, decErr := decodeList[MergeRequest](body)
+		return list, decErr == nil, decErr
+	}
+	baseQ := func(sc string) url.Values {
+		return url.Values{
+			"state":    {"opened"},
+			"scope":    {sc},
+			"order_by": {"updated_at"},
+			"sort":     {"desc"},
+			"per_page": {"50"},
+		}
+	}
+	switch strings.TrimSpace(scope) {
+	case "assigned":
+		return fetch(baseQ("assigned_to_me"))
+	case "authored":
+		return fetch(baseQ("created_by_me"))
+	case "reviewer":
+		user, err := c.currentUserUsername(ctx)
+		if err != nil {
+			return nil, false, err
+		}
+		q := baseQ("all")
+		q.Set("reviewer_username", user)
+		return fetch(q)
+	}
+
+	var mu sync.Mutex
+	var anyChanged bool
+	var firstErr error
+	var wg sync.WaitGroup
+	var subLists [][]MergeRequest
+	add := func(list []MergeRequest, changed bool, err error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			return
+		}
+		if changed {
+			anyChanged = true
+			subLists = append(subLists, list)
+		}
+	}
+	for _, sc := range []string{"assigned_to_me", "created_by_me"} {
+		wg.Add(1)
+		go func(s string) {
+			defer wg.Done()
+			list, changed, err := fetch(baseQ(s))
+			add(list, changed, err)
+		}(sc)
+	}
+	if user, err := c.currentUserUsername(ctx); err == nil && user != "" {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			q := baseQ("all")
+			q.Set("reviewer_username", user)
+			list, changed, rerr := fetch(q)
+			add(list, changed, rerr)
+		}()
+	}
+	wg.Wait()
+	if !anyChanged {
+		if firstErr != nil {
+			return nil, false, firstErr
+		}
+		return nil, false, nil
+	}
+	// If using ETag and at least one sub-query changed, refetch full list so unchanged scopes are not dropped.
+	if useETag {
+		out, err := c.MyMergeRequests(ctx, scope)
+		return out, err == nil, err
+	}
+	merged := make(map[int]MergeRequest)
+	for _, list := range subLists {
+		for _, mr := range list {
+			if mr.ID > 0 {
+				merged[mr.ID] = mr
+			}
+		}
+	}
+	out := make([]MergeRequest, 0, len(merged))
+	for _, mr := range merged {
+		out = append(out, mr)
+	}
+	SortMRsByTime(out, "updated_at", false)
+	return out, true, nil
 }
 
 // CustomTestJobs queries the optional read-only custom test endpoint without sending any credentials.

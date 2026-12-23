@@ -22,7 +22,7 @@ import (
 
 const (
 	minEditorHeight float32 = 96
-	maxEditorHeight float32 = 680
+	maxEditorHeight float32 = 840
 )
 
 type editorSyncState struct {
@@ -248,6 +248,7 @@ type richEditorConfig struct {
 	Attachments  []r.Attachment
 	OnPasteFiles func([]string)
 	OnPasteImage func(filename string, data []byte)
+	OnResize     func(newHeight float32, nearBottom bool)
 }
 
 func isImageExt(name string) bool {
@@ -560,6 +561,7 @@ func (m *model) richEditor(cfg richEditorConfig) {
 
 		// 底部紧凑高度调整栏（右下角拖动角标调节高度，编辑/预览严格等高）
 		v.Divider()
+		pageBounds := v.PageBounds()
 		v.Row().FillWidth().Height(12).Background(theme.Faint).Items(v.Center).PadX(4).Children(func() {
 			v.Spacer()
 			resizing := m.editorResizeID == cfg.ID
@@ -573,6 +575,8 @@ func (m *model) richEditor(cfg richEditorConfig) {
 						m.editorResizeID = cfg.ID
 						m.editorResizeStartY = event.Y
 						m.editorResizeStartH = h
+						m.editorResizeAuto = false
+						m.editorResizeLastStep = time.Now()
 						return gfx.EventResult{Handled: true, Repaint: true}
 					case gfx.PointerMove:
 						if m.editorResizeID != cfg.ID {
@@ -583,12 +587,18 @@ func (m *model) richEditor(cfg richEditorConfig) {
 						}
 						next := min(max(m.editorResizeStartH+(event.Y-m.editorResizeStartY), minEditorHeight), maxEditorHeight)
 						m.editorHeights[cfg.ID] = next
+						nearBottom := pageBounds.Height > 0 && event.Y >= pageBounds.Y+pageBounds.Height-48
+						m.editorResizeAuto = nearBottom && next < maxEditorHeight
+						if cfg.OnResize != nil && (next > h || nearBottom) {
+							cfg.OnResize(next, nearBottom)
+						}
 						return gfx.EventResult{Handled: true, Repaint: true}
 					case gfx.PointerUp:
 						if m.editorResizeID != cfg.ID {
 							return gfx.EventResult{}
 						}
 						m.editorResizeID = ""
+						m.editorResizeAuto = false
 						return gfx.EventResult{Handled: true, Repaint: true}
 					}
 					return gfx.EventResult{}
@@ -599,6 +609,28 @@ func (m *model) richEditor(cfg richEditorConfig) {
 				Role:   gfx.RoleButton,
 				Cursor: gfx.PointerCursorResizeVertical,
 			}).Draw(func(d *v.DrawContext) {
+				if resizing && m.editorResizeAuto && h < maxEditorHeight {
+					now := time.Now()
+					if now.Sub(m.editorResizeLastStep) >= 30*time.Millisecond {
+						m.editorResizeLastStep = now
+						if m.editorHeights == nil {
+							m.editorHeights = make(map[string]float32)
+						}
+						next := min(h+14, maxEditorHeight)
+						added := next - h
+						if added > 0 {
+							m.editorHeights[cfg.ID] = next
+							m.editorResizeStartH += added
+							if cfg.OnResize != nil {
+								cfg.OnResize(next, true)
+							}
+						}
+						if next >= maxEditorHeight {
+							m.editorResizeAuto = false
+						}
+					}
+					d.Canvas.RequestFrameIn(32 * time.Millisecond)
+				}
 				gripColor := theme.InkMuted
 				if resizing {
 					gripColor = theme.Accent

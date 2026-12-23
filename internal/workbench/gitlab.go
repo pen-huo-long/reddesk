@@ -22,9 +22,12 @@ const (
 type gitlabReader interface {
 	TestConnection(context.Context) (string, error)
 	BranchMergeRequests(context.Context, gitlab.ParsedBranch) ([]gitlab.MergeRequest, error)
+	BranchMergeRequestsIfModified(context.Context, gitlab.ParsedBranch) ([]gitlab.MergeRequest, bool, error)
 	IssueMergeRequests(context.Context, int) ([]gitlab.MergeRequest, error)
 	BranchPipelines(context.Context, gitlab.ParsedBranch) ([]gitlab.Pipeline, error)
 	MergeRequestLatestPipeline(context.Context, int, int) (*gitlab.Pipeline, error)
+	MyMergeRequests(context.Context, string) ([]gitlab.MergeRequest, error)
+	MyMergeRequestsIfModified(context.Context, string) ([]gitlab.MergeRequest, bool, error)
 	CustomTestJobs(context.Context, []string) ([]gitlab.TestJob, error)
 }
 
@@ -78,12 +81,54 @@ func (m *Model) GitLabConfigured() bool {
 	return m.gitlabClient != nil
 }
 
+func enrichMRPipelines(ctx context.Context, client gitlabReader, mrs []gitlab.MergeRequest, maxCount int) {
+	pipeByMR := make(map[int]*gitlab.Pipeline)
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, gitlabMaxConcurrency)
+	limit := 0
+	for _, mr := range mrs {
+		if mr.HeadPipeline != nil || mr.ID <= 0 || mr.ProjectID <= 0 || mr.IID <= 0 {
+			continue
+		}
+		if maxCount > 0 && limit >= maxCount {
+			break
+		}
+		limit++
+		mrCopy := mr
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				return
+			}
+			if p, err := client.MergeRequestLatestPipeline(ctx, mrCopy.ProjectID, mrCopy.IID); err == nil && p != nil {
+				mu.Lock()
+				pipeByMR[mrCopy.ID] = p
+				mu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+	if len(pipeByMR) > 0 {
+		for i := range mrs {
+			if p, ok := pipeByMR[mrs[i].ID]; ok {
+				mrs[i].HeadPipeline = p
+			}
+		}
+	}
+}
+
 func (m *Model) reloadOpenIssueGitLab() {
 	for _, t := range m.Tabs {
 		if t.Kind == TabIssue && t.Issue.ID > 0 {
 			m.LoadTabGitLab(t)
 		}
 	}
+	m.RefreshGitLabWidgets()
 }
 
 func (m *Model) loadGitLabConfig(base string, userID int) {
@@ -189,6 +234,7 @@ func (m *Model) SaveGitLabConfig(cfg gitlab.Config, token string, tokenChanged b
 	if t := m.ActiveTab(); t != nil && t.Kind == TabIssue && t.Issue.ID > 0 {
 		m.LoadTabGitLab(t)
 	}
+	m.RefreshGitLabWidgets()
 	return nil
 }
 
