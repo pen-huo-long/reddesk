@@ -95,7 +95,7 @@ func (m *model) gitlabSettingsView() {
 					}
 					if strings.HasPrefix(strings.TrimSpace(m.glEditURL), "https://") {
 						if components.Hand(components.LabelButton("创建令牌", "打开 GitLab 创建令牌页面").Ghost().Height(24).PadX(6)).Clicked() {
-							target := strings.TrimRight(strings.TrimSpace(m.glEditURL), "/") + "/-/profile/personal_access_tokens"
+							target := strings.TrimRight(strings.TrimSpace(m.glEditURL), "/") + "/-/user_settings/personal_access_tokens/legacy/new"
 							m.openExternal(target)
 						}
 					}

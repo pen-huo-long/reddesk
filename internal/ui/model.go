@@ -4,6 +4,8 @@ package ui
 import (
 	"context"
 	"math"
+	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -14,6 +16,7 @@ import (
 
 	"reddesk/internal/buildinfo"
 	"reddesk/internal/gitlab"
+	"reddesk/internal/linkrouter"
 	r "reddesk/internal/redmine"
 	"reddesk/internal/store"
 	"reddesk/internal/ui/theme"
@@ -224,6 +227,15 @@ type model struct {
 	copiedUntil           time.Time
 	listerExportMsg       string
 	listerExportUntil     time.Time
+	pendingExternalURL    string
+	lastSyncedRouterBase  string
+	lrLoaded              bool
+	lrCfg                 linkrouter.Config
+	lrBrowsers            []linkrouter.BrowserOption
+	lrSelectedDesktop     string
+	lrIsDefault           bool
+	lrMsg                 string
+	lrErr                 string
 }
 
 type GitLabFixture struct {
@@ -232,9 +244,26 @@ type GitLabFixture struct {
 }
 
 func Run(base, key string, fixture *r.Client, gl ...GitLabFixture) error {
+	return RunWithInitialURL(base, key, "", fixture, gl...)
+}
+
+func RunWithInitialURL(base, key, initialURL string, fixture *r.Client, gl ...GitLabFixture) error {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	m, appCfg, pageCfg := buildConfig(ctx, base, key, fixture, gl...)
+	m.pendingExternalURL = strings.TrimSpace(initialURL)
+	if fixture == nil {
+		if exe, err := os.Executable(); err == nil && exe != "" {
+			go linkrouter.RefreshRouterDesktopIfEnabled(exe)
+		}
+		if closer, err := linkrouter.Listen(ctx, func(raw string) {
+			appCfg.Delivery.Post(func() {
+				m.handleExternalURL(raw)
+			})
+		}); err == nil && closer != nil {
+			defer closer.Close()
+		}
+	}
 	return app.RunApplication(func(application *app.Application) error {
 		win, err := desktop.OpenWindow(application, appCfg, pageCfg)
 		if err != nil {

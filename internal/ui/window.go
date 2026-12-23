@@ -7,6 +7,7 @@ import (
 	v "github.com/vivaui/viva/ui"
 
 	"reddesk/internal/buildinfo"
+	"reddesk/internal/linkrouter"
 	"reddesk/internal/ui/components"
 	"reddesk/internal/ui/theme"
 	"reddesk/internal/workbench"
@@ -116,6 +117,21 @@ func (m *model) page() {
 
 	if m.Connected() {
 		m.syncMessageBanner()
+		if !m.Mock() {
+			if c := m.MediaClient(); c != nil {
+				if base := c.Base(); base != "" && base != m.lastSyncedRouterBase {
+					m.lastSyncedRouterBase = base
+					go func() {
+						_ = linkrouter.SyncBaseURL(base)
+					}()
+				}
+			}
+		}
+		if m.pendingExternalURL != "" {
+			raw := m.pendingExternalURL
+			m.pendingExternalURL = ""
+			m.handleExternalURL(raw)
+		}
 	}
 	v.Column().Fill().Background(theme.White).Children(func() {
 		m.titlebar()
@@ -126,7 +142,7 @@ func (m *model) page() {
 				return
 			}
 			if m.updates.settingsOpen {
-				m.updates.settingsView(m.gitlabSettingsView)
+				m.updates.settingsView(m.gitlabSettingsView, m.linkRouterSettingsView)
 				return
 			}
 			if !m.Connected() {
@@ -196,6 +212,7 @@ func (m *model) resetUIOnDisconnect() {
 		editorHeights:         make(map[string]float32),
 		widgetLists:           make(map[string]*v.ListState),
 		widgetListVers:        make(map[string]uint64),
+		pendingExternalURL:    m.pendingExternalURL,
 		mediaCache:            newMediaBitmapCache(maxMediaCacheBytes),
 		newPreviewState:       &tabViewState{tab: "详情", scrollOffset: make(map[string]float32), openAttachments: make(map[int]bool), jumpToHeadingIdx: -1, highlightHeadingIdx: -1},
 	}

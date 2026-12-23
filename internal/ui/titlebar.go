@@ -12,6 +12,7 @@ import (
 	"github.com/vivaui/viva/gfx"
 	v "github.com/vivaui/viva/ui"
 
+	"reddesk/internal/linkrouter"
 	r "reddesk/internal/redmine"
 	"reddesk/internal/ui/components"
 	"reddesk/internal/ui/theme"
@@ -1277,8 +1278,22 @@ func (m *model) titlebar() {
 			InitialFocusID:   m.quickJumpInputID,
 		}, func() {
 			doJump := func() {
-				id, note, ok := parseQuickJump(m.quickJumpText)
-				if !ok {
+				var row r.Row
+				if id, note, ok := parseQuickJump(m.quickJumpText); ok {
+					row = r.Row{ID: id, Note: note}
+				} else if c := m.MediaClient(); c != nil {
+					raw := strings.TrimSpace(m.quickJumpText)
+					candidate := raw
+					if target, tok := linkrouter.ParseTargetURL(raw, c.Base()); tok {
+						candidate = target
+					}
+					parsed, pok := c.ParseLink(candidate)
+					if !pok {
+						m.quickJumpErr = "请输入任务号（如 #12345）或 Redmine 工单/Wiki 链接"
+						return
+					}
+					row = parsed
+				} else {
 					m.quickJumpErr = "请输入任务号，如 12345 或 #12345"
 					return
 				}
@@ -1292,7 +1307,7 @@ func (m *model) titlebar() {
 				if m.NewIssue != nil && !m.NewIssue.Submitting {
 					m.CloseNewIssue()
 				}
-				m.navigateToRow(r.Row{ID: id, Note: note}, true)
+				m.navigateToRow(row, true)
 			}
 			escapeID := v.ID()
 			if canvas := v.Canvas(); canvas != nil && canvas.Clicked(escapeID) {
@@ -1313,7 +1328,7 @@ func (m *model) titlebar() {
 				components.Small("快速跳转（点击图标打开搜索）")
 				v.Row().FillWidth().Items(v.Center).Gap(6).Children(func() {
 					v.Key("quick-jump-input")
-					qf := v.TextField(&m.quickJumpText, "快速跳转", "任务号或 #任务号").Basis(0).Grow(1)
+					qf := v.TextField(&m.quickJumpText, "快速跳转", "任务号或 Redmine 链接").Basis(0).Grow(1)
 					m.quickJumpInputID = qf.N().ID
 					if m.quickJumpFocusFrames > 0 {
 						m.quickJumpFocusFrames--

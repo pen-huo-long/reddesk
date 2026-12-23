@@ -9,7 +9,7 @@ import (
 	"reddesk/tools/mockserver"
 )
 
-func run() error {
+func run(string) error {
 	os.Unsetenv("REDMINE_API_KEY")
 	os.Unsetenv("REDMINE_BASE_URL")
 	s := mockserver.Start()

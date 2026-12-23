@@ -2,6 +2,15 @@
 
 本文件记录 RedDesk 各正式版本的变更内容，格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本（`vMAJOR.MINOR.PATCH`）。
 
+## [v0.3.26] - 2026-12-23
+
+### 新增
+- **Linux 外部 Redmine 链接默认用 RedDesk 打开**：新增单实例 Unix Socket 唤醒、`reddesk://` 协议注册与轻量系统级 URL 分流器（`--route`），启用后仅拦截当前 Redmine 实例的 `/issues/:id`、`/projects/:slug/wiki/:page` 与 `reddesk://` 链接，其余网页与管理页毫秒级转发至所选回退浏览器（内置防递归保护）；在「设置 → 外部链接」支持一键启用与随时还原。
+- **快速跳转支持粘贴完整链接**：顶部「搜索 / 快速跳转」输入框支持直接粘贴 Redmine 工单/Wiki 链接（或 `reddesk://`）回车直达。
+
+### 修复
+- **GitLab 创建令牌跳转路径**：将「设置 → GitLab 集成」中的「创建令牌」跳转路径更新为 `/-/user_settings/personal_access_tokens/legacy/new`。
+
 ## [v0.3.25] - 2026-12-23
 
 ### 修复

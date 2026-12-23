@@ -6,6 +6,8 @@ import (
 	"os/exec"
 	"runtime"
 	"strings"
+
+	"reddesk/internal/linkrouter"
 )
 
 var openExternalURL = defaultOpenURL
@@ -21,6 +23,9 @@ func defaultOpenURL(raw string) error {
 	}
 	switch runtime.GOOS {
 	case "linux":
+		if linkrouter.ShouldBypassXDGOpen() {
+			return linkrouter.OpenInFallbackBrowser(u.String(), linkrouter.Load())
+		}
 		return exec.Command("xdg-open", u.String()).Start()
 	case "windows":
 		return exec.Command("rundll32", "url.dll,FileProtocolHandler", u.String()).Start()

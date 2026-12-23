@@ -318,7 +318,7 @@ func (u *updates) updateModalView() {
 	})
 }
 
-func (u *updates) settingsView(renderGitLab func()) {
+func (u *updates) settingsView(renderGitLab, renderLinks func()) {
 	if u.settingsTab == "" {
 		u.settingsTab = "updates"
 	}
@@ -331,10 +331,12 @@ func (u *updates) settingsView(renderGitLab func()) {
 					u.settingsOpen = false
 				}
 			})
-			v.Tabs(&u.settingsTab, []string{"updates", "gitlab", "about"}, func(t string) string {
+			v.Tabs(&u.settingsTab, []string{"updates", "gitlab", "links", "about"}, func(t string) string {
 				switch t {
 				case "gitlab":
 					return "GitLab 集成"
+				case "links":
+					return "外部链接"
 				case "about":
 					return "关于"
 				default:
@@ -345,6 +347,13 @@ func (u *updates) settingsView(renderGitLab func()) {
 			if u.settingsTab == "gitlab" {
 				if renderGitLab != nil {
 					renderGitLab()
+				}
+				return
+			}
+
+			if u.settingsTab == "links" {
+				if renderLinks != nil {
+					renderLinks()
 				}
 				return
 			}
