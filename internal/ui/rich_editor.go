@@ -22,7 +22,7 @@ import (
 
 const (
 	minEditorHeight float32 = 96
-	maxEditorHeight float32 = 840
+	maxEditorHeight float32 = 960
 )
 
 type editorSyncState struct {
@@ -702,7 +702,7 @@ func (m *model) richEditor(cfg richEditorConfig) {
 						}
 						next := min(max(m.editorResizeStartH+(event.Y-m.editorResizeStartY), minEditorHeight), maxEditorHeight)
 						m.editorHeights[cfg.ID] = next
-						nearBottom := pageBounds.Height > 0 && event.Y >= pageBounds.Y+pageBounds.Height-48
+						nearBottom := pageBounds.Height > 0 && event.Y >= pageBounds.Y+pageBounds.Height-110 && event.Y >= m.editorResizeStartY
 						m.editorResizeAuto = nearBottom && next < maxEditorHeight
 						if cfg.OnResize != nil && (next > h || nearBottom) {
 							cfg.OnResize(next, nearBottom)
@@ -731,7 +731,7 @@ func (m *model) richEditor(cfg richEditorConfig) {
 						if m.editorHeights == nil {
 							m.editorHeights = make(map[string]float32)
 						}
-						next := min(h+14, maxEditorHeight)
+						next := min(h+16, maxEditorHeight)
 						added := next - h
 						if added > 0 {
 							m.editorHeights[cfg.ID] = next

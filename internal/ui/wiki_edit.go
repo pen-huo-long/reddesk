@@ -56,7 +56,18 @@ func (m *model) wikiEditPanel(tab *workbench.Tab) {
 			v.Spacer()
 		})
 
-		v.Scroll().Basis(0).Grow(1).FillWidth().AlwaysScrollbars().PadRight(10).Gap(10).Children(func() {
+		wikiScroll := v.Scroll().Basis(0).Grow(1).FillWidth().AlwaysScrollbars().PadRight(10).Gap(10)
+		if pst := wikiScroll.ScrollState(); pst != nil && state.wikiEditScrollToBottom > 0 {
+			if pst.Max() > 0 {
+				pst.ScrollTo(pst.Max())
+			}
+			state.wikiEditScrollToBottom--
+		}
+		wikiScroll.Draw(func(d *v.DrawContext) {
+			if state.wikiEditScrollToBottom > 0 {
+				d.Frame.RequestRelayout()
+			}
+		}).Children(func() {
 			v.Column().FillWidth().Gap(10).Children(func() {
 				v.Column().FillWidth().Gap(4).Children(func() {
 					components.Small("正文（支持 Textile 语法）")
@@ -75,6 +86,9 @@ func (m *model) wikiEditPanel(tab *workbench.Tab) {
 						},
 						OnPasteImage: func(filename string, data []byte) {
 							m.AddWikiBytes(tab.Key, filename, data)
+						},
+						OnResize: func(_ float32, _ bool) {
+							state.wikiEditScrollToBottom = 2
 						},
 					})
 				})
@@ -127,7 +141,7 @@ func (m *model) wikiEditPanel(tab *workbench.Tab) {
 		components.Row(func() {
 			v.Spacer()
 			if components.Hand(components.LabelButton("取消", "取消 Wiki 编辑").Outline().Disabled(d.Submitting)).Clicked() {
-				m.CloseWikiEdit(tab.Key)
+				m.requestCancelWikiEdit(tab.Key)
 			}
 			saveLabel := "保存 Wiki"
 			if d.Submitting {

@@ -16,13 +16,16 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
 type Client struct {
-	base *url.URL
-	key  string
-	http *http.Client
+	base          *url.URL
+	key           string
+	http          *http.Client
+	wikiParentsMu sync.Mutex
+	wikiParents   map[string]map[string]string
 }
 
 type Status int
@@ -64,7 +67,7 @@ func New(raw, key string) (*Client, error) {
 		cloned.IdleConnTimeout = 60 * time.Second
 		transport = cloned
 	}
-	return &Client{u, key, &http.Client{
+	return &Client{base: u, key: key, http: &http.Client{
 		Timeout:       20 * time.Second,
 		Transport:     transport,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
@@ -530,12 +533,76 @@ func (c *Client) IssueBriefs(ctx context.Context, ids []int) map[int]IssueBrief 
 	return out
 }
 
+type WikiParent struct {
+	Title string `json:"title"`
+}
+
 type Wiki struct {
 	Attachments []Attachment
 	Title, Text string
 	Version     int
 	Author      Ref
-	Updated     string `json:"updated_on"`
+	Updated     string      `json:"updated_on"`
+	Parent      *WikiParent `json:"parent,omitempty"`
+	Ancestors   []string    `json:"-"`
+}
+
+func (c *Client) wikiIndexParents(ctx context.Context, project string, refresh bool) map[string]string {
+	c.wikiParentsMu.Lock()
+	if !refresh && c.wikiParents != nil {
+		if idx, ok := c.wikiParents[project]; ok {
+			c.wikiParentsMu.Unlock()
+			return idx
+		}
+	}
+	c.wikiParentsMu.Unlock()
+
+	var idxResp struct {
+		Pages []struct {
+			Title  string      `json:"title"`
+			Parent *WikiParent `json:"parent,omitempty"`
+		} `json:"wiki_pages"`
+	}
+	if err := c.get(ctx, "projects/"+url.PathEscape(project)+"/wiki/index.json", nil, &idxResp); err != nil {
+		return nil
+	}
+	parents := make(map[string]string, len(idxResp.Pages))
+	for _, p := range idxResp.Pages {
+		t := strings.TrimSpace(p.Title)
+		if t == "" || p.Parent == nil {
+			continue
+		}
+		if pt := strings.TrimSpace(p.Parent.Title); pt != "" {
+			parents[t] = pt
+		}
+	}
+	c.wikiParentsMu.Lock()
+	if c.wikiParents == nil {
+		c.wikiParents = make(map[string]map[string]string)
+	}
+	c.wikiParents[project] = parents
+	c.wikiParentsMu.Unlock()
+	return parents
+}
+
+func buildWikiAncestors(currentTitle, parentTitle string, parents map[string]string) []string {
+	parentTitle = strings.TrimSpace(parentTitle)
+	if parentTitle == "" {
+		return nil
+	}
+	seen := map[string]bool{}
+	if ct := strings.TrimSpace(currentTitle); ct != "" {
+		seen[ct] = true
+	}
+	var rev []string
+	cur := parentTitle
+	for cur != "" && len(rev) < 16 && !seen[cur] {
+		seen[cur] = true
+		rev = append(rev, cur)
+		cur = strings.TrimSpace(parents[cur])
+	}
+	slices.Reverse(rev)
+	return rev
 }
 
 func (c *Client) Wiki(ctx context.Context, r Row) (Wiki, error) {
@@ -548,6 +615,16 @@ func (c *Client) Wiki(ctx context.Context, r Row) (Wiki, error) {
 	e := c.get(ctx, "projects/"+url.PathEscape(r.Project)+"/wiki/"+url.PathEscape(r.Wiki)+".json", url.Values{"include": {"attachments"}}, &d)
 	if e == nil && d.Page.Title == "" {
 		e = errors.New("无法读取 Wiki 正文")
+	}
+	if e == nil && d.Page.Parent != nil && strings.TrimSpace(d.Page.Parent.Title) != "" {
+		parents := c.wikiIndexParents(ctx, r.Project, false)
+		if _, ok := parents[d.Page.Title]; !ok && parents != nil {
+			// Refresh once when the page parent was newly created/renamed since caching.
+			if refreshed := c.wikiIndexParents(ctx, r.Project, true); refreshed != nil {
+				parents = refreshed
+			}
+		}
+		d.Page.Ancestors = buildWikiAncestors(d.Page.Title, d.Page.Parent.Title, parents)
 	}
 	return d.Page, e
 }

@@ -175,6 +175,7 @@ func (m *model) page() {
 	m.multiAssigneeModalView()
 	m.timeEntryEditModalView()
 	m.gitlabListerModalView()
+	m.cancelEditConfirmModalView()
 }
 
 func (m *model) resetUIOnDisconnect() {

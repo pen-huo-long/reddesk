@@ -636,7 +636,18 @@ func (m *model) issueEditPanel(x *r.Issue) {
 		}
 
 		cols := formGridCols(v.PageBounds().Width)
-		v.Scroll().Basis(0).Grow(1).FillWidth().AlwaysScrollbars().PadRight(10).Gap(10).Children(func() {
+		editScroll := v.Scroll().Basis(0).Grow(1).FillWidth().AlwaysScrollbars().PadRight(10).Gap(10)
+		if pst := editScroll.ScrollState(); pst != nil && state.editScrollToBottom > 0 {
+			if pst.Max() > 0 {
+				pst.ScrollTo(pst.Max())
+			}
+			state.editScrollToBottom--
+		}
+		editScroll.Draw(func(d *v.DrawContext) {
+			if state.editScrollToBottom > 0 {
+				d.Frame.RequestRelayout()
+			}
+		}).Children(func() {
 			v.Column().FillWidth().MaxWidth(1240).Gap(10).Children(func() {
 				// 顶部核心属性：项目、跟踪、状态、优先级
 				statusChoices := d.AllowedStatuses
@@ -745,6 +756,9 @@ func (m *model) issueEditPanel(x *r.Issue) {
 						OnPasteImage: func(filename string, data []byte) {
 							m.AddEditBytes(x.ID, filename, data)
 						},
+						OnResize: func(_ float32, _ bool) {
+							state.editScrollToBottom = 2
+						},
 					})
 				})
 
@@ -791,7 +805,7 @@ func (m *model) issueEditPanel(x *r.Issue) {
 		components.Row(func() {
 			v.Spacer()
 			if components.Hand(components.LabelButton("取消", "取消编辑").Outline().Disabled(d.Submitting)).Clicked() {
-				m.CloseIssueEdit(x.ID)
+				m.requestCancelIssueEdit(x.ID)
 			}
 			saveLabel := "保存修改"
 			if d.Submitting {
@@ -866,4 +880,96 @@ func (m *model) timeEntryPanel(x *r.Issue) {
 			}
 		})
 	})
+}
+
+func (m *model) requestCancelIssueEdit(issueID int) {
+	if issueID <= 0 {
+		return
+	}
+	if d := m.EditDrafts[issueID]; d == nil || d.Submitting {
+		return
+	}
+	m.cancelConfirmOpen = true
+	m.cancelConfirmKind = "issue"
+	m.cancelConfirmIssueID = issueID
+	m.cancelConfirmTabKey = ""
+}
+
+func (m *model) requestCancelWikiEdit(tabKey string) {
+	if tabKey == "" {
+		return
+	}
+	if d := m.WikiDrafts[tabKey]; d == nil || d.Submitting {
+		return
+	}
+	m.cancelConfirmOpen = true
+	m.cancelConfirmKind = "wiki"
+	m.cancelConfirmTabKey = tabKey
+	m.cancelConfirmIssueID = 0
+}
+
+func (m *model) closeCancelEditConfirm() {
+	m.cancelConfirmOpen = false
+	m.cancelConfirmKind = ""
+	m.cancelConfirmIssueID = 0
+	m.cancelConfirmTabKey = ""
+}
+
+func (m *model) cancelEditConfirmModalView() {
+	if !m.cancelConfirmOpen || m.cancelConfirmKind == "" {
+		return
+	}
+	title := "取消编辑工单"
+	dirty := false
+	switch m.cancelConfirmKind {
+	case "issue":
+		d := m.EditDrafts[m.cancelConfirmIssueID]
+		if d == nil || !d.Open || d.Submitting {
+			m.closeCancelEditConfirm()
+			return
+		}
+		dirty = d.HasChanges()
+	case "wiki":
+		title = "取消编辑 Wiki"
+		d := m.WikiDrafts[m.cancelConfirmTabKey]
+		if d == nil || !d.Open || d.Submitting {
+			m.closeCancelEditConfirm()
+			return
+		}
+		dirty = d.HasChanges()
+	default:
+		m.closeCancelEditConfirm()
+		return
+	}
+	msg := "确定取消编辑吗？退出后不会保留草稿。"
+	msgColor := theme.Text
+	if dirty {
+		msg = "当前有未保存的修改，取消后将直接放弃且不会保留草稿。"
+		msgColor = theme.Warn
+	}
+	v.Modal(&m.cancelConfirmOpen, title, v.ModalSpec{Width: 420}, func() {
+		v.Wrap(msg).FillWidth().Color(msgColor)
+	}, func() {
+		components.Row(func() {
+			v.Spacer()
+			if components.Hand(components.LabelButton("继续编辑", "继续编辑").Outline()).Clicked() {
+				m.closeCancelEditConfirm()
+			}
+			if components.Hand(components.LabelButton("放弃并退出", "确认放弃编辑").Primary()).Clicked() {
+				kind := m.cancelConfirmKind
+				issueID := m.cancelConfirmIssueID
+				tabKey := m.cancelConfirmTabKey
+				m.closeCancelEditConfirm()
+				switch kind {
+				case "issue":
+					m.CloseIssueEdit(issueID)
+				case "wiki":
+					m.CloseWikiEdit(tabKey)
+				}
+			}
+		})
+	})
+	if !m.cancelConfirmOpen {
+		m.closeCancelEditConfirm()
+	}
 }

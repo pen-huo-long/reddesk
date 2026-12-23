@@ -1040,9 +1040,17 @@ func (st *mockState) serve(w http.ResponseWriter, req *http.Request) {
 		allMembers := []object{{"user": ref(1, people[0])}, {"user": ref(2, people[1])}}
 		write(object{"memberships": allMembers, "total_count": len(allMembers), "offset": 0, "limit": 100})
 	case "projects/1/wiki/index.json", "projects/demo/wiki/index.json":
-		write(object{"wiki_pages": []object{{"title": wikiTitle}}})
+		write(object{"wiki_pages": []object{
+			{"title": "Wiki"},
+			{"title": "运维指南", "parent": object{"title": "Wiki"}},
+			{"title": wikiTitle, "parent": object{"title": "运维指南"}},
+		}})
+	case "projects/1/wiki/Wiki.json", "projects/demo/wiki/Wiki.json":
+		write(object{"wiki_page": object{"title": "Wiki", "text": "h1. 项目文档首页", "version": 1, "author": ref(1, people[0])}})
+	case "projects/1/wiki/运维指南.json", "projects/demo/wiki/运维指南.json":
+		write(object{"wiki_page": object{"title": "运维指南", "text": "h1. 运维指南\n\n请查看 [[" + wikiTitle + "]]。", "version": 1, "author": ref(1, people[0]), "parent": object{"title": "Wiki"}}})
 	case "projects/1/wiki/" + wikiTitle + ".json", "projects/demo/wiki/" + wikiTitle + ".json":
-		write(object{"wiki_page": object{"title": wikiTitle, "text": st.wikiText, "version": st.wikiVersion, "author": ref(1, people[0])}})
+		write(object{"wiki_page": object{"title": wikiTitle, "text": st.wikiText, "version": st.wikiVersion, "author": ref(1, people[0]), "parent": object{"title": "运维指南"}}})
 	case "issues.json", "search.json", "projects/1/search.json":
 		rows := []object{}
 		key := "issues"

@@ -65,62 +65,65 @@ type relCacheKey struct {
 }
 
 type tabViewState struct {
-	read                 reading
-	tab                  string
-	notes                string
-	showActivity         bool
-	raw                  bool
-	selection            v.TextSelectionState
-	headerSelection      v.TextSelectionState
-	scrollOffset         map[string]float32
-	pendingScroll        float32
-	pendingSubTab        string
-	hasPending           bool
-	openAttachments      map[int]bool
-	showDetailAttrs      bool
-	showAttachments      bool
-	checklistsOpen       bool
-	commentComposerOpen  bool
-	jumpToComments       int
-	scrollToBottom       int
-	scrollTopY           float32
-	commentsTopY         float32
-	commentsOffset       float32
-	relInitIssueID       int
-	childrenOpen         bool
-	relationsOpen        bool
-	targetNote           int
-	jumpToNote           int
-	highlightNote        int
-	pinNote              bool
-	pinNoteApplied       float32
-	pinNoteHasApplied    bool
-	noteTopY             float32
-	noteOffset           float32
-	lastUnifiedScroll    float32
-	lastWikiScroll       float32
-	contentWidth         float32
-	headingOffsets       map[int]float32
-	headingAnchorIndex   map[string]int
-	jumpToHeadingIdx     int
-	jumpToHeadingFrames  int
-	highlightHeadingIdx  int
-	pinHeading           bool
-	pinHeadingApplied    float32
-	pinHeadingHasApplied bool
-	openCollapses        map[string]bool
-	activeScrollTopY     float32
-	activeScrollOffset   float32
-	enterGen             uint64
-	historyKey           historyCacheKey
-	historyRows          []cachedJournalRow
-	relKey               relCacheKey
-	relChildren          []compactRelItem
-	relItems             []compactRelItem
-	relLayout            compactRelLayout
-	gitlabRelInitID      int
-	mrsOpen              bool
-	testsOpen            bool
+	read                   reading
+	tab                    string
+	notes                  string
+	showActivity           bool
+	raw                    bool
+	selection              v.TextSelectionState
+	headerSelection        v.TextSelectionState
+	breadcrumbSelection    v.TextSelectionState
+	scrollOffset           map[string]float32
+	pendingScroll          float32
+	pendingSubTab          string
+	hasPending             bool
+	openAttachments        map[int]bool
+	showDetailAttrs        bool
+	showAttachments        bool
+	checklistsOpen         bool
+	commentComposerOpen    bool
+	jumpToComments         int
+	scrollToBottom         int
+	editScrollToBottom     int
+	wikiEditScrollToBottom int
+	scrollTopY             float32
+	commentsTopY           float32
+	commentsOffset         float32
+	relInitIssueID         int
+	childrenOpen           bool
+	relationsOpen          bool
+	targetNote             int
+	jumpToNote             int
+	highlightNote          int
+	pinNote                bool
+	pinNoteApplied         float32
+	pinNoteHasApplied      bool
+	noteTopY               float32
+	noteOffset             float32
+	lastUnifiedScroll      float32
+	lastWikiScroll         float32
+	contentWidth           float32
+	headingOffsets         map[int]float32
+	headingAnchorIndex     map[string]int
+	jumpToHeadingIdx       int
+	jumpToHeadingFrames    int
+	highlightHeadingIdx    int
+	pinHeading             bool
+	pinHeadingApplied      float32
+	pinHeadingHasApplied   bool
+	openCollapses          map[string]bool
+	activeScrollTopY       float32
+	activeScrollOffset     float32
+	enterGen               uint64
+	historyKey             historyCacheKey
+	historyRows            []cachedJournalRow
+	relKey                 relCacheKey
+	relChildren            []compactRelItem
+	relItems               []compactRelItem
+	relLayout              compactRelLayout
+	gitlabRelInitID        int
+	mrsOpen                bool
+	testsOpen              bool
 }
 
 type model struct {
@@ -236,6 +239,10 @@ type model struct {
 	lrIsDefault           bool
 	lrMsg                 string
 	lrErr                 string
+	cancelConfirmOpen     bool
+	cancelConfirmKind     string
+	cancelConfirmIssueID  int
+	cancelConfirmTabKey   string
 }
 
 type GitLabFixture struct {

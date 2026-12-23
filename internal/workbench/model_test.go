@@ -1126,3 +1126,48 @@ func TestCloseTabPrunesEmptyDraftsAndAllowsSchemaEviction(t *testing.T) {
 		t.Fatalf("expected newest IssueSchema #%d retained", lastID)
 	}
 }
+
+func TestEditDraftHasChangesAndCloseDeletes(t *testing.T) {
+	m, _ := setup(t)
+	issue := r.Issue{
+		ID:       901,
+		Subject:  "原标题",
+		Project:  r.Ref{ID: 1, Name: "示例"},
+		Tracker:  r.Ref{ID: 1, Name: "Bug"},
+		Status:   r.Ref{ID: 1, Name: "Open"},
+		Priority: r.Ref{ID: 1, Name: "Normal"},
+	}
+	m.OpenIssueEdit(issue)
+	ed := m.EditDraft(901)
+	if ed.HasChanges() {
+		t.Fatal("expected clean issue draft to report no changes")
+	}
+	ed.Subject = "新标题"
+	if !ed.HasChanges() {
+		t.Fatal("expected modified issue draft to report changes")
+	}
+	m.CloseIssueEdit(901)
+	if _, ok := m.EditDrafts[901]; ok {
+		t.Fatal("expected CloseIssueEdit to delete draft completely")
+	}
+
+	tab := &Tab{
+		Key:  "wiki:demo:Guide",
+		Kind: TabWiki,
+		Row:  r.Row{Kind: "Wiki", Project: "demo", Wiki: "Guide"},
+		Wiki: r.Wiki{Title: "Guide", Text: "旧正文", Version: 1},
+	}
+	m.OpenWikiEdit(tab)
+	wd := m.WikiDraft(tab.Key)
+	if wd.HasChanges() {
+		t.Fatal("expected clean wiki draft to report no changes")
+	}
+	wd.Comments = "补充说明"
+	if !wd.HasChanges() {
+		t.Fatal("expected modified wiki draft to report changes")
+	}
+	m.CloseWikiEdit(tab.Key)
+	if _, ok := m.WikiDrafts[tab.Key]; ok {
+		t.Fatal("expected CloseWikiEdit to delete draft completely")
+	}
+}

@@ -1607,7 +1607,28 @@ func TestChecklistRelationAndThemeModal(t *testing.T) {
 	click("<< 我 >> (TEAM-A 林舟)")
 	expect("已选择 3 人")
 	click("确认多人选择")
+	// 未改动时取消应提示无未保存修改
 	click("取消编辑")
+	expect("取消编辑工单")
+	expect("确定取消编辑吗？退出后不会保留草稿。")
+	click("继续编辑")
+	expect("编辑工单 · #8042")
+	// 修改标题后取消应提示有未保存修改；点继续编辑保留修改；放弃后重开不应保留草稿
+	click("编辑标题")
+	check(w.Type("（临时修改）"))
+	click("取消编辑")
+	expect("取消编辑工单")
+	expect("当前有未保存的修改，取消后将直接放弃且不会保留草稿。")
+	click("继续编辑")
+	expect("编辑工单 · #8042")
+	click("取消编辑")
+	click("确认放弃编辑")
+	expect("描述")
+	click("编辑工单")
+	expect("编辑工单 · #8042")
+	click("取消编辑")
+	expect("确定取消编辑吗？退出后不会保留草稿。")
+	click("确认放弃编辑")
 }
 
 func TestProjectTreeWikiTocAndEdit(t *testing.T) {
@@ -1650,6 +1671,9 @@ func TestProjectTreeWikiTocAndEdit(t *testing.T) {
 	expect("恢复排障手册")
 	click("恢复排障手册")
 	expect("目录")
+	check(w.Expect("exists", "上级 Wiki Wiki", "within", "3000"))
+	check(w.Expect("exists", "上级 Wiki 运维指南", "within", "3000"))
+	expect("»")
 	expect("检查步骤")
 	expect("查看排障细节")
 	for _, tx := range w.Snapshot().Texts {
@@ -1664,6 +1688,13 @@ func TestProjectTreeWikiTocAndEdit(t *testing.T) {
 	if _, err := w.Locate("收起 Wiki 编辑"); err == nil {
 		t.Fatal("wiki edit panel should not render top-right 收起 button")
 	}
+	click("取消 Wiki 编辑")
+	expect("取消编辑 Wiki")
+	expect("确定取消编辑吗？退出后不会保留草稿。")
+	click("确认放弃编辑")
+	expect("目录")
+	click("编辑 Wiki")
+	expect("编辑 Wiki · 恢复排障手册")
 	click("Wiki 正文")
 	check(w.Keys("ctrl+end"))
 	check(w.Type("\n\nh2. 末尾章节\n\n" + strings.Repeat("这是一段较长的排障补充说明，用于验证目录跳转后滚屏定位。\n\n", 18)))
@@ -1677,6 +1708,9 @@ func TestProjectTreeWikiTocAndEdit(t *testing.T) {
 		t.Fatalf("expected wiki TOC jump to scroll down and reveal back-to-top button: %v\ntexts=%v", err2, w.Texts())
 	}
 	click("回到顶部")
+	click("上级 Wiki 运维指南")
+	expect("运维指南")
+	check(w.Expect("exists", "上级 Wiki Wiki", "within", "3000"))
 
 	// 3. 验证新建工单/搜索再次点击关闭返回、工作台刷新图标、附件点击展开/收回
 	click("我的工作台")
@@ -1754,6 +1788,8 @@ func TestProjectTreeWikiTocAndEdit(t *testing.T) {
 		t.Fatal("issue edit panel should not render top-right 收起 button")
 	}
 	click("取消编辑")
+	expect("取消编辑工单")
+	click("确认放弃编辑")
 	expect("描述")
 	// 向下滚动直至「展开附件」可见
 	for range 8 {

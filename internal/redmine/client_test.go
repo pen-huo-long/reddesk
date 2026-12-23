@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -437,5 +438,49 @@ func TestSearchRelevanceSorting(t *testing.T) {
 	}
 	if len(pTime.Rows) != 2 || pTime.Rows[0].ID != 200 || pTime.Rows[1].ID != 100 {
 		t.Fatalf("expected explicit time order [200, 100], got %+v", pTime.Rows)
+	}
+}
+
+func TestWikiAncestorsAndCycleGuard(t *testing.T) {
+	// 1. 正常 3 级上级回溯
+	c := server(t, func(w http.ResponseWriter, req *http.Request) {
+		switch req.URL.Path {
+		case "/prefix/projects/demo/wiki/Leaf.json":
+			fmt.Fprint(w, `{"wiki_page":{"title":"Leaf","text":"body","version":1,"parent":{"title":"Mid"}}}`)
+		case "/prefix/projects/demo/wiki/index.json":
+			fmt.Fprint(w, `{"wiki_pages":[{"title":"Root"},{"title":"Mid","parent":{"title":"Root"}},{"title":"Leaf","parent":{"title":"Mid"}}]}`)
+		default:
+			w.WriteHeader(404)
+		}
+	})
+	w, err := c.Wiki(t.Context(), Row{Project: "demo", Wiki: "Leaf"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(w.Ancestors, []string{"Root", "Mid"}) {
+		t.Fatalf("expected ancestors [Root Mid], got %+v", w.Ancestors)
+	}
+
+	// 2. index.json 失败时优雅降级为单级父页面
+	c2 := server(t, func(w http.ResponseWriter, req *http.Request) {
+		switch req.URL.Path {
+		case "/prefix/projects/demo/wiki/Leaf.json":
+			fmt.Fprint(w, `{"wiki_page":{"title":"Leaf","text":"body","version":1,"parent":{"title":"Mid"}}}`)
+		default:
+			w.WriteHeader(500)
+		}
+	})
+	w2, err := c2.Wiki(t.Context(), Row{Project: "demo", Wiki: "Leaf"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(w2.Ancestors, []string{"Mid"}) {
+		t.Fatalf("expected fallback ancestor [Mid], got %+v", w2.Ancestors)
+	}
+
+	// 3. 防环路保护
+	loop := buildWikiAncestors("A", "B", map[string]string{"B": "C", "C": "B"})
+	if !slices.Equal(loop, []string{"C", "B"}) {
+		t.Fatalf("expected loop-safe ancestors [C B], got %+v", loop)
 	}
 }

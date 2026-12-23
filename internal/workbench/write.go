@@ -849,12 +849,53 @@ func (m *Model) HideIssueEdit(issueID int) {
 	d.Open = false
 }
 
+func (d *IssueEditDraft) HasChanges() bool {
+	if d == nil {
+		return false
+	}
+	if strings.TrimSpace(d.Subject) != d.Base.Subject ||
+		d.Description != d.Base.Description ||
+		d.StatusID != d.Base.Status.ID ||
+		d.TrackerID != d.Base.Tracker.ID ||
+		d.PriorityID != d.Base.Priority.ID ||
+		d.AssignedToID != d.Base.Assignee.ID ||
+		d.VersionID != d.Base.Version.ID ||
+		d.CategoryID != d.Base.Category.ID ||
+		d.Progress != d.Base.Progress ||
+		strings.TrimSpace(d.Start) != d.Base.Start ||
+		strings.TrimSpace(d.Due) != d.Base.Due ||
+		strings.TrimSpace(d.Notes) != "" ||
+		len(d.Attachments) > 0 {
+		return true
+	}
+	baseParent := ""
+	if d.Base.Parent.ID > 0 {
+		baseParent = strconv.Itoa(d.Base.Parent.ID)
+	}
+	if strings.TrimSpace(d.ParentID) != baseParent {
+		return true
+	}
+	baseEst := ""
+	if d.Base.Estimate != nil {
+		baseEst = strconv.FormatFloat(*d.Base.Estimate, 'f', -1, 64)
+	}
+	if strings.TrimSpace(d.Estimate) != baseEst {
+		return true
+	}
+	for _, cf := range d.CustomFields {
+		if cf.ID > 0 && strings.TrimSpace(cf.Value) != strings.TrimSpace(cf.OrigValue) {
+			return true
+		}
+	}
+	return false
+}
+
 func (m *Model) CloseIssueEdit(issueID int) {
 	d := m.EditDrafts[issueID]
 	if d == nil || d.Submitting {
 		return
 	}
-	*d = IssueEditDraft{DescMode: "edit", NotesMode: "edit"}
+	delete(m.EditDrafts, issueID)
 }
 
 func (m *Model) AddEditFiles(issueID int, paths []string) {

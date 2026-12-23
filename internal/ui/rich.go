@@ -2599,6 +2599,7 @@ type reading struct {
 func (m *model) clearOtherSelections(state *tabViewState, keep *richDocument) {
 	state.selection = v.TextSelectionState{}
 	state.headerSelection = v.TextSelectionState{}
+	state.breadcrumbSelection = v.TextSelectionState{}
 	for _, d := range state.read.docs {
 		if d != keep {
 			d.clearSelection()

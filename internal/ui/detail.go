@@ -678,6 +678,10 @@ func journalFieldLabel(x *r.Issue, prop, name string, cfDefs map[int]r.CustomFie
 	return name
 }
 
+func formatWikiDisplayTitle(title string) string {
+	return strings.ReplaceAll(strings.TrimSpace(title), "_", " ")
+}
+
 func (m *model) formatJournalDetail(x *r.Issue, prop, name string, oldVal, newVal any) string {
 	label := journalFieldLabel(x, prop, name, m.Catalog.CustomFields)
 	if prop == "attr" && name == "description" {
@@ -743,7 +747,9 @@ func (m *model) contentView(tab *workbench.Tab) {
 			} else if tab.Kind == workbench.TabWiki {
 				breadcrumb = "Wiki    /    " + tab.Row.Project + " / " + tab.Row.Wiki
 			}
-			v.Text(breadcrumb).Color(theme.Accent).Bold().Ellipsis().Grow(1)
+			v.TextSelectionArea(&state.breadcrumbSelection).Basis(0).Grow(1).Children(func() {
+				v.Text(breadcrumb).Color(theme.Accent).Bold().Ellipsis()
+			})
 			refreshTip := "刷新"
 			if !tab.LastSyncedAt.IsZero() {
 				refreshTip = "刷新（上次同步 " + tab.LastSyncedAt.Local().Format("15:04") + "）"
@@ -763,7 +769,7 @@ func (m *model) contentView(tab *workbench.Tab) {
 				if detailIconTextAction(detailEditIcon, "编辑", "编辑 Wiki", wikiEditOpen).Clicked() {
 					clearNoteHighlight(state)
 					if wikiEditOpen {
-						m.HideWikiEdit(tab.Key)
+						m.requestCancelWikiEdit(tab.Key)
 					} else {
 						m.OpenWikiEdit(tab)
 					}
@@ -774,7 +780,7 @@ func (m *model) contentView(tab *workbench.Tab) {
 				if detailIconTextAction(detailEditIcon, "编辑", "编辑工单", editOpen).Clicked() {
 					clearNoteHighlight(state)
 					if editOpen {
-						m.HideIssueEdit(tab.Issue.ID)
+						m.requestCancelIssueEdit(tab.Issue.ID)
 					} else {
 						m.CloseTimeEntry(tab.Issue.ID)
 						m.OpenIssueEdit(tab.Issue)
@@ -837,6 +843,21 @@ func (m *model) contentView(tab *workbench.Tab) {
 				return
 			}
 			v.TextSelectionArea(&state.headerSelection).FillWidth().Gap(6).Children(func() {
+				if len(w.Ancestors) > 0 {
+					v.Flow().FillWidth().Items(v.Center).Gap(4).Children(func() {
+						for _, anc := range w.Ancestors {
+							display := formatWikiDisplayTitle(anc)
+							target := anc
+							btn := components.Hand(
+								components.LabelButton(display, "上级 Wiki "+target).Ghost().Height(22).PadX(4),
+							)
+							if btn.Clicked() {
+								m.navigateToRow(r.Row{Kind: "Wiki", Project: tab.Row.Project, Wiki: target, Title: display}, true)
+							}
+							v.Text("»").FontSize(13).Muted()
+						}
+					})
+				}
 				v.Wrap(w.Title).FontSize(23).Bold().FillWidth()
 				components.Small(fmt.Sprintf("版本 %d    ·    %s    ·    %s", w.Version, w.Author.Name, date(w.Updated)))
 			})

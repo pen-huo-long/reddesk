@@ -74,12 +74,19 @@ func (m *Model) HideWikiEdit(tabKey string) {
 	d.Open = false
 }
 
+func (d *WikiEditDraft) HasChanges() bool {
+	if d == nil {
+		return false
+	}
+	return d.Text != d.BaseText || strings.TrimSpace(d.Comments) != "" || len(d.Attachments) > 0
+}
+
 func (m *Model) CloseWikiEdit(tabKey string) {
 	d := m.WikiDrafts[tabKey]
 	if d == nil || d.Submitting {
 		return
 	}
-	*d = WikiEditDraft{Mode: "edit"}
+	delete(m.WikiDrafts, tabKey)
 }
 
 func (m *Model) AddWikiFiles(tabKey string, paths []string) {
