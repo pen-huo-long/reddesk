@@ -31,15 +31,22 @@ import (
 
 func openMockWindow(t *testing.T) *headless.Session {
 	t.Helper()
+	_, w := openMockModelWindow(t)
+	return w
+}
+
+func openMockModelWindow(t *testing.T) (*model, *headless.Session) {
+	t.Helper()
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	s := mockserver.Start()
 	t.Cleanup(s.Close)
-	window, err := headless.Open(config(t.Context(), "", "", s.Client, GitLabFixture{Client: s.GitLab, Config: s.GitLabConfig}), nil, headless.Options{ReferenceText: true})
+	m, appCfg, page := buildConfig(t.Context(), "", "", s.Client, GitLabFixture{Client: s.GitLab, Config: s.GitLabConfig})
+	window, err := headless.Open(desktop.Configure(v.NewPage(page), appCfg), nil, headless.Options{ReferenceText: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { window.Close() })
-	return window
+	return m, window
 }
 
 func TestTitlebarAndDashboard(t *testing.T) {
@@ -1301,7 +1308,7 @@ func TestEditIssueConflictAndTimeEntry(t *testing.T) {
 }
 
 func TestCreateIssueAndSubtask(t *testing.T) {
-	w := openMockWindow(t)
+	m, w := openMockModelWindow(t)
 	check := func(err error) {
 		t.Helper()
 		if err != nil {
@@ -1320,12 +1327,29 @@ func TestCreateIssueAndSubtask(t *testing.T) {
 	if _, err := w.Locate("私有工单"); err == nil {
 		t.Fatal("私有工单 checkbox should be removed from new issue form")
 	}
-	// 默认项目 1 + Bug 显示「测试任务类型」；若在视口下方先滚动查看
-	if f, lerr := w.Locate("新建标题"); lerr == nil {
+	// Wait for both deliveries before scrolling. Otherwise a short initial
+	// form can clamp the scroll offset before the attributes are laid out.
+	checkField := func(label string) {
+		t.Helper()
+		deadline := time.Now().Add(3 * time.Second)
+		for {
+			check(w.Frame())
+			d := m.NewIssue
+			if d != nil && len(m.ProjectCatalog.Categories) > 0 && len(m.TrackerFields[m.TrackerFieldKey(d.ProjectID, d.TrackerID)]) > 0 {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("form metadata missing for %s", label)
+			}
+			time.Sleep(time.Millisecond)
+		}
+		f, err := w.Locate("新建标题")
+		check(err)
 		check(w.Scroll(gfx.ScrollEvent{X: f.Bounds.X + 40, Y: f.Bounds.Y + 20, DeltaY: 400}))
 		check(w.Frame())
+		expect(label)
 	}
-	expect("测试任务类型")
+	checkField("测试任务类型")
 	// 滚回顶部切换跟踪
 	if f, lerr := w.Locate("新建完成度"); lerr == nil {
 		check(w.Scroll(gfx.ScrollEvent{X: f.Bounds.X + 40, Y: f.Bounds.Y + 10, DeltaY: -500}))
@@ -1333,11 +1357,7 @@ func TestCreateIssueAndSubtask(t *testing.T) {
 	}
 	click("新建跟踪")
 	click("Task")
-	if f, lerr := w.Locate("新建标题"); lerr == nil {
-		check(w.Scroll(gfx.ScrollEvent{X: f.Bounds.X + 40, Y: f.Bounds.Y + 20, DeltaY: 400}))
-		check(w.Frame())
-	}
-	expect("实际完成日期")
+	checkField("实际完成日期")
 	if f, lerr := w.Locate("新建完成度"); lerr == nil {
 		check(w.Scroll(gfx.ScrollEvent{X: f.Bounds.X + 40, Y: f.Bounds.Y + 10, DeltaY: -500}))
 		check(w.Frame())
