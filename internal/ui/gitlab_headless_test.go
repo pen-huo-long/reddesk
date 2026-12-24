@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/vivaui/viva/gfx"
+	r "reddesk/internal/redmine"
 )
 
 func TestGitLabIntegration(t *testing.T) {
@@ -126,5 +127,77 @@ func TestDashboardMyMRsWidget(t *testing.T) {
 		if strings.Contains(joined, forbidden) {
 			t.Fatalf("unexpected label %q in detail view: %s", forbidden, joined)
 		}
+	}
+}
+
+func TestBranchMRList(t *testing.T) {
+	m, w := openMockModelWindow(t)
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	check(w.Expect("text", "网络重连后进度未更新", "within", "3000"))
+	check(w.ClickLabel("#8042 网络重连后进度未更新"))
+	check(w.Expect("text", "相关的 MRs (2)", "within", "3000"))
+	tab := m.ActiveTab()
+	tab.Issue.Description = "* *修复* #8031：feature/demo-8042\n* feature/demo-8042\n# 第一步\n# 核对 feature/demo-8042\n# 第三步"
+	for range 5 {
+		check(w.Frame())
+	}
+	check(w.Expect("exists", "打开正文分支 MR feature/demo-8042 (描述-0-1)", "within", "1000"))
+	docs := m.viewState(tab.Key).read.docs
+	for id, label := range map[string]string{"描述-p0-t0": "打开正文分支 MR feature/demo-8042 (描述-0-1)", "描述-p1-t0": "打开正文分支 MR feature/demo-8042 (描述-1-1)"} {
+		button, err := w.Locate(label)
+		check(err)
+		doc := docs[id]
+		if doc == nil {
+			t.Fatalf("missing prefix %s", id)
+		}
+		end, ok := doc.CaretAt(doc.TextLen())
+		if !ok || button.Bounds.X < end.X || button.Bounds.Y >= end.Y+end.Height || end.Y >= button.Bounds.Y+button.Bounds.Height {
+			t.Fatalf("MR detached from %s: end=%+v button=%+v width=%f", id, end, button.Bounds, doc.inlineWidth)
+		}
+	}
+	for id, prefix := range map[string]string{"描述-p0-t0": "- **修复**", "描述-p1-t0": "- ", "描述-p3-t0": "2. 核对", "描述-p4": "3. 第三步"} {
+		doc := docs[id]
+		if doc == nil {
+			t.Errorf("missing formatted document %s", id)
+			continue
+		}
+		if !strings.HasPrefix(doc.Source, prefix) {
+			t.Errorf("%s: got %q, want prefix %q", id, doc.Source, prefix)
+		}
+	}
+}
+
+func TestRelationDefaults(t *testing.T) {
+	m, w := openMockModelWindow(t)
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	check(w.Expect("text", "网络重连后进度未更新", "within", "3000"))
+	check(w.ClickLabel("#8042 网络重连后进度未更新"))
+	check(w.Expect("text", "检查列表", "within", "3000"))
+	tab := m.ActiveTab()
+	st := m.viewState(tab.Key)
+	tab.Issue.Children = nil
+	tab.Issue.Relations = make([]r.Relation, 6)
+	for i := range tab.Issue.Relations {
+		tab.Issue.Relations[i].To = 9000 + i
+	}
+	st.relInitIssueID = 0
+	check(w.Frame())
+	if !st.childrenOpen || !st.relationsOpen {
+		t.Fatal("empty and long sections must both open by default")
+	}
+	st.childrenOpen, st.relationsOpen = false, false
+	check(w.Frame())
+	if st.childrenOpen || st.relationsOpen {
+		t.Fatal("lost manual collapse")
 	}
 }

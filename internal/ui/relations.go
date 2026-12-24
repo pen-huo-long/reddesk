@@ -242,8 +242,8 @@ func defaultSectionOpen(count int) bool {
 func (m *model) relationsSection(state *tabViewState, x *r.Issue) {
 	if state.relInitIssueID != x.ID {
 		state.relInitIssueID = x.ID
-		state.childrenOpen = defaultSectionOpen(len(x.Children))
-		state.relationsOpen = defaultSectionOpen(len(x.Relations))
+		state.childrenOpen = true
+		state.relationsOpen = true
 		clTotal := 0
 		for _, it := range x.Checklists {
 			if !it.Section {

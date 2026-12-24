@@ -2,12 +2,12 @@ package ui
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	v "github.com/vivaui/viva/ui"
 	"reddesk/internal/gitlab"
 	r "reddesk/internal/redmine"
-	"reddesk/internal/ui/theme"
 )
 
 type branchLineToken struct {
@@ -111,19 +111,25 @@ func (m *model) renderTextWithBranchMRs(state *tabViewState, segID, src string, 
 	}
 	v.Column().FillWidth().Gap(2).Children(func() {
 		for idx, ch := range chunks {
+			chunkCtx := ctx
+			chunkCtx.listStart = ch.listStart
 			if !ch.isBranch {
 				if strings.TrimSpace(ch.text) == "" {
 					continue
 				}
-				m.richBlock(state, fmt.Sprintf("%s-p%d", segID, idx), ch.text, ctx, attachments, fontSize, lineHeight)
+				m.richBlock(state, fmt.Sprintf("%s-p%d", segID, idx), ch.text, chunkCtx, attachments, fontSize, lineHeight)
 				continue
 			}
 			v.Flow().FillWidth().Items(v.Center).Gap(5).Children(func() {
 				for ti, tok := range ch.tokens {
 					if tok.branch == "" {
-						txt := strings.TrimSpace(tok.text)
-						if txt != "" {
-							v.Text(txt).FontSize(fontSize).Color(theme.Text)
+						if strings.TrimSpace(tok.text) != "" {
+							part := chunkCtx
+							part.branchInline = true
+							if ti > 0 {
+								part.listStart = nil
+							}
+							m.richBlock(state, fmt.Sprintf("%s-p%d-t%d", segID, idx, ti), tok.text, part, attachments, fontSize, lineHeight)
 						}
 						continue
 					}
@@ -147,21 +153,24 @@ type branchCache struct {
 }
 
 type branchChunk struct {
-	isBranch bool
-	text     string
-	tokens   []branchLineToken
+	listStart []int
+	isBranch  bool
+	text      string
+	tokens    []branchLineToken
 }
 
 func splitBranchChunks(src string, mrs map[string]gitlab.MergeRequest) []branchChunk {
 	lines := strings.Split(strings.ReplaceAll(src, "\r\n", "\n"), "\n")
 	var chunks []branchChunk
 	var buf []string
+	var counts, bufStart []int
 	flush := func() {
 		if len(buf) == 0 {
 			return
 		}
-		chunks = append(chunks, branchChunk{text: strings.Join(buf, "\n")})
+		chunks = append(chunks, branchChunk{text: strings.Join(buf, "\n"), listStart: bufStart})
 		buf = nil
+		bufStart = nil
 	}
 	preDepth := 0
 	fence := ""
@@ -187,11 +196,13 @@ func splitBranchChunks(src string, mrs map[string]gitlab.MergeRequest) []branchC
 			continue
 		}
 		if strings.HasPrefix(t, "```") || strings.HasPrefix(t, "~~~") {
+			counts = nil
 			fence = t[:3]
 			buf = append(buf, line)
 			continue
 		}
 		if opens > 0 {
+			counts = nil
 			preDepth += opens - closes
 			if preDepth < 0 {
 				preDepth = 0
@@ -207,15 +218,33 @@ func splitBranchChunks(src string, mrs map[string]gitlab.MergeRequest) []branchC
 			continue
 		}
 		if textileBC.MatchString(t) {
+			counts = nil
 			inBC = true
 			buf = append(buf, line)
 			continue
 		}
-		if toks, ok := splitLineBranchTokens(line, mrs); ok {
+		toks, matched := splitLineBranchTokens(line, mrs)
+		var start []int
+		if mm := textileMixed.FindStringSubmatch(line); mm != nil {
+			if matched || len(buf) == 0 {
+				start = slices.Clone(counts)
+			}
+			counts = nextListCounts(counts, mm[1])
+			// A stand-alone MR needs a text run for the list marker.
+			if matched && toks[0].text != "" && strings.TrimSpace(toks[0].text) == mm[1] {
+				toks[0].text += "\u200b"
+			}
+		} else {
+			counts = nil
+		}
+		if matched {
 			flush()
-			chunks = append(chunks, branchChunk{isBranch: true, tokens: toks})
+			chunks = append(chunks, branchChunk{isBranch: true, tokens: toks, listStart: start})
 			hasBranch = true
 			continue
+		}
+		if len(buf) == 0 {
+			bufStart = start
 		}
 		buf = append(buf, line)
 	}

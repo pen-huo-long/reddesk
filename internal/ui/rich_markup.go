@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -57,13 +58,30 @@ func markupWithContext(src string, ctx richContext) string {
 	return markupWithMarkdown(src, ctx)
 }
 
+// Each level has its own ordinal, retained across nested bullet items.
+func nextListCounts(counts []int, marker string) []int {
+	depth := len(marker)
+	if depth < len(counts) {
+		counts = counts[:depth]
+	}
+	for len(counts) < depth {
+		counts = append(counts, 0)
+	}
+	if marker[depth-1] == '#' {
+		counts[depth-1]++
+	} else {
+		counts[depth-1] = 0
+	}
+	return counts
+}
+
 func markupTextileOnly(src string, ctx richContext) string {
 	lines := strings.Split(strings.ReplaceAll(src, "\r\n", "\n"), "\n")
 	out := make([]string, 0, len(lines))
 	preDepth := 0
 	preLang := ""
 	var preLines []string
-	var olCounts []int
+	olCounts := slices.Clone(ctx.listStart)
 	// Reuse identical inline conversions only within this immutable document.
 	var inlineCache map[string]string
 	if len(lines) >= 32 {
@@ -219,20 +237,11 @@ func markupTextileOnly(src string, ctx richContext) string {
 		if mm := textileMixed.FindStringSubmatch(line); mm != nil {
 			marker := mm[1]
 			depth := len(marker)
-			if len(olCounts) > depth {
-				olCounts = olCounts[:depth]
-			} else {
-				for len(olCounts) < depth {
-					olCounts = append(olCounts, 0)
-				}
-			}
+			olCounts = nextListCounts(olCounts, marker)
 			indent := strings.Repeat("  ", depth-1)
 			bullet := "- "
-			if marker[depth-1] == '#' {
-				olCounts[depth-1]++
-				bullet = fmt.Sprintf("%d. ", olCounts[depth-1])
-			} else {
-				olCounts[depth-1] = 0
+			if n := olCounts[depth-1]; n > 0 {
+				bullet = fmt.Sprintf("%d. ", n)
 			}
 			out = append(out, indent+bullet+inline(mm[2]))
 			continue

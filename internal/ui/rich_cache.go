@@ -84,6 +84,7 @@ func parseDocumentText(src string, ctx richContext) documentText {
 }
 
 func (doc *richDocument) applyText(t documentText) {
+	doc.inlineWidth = 0
 	doc.Source = t.source
 	doc.colorSpans, doc.underlineSpans, doc.dimmedSpans = t.colors, t.underline, t.dimmed
 	doc.mentionSpans, doc.headings = t.mentions, t.headings

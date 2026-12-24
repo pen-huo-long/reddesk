@@ -64,6 +64,8 @@ var (
 )
 
 type richContext struct {
+	branchInline  bool
+	listStart     []int
 	baseURL       string
 	project       string
 	attachments   []r.Attachment
@@ -95,6 +97,7 @@ func (c richContext) key() string {
 type richDocument struct {
 	md.State
 	ctxKey          string
+	inlineWidth     float32
 	parseCancel     context.CancelFunc
 	parseSeq        uint64
 	rawSrc          string
@@ -350,6 +353,9 @@ func (m *model) richWithHeadings(state *tabViewState, id, src string, ctx richCo
 
 func (m *model) richBlock(state *tabViewState, id, src string, ctx richContext, attachments []r.Attachment, fontSize, lineHeight float32) {
 	ck := ctx.key() + "|" + strconv.Itoa(int(fontSize))
+	if len(ctx.listStart) > 0 {
+		ck += fmt.Sprint(ctx.listStart)
+	}
 	if len(ctx.localImages) > 0 {
 		state.read.hasLocalImages = true
 	}
@@ -522,13 +528,32 @@ func (m *model) richBlock(state *tabViewState, id, src string, ctx richContext, 
 	}
 	h := max(float32(24), doc.Height())
 	imageCount := len(doc.images)
-	box := md.View("富文本 "+id, &doc.State).FillWidth().Height(h).Shrink(0)
+	box := md.View("富文本 "+id, &doc.State).Height(h).Shrink(0)
+	if ctx.branchInline && doc.inlineWidth > 0 {
+		width := doc.inlineWidth
+		if state.contentWidth > 0 {
+			width = min(width, state.contentWidth)
+		}
+		box = box.Width(width)
+	} else {
+		box = box.FillWidth()
+	}
 	box = box.HitWith(box.N().ID, "富文本 "+id, gfx.HitOptions{
 		Role:   gfx.RoleGroup,
 		Cursor: gfx.PointerCursorText,
 	}).DrawOver(func(d *v.DrawContext) {
 		doc.controlID = d.Node.ID
 		doc.paintY = d.Rect.Y
+		// A Flow needs the natural width, including the list marker, link
+		// labels and styled glyphs. Measure the actual typeset line once.
+		if ctx.branchInline && doc.inlineWidth == 0 && doc.TextLen() > 0 {
+			start, ok := doc.CaretAt(0)
+			end, valid := doc.CaretAt(doc.TextLen())
+			if ok && valid && start.Y == end.Y && end.X > d.Rect.X {
+				doc.inlineWidth = float32(math.Ceil(float64(end.X-d.Rect.X))) + 3
+				d.Frame.RequestRelayout()
+			}
+		}
 		paintRichOverlays(d, doc)
 		paintImageCursorHits(d, doc)
 		if doc.hoveringLink && doc.hoverLinkID > 0 {

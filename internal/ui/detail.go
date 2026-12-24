@@ -828,7 +828,7 @@ func (m *model) contentView(tab *workbench.Tab) {
 					// 3. 附件区（默认收起，点击展开/收起单行条目列表；图片悬停预览）
 					m.attachmentsSection(state, x.Attachments)
 
-					// 4. 子任务与相关的问题（单行紧凑列表，支持折叠且 0 条或 >5 条默认收起）
+					// 4. 子任务与相关的问题（单行紧凑列表，默认展开，允许手动折叠）
 					v.Divider()
 					m.relationsSection(state, x)
 
