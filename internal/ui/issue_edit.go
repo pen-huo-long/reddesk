@@ -612,7 +612,7 @@ func (m *model) issueEditPanel(x *r.Issue) {
 		trackerRefs = m.Catalog.Trackers
 	}
 
-	v.Column().Basis(0).Grow(1).FillWidth().Background(theme.Faint).Border(1, theme.Border).Radius(10).Pad(14).Gap(10).Children(func() {
+	v.Column().Disabled(d.Submitting).Basis(0).Grow(1).FillWidth().Background(theme.Faint).Border(1, theme.Border).Radius(10).Pad(14).Gap(10).Children(func() {
 		components.Row(func() {
 			components.Title(fmt.Sprintf("编辑工单 · #%d", x.ID))
 			v.Spacer()
@@ -825,7 +825,7 @@ func (m *model) timeEntryPanel(x *r.Issue) {
 	if d.ActivityID == 0 && len(m.Catalog.Activities) > 0 {
 		d.ActivityID = m.Catalog.Activities[0].ID
 	}
-	v.Column().FillWidth().Background(theme.Faint).Border(1, theme.Border).Radius(10).Pad(14).Gap(10).Children(func() {
+	v.Column().Disabled(d.Submitting).FillWidth().Background(theme.Faint).Border(1, theme.Border).Radius(10).Pad(14).Gap(10).Children(func() {
 		components.Row(func() {
 			components.Title(fmt.Sprintf("登记工时 · #%d", x.ID))
 			v.Spacer()

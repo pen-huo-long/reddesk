@@ -1,6 +1,8 @@
 package workbench
 
 import (
+	"context"
+	"errors"
 	"strings"
 	"time"
 
@@ -222,27 +224,43 @@ func (m *Model) fetchIssueRefs(batch []int) {
 		m.issueRefLoading[id] = true
 	}
 	go func() {
-		found := c.IssueBriefs(ctx, batch)
+		found, err := lookupRefs(ctx, c, batch)
 		post(func() {
 			if m.client != c {
 				return
 			}
 			m.ensureIssueRefMaps()
-			changed := false
+			if errors.Is(err, r.Status(401)) {
+				m.Logout(err.Error())
+				return
+			}
 			for _, id := range batch {
 				delete(m.issueRefLoading, id)
 				if brief, ok := found[id]; ok {
-					if m.putIssueBrief(brief) {
-						changed = true
-					}
-				} else {
+					m.putIssueBrief(brief)
+				} else if err == nil {
 					if len(m.issueRefMissing) >= maxIssueRefMissing {
 						clear(m.issueRefMissing)
 					}
 					m.issueRefMissing[id] = true
 				}
 			}
-			_ = changed
 		})
 	}()
+}
+
+// Only successful lookups can establish a negative cache entry.
+func lookupRefs(ctx context.Context, c reader, batch []int) (map[int]r.IssueBrief, error) {
+	for attempt := 0; ; attempt++ {
+		found, err := c.IssueBriefs(ctx, batch)
+		var status r.Status
+		if err == nil || attempt >= 2 || ctx.Err() != nil || errors.As(err, &status) && status < 500 && status != 429 {
+			return found, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After((250 * time.Millisecond) << attempt):
+		}
+	}
 }

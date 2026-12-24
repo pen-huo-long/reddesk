@@ -183,6 +183,9 @@ func (m *model) searchBucketView(target string, b *workbench.SearchBucket) {
 					components.Small("没有匹配的结果")
 				}
 			}
+			if b.More {
+				m.nextSearchPage(target, b.Busy)
+			}
 		})
 		return
 	}
@@ -219,13 +222,17 @@ func (m *model) searchBucketView(target string, b *workbench.SearchBucket) {
 			m.searchResultRow(rows[lr.Index], layout)
 			return
 		}
-		if components.Hand(v.Button("加载下一页").Outline().Disabled(b.Busy).FillWidth()).Clicked() {
-			m.RunSearch(target, true)
-		}
+		m.nextSearchPage(target, b.Busy)
 	}).Basis(0).Grow(1).FillWidth().AlwaysScrollbars().PadRight(12)
 	bindScrollOffset(listBox, m.searchScrollY, m.pendingSearchY, target, !b.Busy)
 }
 
 func (m *model) searchResultRow(row r.Row, layout issueRowLayout) {
 	m.issueRowCard(row, theme.Faint, layout)
+}
+
+func (m *model) nextSearchPage(target string, busy bool) {
+	if components.Hand(v.Button("加载下一页").Outline().Disabled(busy).FillWidth()).Clicked() {
+		m.RunSearch(target, true)
+	}
 }

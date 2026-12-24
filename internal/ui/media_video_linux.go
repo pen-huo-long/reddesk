@@ -4,6 +4,7 @@ package ui
 
 import (
 	"context"
+	"io"
 	"os"
 	"os/exec"
 	"path"
@@ -15,16 +16,23 @@ import (
 
 // An anonymous, seekable file also supports MP4s with metadata at the end.
 // No server URL, filename or API key is passed to the player.
-func video(ctx context.Context, name string, data []byte, play bool) ([]byte, error) {
+func stageVideo(name string, write func(io.Writer) error) (*videoFile, error) {
 	fd, err := unix.MemfdCreate("reddesk-video", unix.MFD_CLOEXEC)
 	if err != nil {
 		return nil, err
 	}
 	f := os.NewFile(uintptr(fd), "video")
-	defer f.Close()
-	if _, err = f.Write(data); err != nil {
+	if err = write(f); err != nil {
+		_ = f.Close()
 		return nil, err
 	}
+	return &videoFile{file: f, name: name}, nil
+}
+
+func (src *videoFile) close() { _ = src.file.Close() }
+
+func (src *videoFile) run(ctx context.Context, play bool) ([]byte, error) {
+	name, f := src.name, src.file
 	format := "mov"
 	switch strings.ToLower(path.Ext(name)) {
 	case ".webm", ".mkv":

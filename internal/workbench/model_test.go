@@ -91,7 +91,7 @@ func (*stub) UpdateWiki(context.Context, r.UpdateWikiRequest) error {
 	return nil
 }
 
-func (*stub) IssueBriefs(_ context.Context, ids []int) map[int]r.IssueBrief {
+func (*stub) IssueBriefs(_ context.Context, ids []int) (map[int]r.IssueBrief, error) {
 	out := make(map[int]r.IssueBrief, len(ids))
 	for _, id := range ids {
 		if id == 99999 {
@@ -104,7 +104,7 @@ func (*stub) IssueBriefs(_ context.Context, ids []int) map[int]r.IssueBrief {
 			Status:  "Open",
 		}
 	}
-	return out
+	return out, nil
 }
 
 func (*stub) UserAvatar(context.Context, int, string) ([]byte, error) { return nil, nil }

@@ -3,6 +3,7 @@ package ui
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/vivaui/viva/markdown"
 
@@ -353,33 +354,21 @@ func TestTocMarkerDetection(t *testing.T) {
 	}
 }
 
-func TestParsedRichCacheUsesStableIssueRefVer(t *testing.T) {
-	refs := map[int]r.IssueBrief{
-		101: {ID: 101, Status: "新建"},
-		102: {ID: 102, Status: "进行中"},
-		103: {ID: 103, Status: "已解决"},
+func TestParsedRichCacheTracksOnlyReferencedIssues(t *testing.T) {
+	m, _, _ := buildConfig(t.Context(), "", "", nil)
+	rd := reading{}
+	ctx := richContext{issueRefVer: 7, issueRefs: map[int]r.IssueBrief{101: {ID: 101, Subject: "old"}}}
+	const src = "参考 ##101"
+	c := m.parsedDocument(&rd, "test", src, ctx)
+	ctx.issueRefs[102] = r.IssueBrief{ID: 102}
+	ctx.issueRefVer++
+	if got := m.parsedDocument(&rd, "test", src, ctx); got != c || got.contentVersion != 7 {
+		t.Fatal("unrelated issue invalidated document")
 	}
-	cached := &parsedRichCache{
-		src:           "参考 #101 #102 #103",
-		allowMarkdown: false,
-		splitHeadings: false,
-		issueRefVer:   7,
-		refsCount:     len(refs),
-	}
-	// 模拟多帧在 issueRefVer 不变的情况下校验缓存，不应因 map 迭代顺序而失效
-	for range 50 {
-		miss := cached.src != "参考 #101 #102 #103" ||
-			cached.allowMarkdown != false ||
-			cached.splitHeadings != false ||
-			cached.issueRefVer != 7 ||
-			cached.refsCount != len(refs)
-		if miss {
-			t.Fatalf("expected parsedRichCache hit when issueRefVer is unchanged")
-		}
-	}
-	// issueRefVer 递增后必须触发失效重算
-	if cached.issueRefVer == 8 {
-		t.Fatalf("expected cache miss when issueRefVer advances")
+	ctx.issueRefs[101] = r.IssueBrief{ID: 101, Subject: "new"}
+	ctx.issueRefVer++
+	if got := m.parsedDocument(&rd, "test", src, ctx); got.contentVersion != 9 || got.refs[0].Subject != "new" {
+		t.Fatal("referenced change not propagated")
 	}
 }
 
@@ -489,5 +478,66 @@ func TestTextileInlineCodeWithEmbeddedAt(t *testing.T) {
 		if got != tc.want {
 			t.Errorf("transformTextileInline(%q) = %q, want %q", tc.in, got, tc.want)
 		}
+	}
+}
+
+func TestStaleDocumentDelivery(t *testing.T) {
+	m, _, _ := buildConfig(t.Context(), "", "", nil)
+	queue := make(chan func(), 1)
+	m.updates.post = func(f func()) bool { queue <- f; return true }
+	state := &tabViewState{}
+	state.read.reset(t.Context())
+	doc := &richDocument{}
+	m.prepareDocument(state, doc, strings.Repeat("long text\n", 1000), richContext{})
+	select {
+	case old := <-queue:
+		m.prepareDocument(state, doc, "current", richContext{})
+		old()
+		if doc.Source != "current" {
+			t.Fatal("stale worker replaced current text")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("missing worker delivery")
+	}
+}
+
+func TestUnclosedInlineLinkMakesProgress(t *testing.T) {
+	if got := applyTextileStyles("[unfinished *bold*"); got != "[unfinished **bold**" {
+		t.Fatal(got)
+	}
+}
+
+func TestReleaseReadingViewCancelsOwnedState(t *testing.T) {
+	m, _, _ := buildConfig(t.Context(), "", "", nil)
+	state := &tabViewState{}
+	state.read.reset(t.Context())
+	ctx := state.read.ctx
+	m.editorSyncState("owned").owner = state
+	m.editorSyncState("other").owner = &tabViewState{}
+	m.releaseTabHeavyState(state)
+	if ctx.Err() == nil || m.editorStates["owned"] != nil || m.editorStates["other"] == nil || state.read.docs != nil {
+		t.Fatal("reading state or unrelated editor lifecycle broken")
+	}
+}
+
+func TestWorkerSnapshot(t *testing.T) {
+	ctx := richContext{baseURL: "https://example.invalid", issueRefs: map[int]r.IssueBrief{
+		1: {ID: 1, Subject: "First"}, 2: {ID: 2, Subject: "Second", Closed: true}, 3: {ID: 3, Subject: "Third"}, 4: {ID: 4, Subject: "Unused"},
+	}, userLogins: map[string]string{"tester": "Test User"}}
+	src := "##1#note-2 and #2 and #3<code class=\"issue tracker id\"></code> @tester"
+	snapshot := ctx.workerSnapshot(src)
+	if len(snapshot.issueRefs) != 3 || snapshot.issueRefs[4].ID != 0 {
+		t.Fatalf("unexpected references: %v", snapshot.issueRefs)
+	}
+	want := parseDocumentText(src, ctx)
+	clear(ctx.issueRefs)
+	clear(ctx.userLogins)
+	got := parseDocumentText(src, snapshot)
+	if got.source != want.source || snapshot.userLogins["tester"] != "Test User" {
+		t.Fatalf("snapshot lost text: %s", got.source)
+	}
+	plain := snapshot.workerSnapshot("plain")
+	if plain.issueRefs != nil || plain.userLogins != nil {
+		t.Fatal("plain block retained session maps")
 	}
 }

@@ -117,6 +117,8 @@ type tabViewState struct {
 	enterGen               uint64
 	historyKey             historyCacheKey
 	historyRows            []cachedJournalRow
+	historyLayout          historyLayout
+	commentCount           int
 	relKey                 relCacheKey
 	relChildren            []compactRelItem
 	relItems               []compactRelItem
@@ -553,13 +555,19 @@ func (m *model) releaseTabHeavyState(st *tabViewState) {
 	if st == nil {
 		return
 	}
-	for _, p := range st.read.previews {
-		if p != nil {
-			p.video = nil
+	// Drafts live in workbench. Drop the entire field (including undo history)
+	// when its owning view is closed or evicted.
+	for id, editor := range m.editorStates {
+		if editor.owner == st {
+			delete(m.editorStates, id)
 		}
+	}
+	if st.read.cancel != nil {
+		st.read.cancel()
 	}
 	st.read = reading{}
 	st.historyRows = nil
+	st.historyLayout = historyLayout{}
 	st.historyKey = historyCacheKey{}
 	st.relChildren = nil
 	st.relItems = nil
@@ -598,6 +606,7 @@ func (m *model) pruneViews() {
 	}
 	for k := range m.views {
 		if !alive[k] {
+			m.releaseTabHeavyState(m.views[k])
 			delete(m.views, k)
 		}
 	}

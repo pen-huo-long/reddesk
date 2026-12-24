@@ -223,6 +223,7 @@ func (j TestJob) UserDisplay() string {
 
 // Client executes read-only requests against one GitLab instance and optional custom endpoints.
 type Client struct {
+	requests             chan struct{}
 	cfg                  Config
 	base                 *url.URL
 	customMRURL          *url.URL
@@ -287,8 +288,9 @@ func New(cfg Config, token string) (*Client, error) {
 		return nil, errors.New("GitLab 令牌包含非法字符")
 	}
 	c := &Client{
-		cfg:   cfg,
-		token: token,
+		requests: make(chan struct{}, 6),
+		cfg:      cfg,
+		token:    token,
 		http: &http.Client{
 			Timeout:       15 * time.Second,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
@@ -353,6 +355,12 @@ func (c *Client) doGetConditional(ctx context.Context, target *url.URL, sendToke
 		if tag != "" {
 			req.Header.Set("If-None-Match", tag)
 		}
+	}
+	select {
+	case c.requests <- struct{}{}:
+		defer func() { <-c.requests }()
+	case <-ctx.Done():
+		return nil, false, ctx.Err()
 	}
 	res, err := c.http.Do(req)
 	if err != nil {

@@ -1,6 +1,7 @@
 package workbench
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"time"
@@ -14,6 +15,7 @@ type WidgetData struct {
 	task
 	Busy             bool
 	LoadingMore      bool
+	refreshing       bool
 	Err              string
 	Rows             []r.Row
 	MRs              []gitlab.MergeRequest
@@ -229,6 +231,10 @@ func (m *Model) refreshWidgetMode(id string, silent bool) {
 		return
 	}
 	ws := m.WidgetState(id)
+	if silent && (ws.Busy || ws.LoadingMore || ws.refreshing) {
+		return
+	}
+	ws.refreshing = false
 	ctx, seq := ws.task.begin(m.ctx)
 	post := m.post
 	if !silent {
@@ -354,12 +360,18 @@ func (m *Model) refreshWidgetMode(id string, silent bool) {
 		ws.More = false
 	}
 	ws.query = q
+	ws.refreshing = silent
+	target := 0
+	if silent {
+		target = ws.Offset
+	}
 	go func() {
-		p, err := c.Search(ctx, q, 0)
+		p, err := searchWidgetPages(ctx, c, q, target)
 		post(func() {
 			if seq != ws.task.seq || m.client != c {
 				return
 			}
+			ws.refreshing = false
 			if !silent {
 				ws.Busy = false
 			}
@@ -384,10 +396,42 @@ func (m *Model) refreshWidgetMode(id string, silent bool) {
 			ws.Total = total
 			ws.Offset = p.Next
 			ws.More = p.More && p.Next > 0 && len(p.Rows) > 0
-			ws.ListVersion++
+			if !silent {
+				ws.ListVersion++
+			}
 			m.CacheRows(p.Rows)
 		})
 	}()
+}
+
+// Refresh the loaded range atomically, retaining the old rows on failure.
+func searchWidgetPages(ctx context.Context, c reader, q r.Query, target int) (r.Page, error) {
+	p, err := c.Search(ctx, q, 0)
+	if err != nil || !p.More || p.Next <= 0 || p.Next >= target {
+		return p, err
+	}
+	seen := make(map[string]bool, len(p.Rows))
+	for _, row := range p.Rows {
+		seen[row.Key()] = true
+	}
+	for p.More && p.Next < target {
+		next, err := c.Search(ctx, q, p.Next)
+		if err != nil {
+			return r.Page{}, err
+		}
+		if next.Next <= p.Next {
+			p.More = false
+			break
+		}
+		for _, row := range next.Rows {
+			if k := row.Key(); !seen[k] {
+				p.Rows = append(p.Rows, row)
+				seen[k] = true
+			}
+		}
+		p.Next, p.More, p.Total = next.Next, next.More, next.Total
+	}
+	return p, nil
 }
 
 // LoadMoreWidget 按当前查询游标拉取下一页工作台任务，去重后追加到已有列表。
@@ -407,7 +451,7 @@ func (m *Model) LoadMoreWidget(id string) {
 		return
 	}
 	ws := m.WidgetState(id)
-	if ws.Busy || ws.LoadingMore || !ws.More {
+	if ws.Busy || ws.LoadingMore || ws.refreshing || !ws.More {
 		return
 	}
 	seq := ws.task.seq

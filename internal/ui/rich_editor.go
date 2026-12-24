@@ -26,25 +26,28 @@ const (
 )
 
 type editorSyncState struct {
-	field            v.Field
-	boundPtr         *string
-	lastSrc          string
-	lastEditY        float32
-	lastPreviewY     float32
-	initialized      bool
-	previewOriginY   float32
-	previewOriginSet bool
-	previewDocs      []*richDocument
-	anchors          []scrollAnchor
-	anchorRaw        string
-	anchorRows       int
-	anchorLineH      float32
-	anchorEditMax    float32
-	anchorPrevMax    float32
-	anchorDocH       float32
-	anchorDocCount   int
-	anchorDocSig     string
-	anchorValid      bool
+	owner                    *tabViewState
+	field                    v.Field
+	boundPtr                 *string
+	lastSrc                  string
+	lastEditY                float32
+	lastPreviewY             float32
+	initialized              bool
+	previewOriginY           float32
+	previewOriginSet         bool
+	previewDocs              []*richDocument
+	previewText, pendingText string
+	previewDue               time.Time
+	anchors                  []scrollAnchor
+	anchorRaw                string
+	anchorRows               int
+	anchorLineH              float32
+	anchorEditMax            float32
+	anchorPrevMax            float32
+	anchorDocH               float32
+	anchorDocCount           int
+	anchorDocSig             string
+	anchorValid              bool
 }
 
 type scrollAnchor struct {
@@ -496,6 +499,9 @@ func syncFieldWithText(st *editorSyncState, dst *string) {
 		if ed := st.field.GetEditor(); ed != nil {
 			ed.ClearHistory()
 		}
+		st.previewText = *dst
+		st.pendingText = *dst
+		st.previewDue = time.Time{}
 		st.boundPtr = dst
 		st.lastSrc = *dst
 		return
@@ -523,6 +529,13 @@ func (m *model) richEditor(cfg richEditorConfig) {
 	h = min(max(h, minEditorHeight), maxEditorHeight)
 
 	st := m.editorSyncState(cfg.ID)
+	if st.owner != cfg.State {
+		st.previewDocs = nil
+		st.initialized = false
+		st.anchorValid = false
+		st.anchorRaw = ""
+		st.owner = cfg.State
+	}
 	syncFieldWithText(st, cfg.Text)
 
 	v.Column().FillWidth().Border(1, theme.Border).Radius(7).Background(theme.White).Gap(0).Children(func() {
@@ -623,7 +636,23 @@ func (m *model) richEditor(cfg richEditorConfig) {
 		}
 
 		renderPreview := func(fill bool) v.Box {
+			clear(st.previewDocs)
 			st.previewDocs = st.previewDocs[:0]
+			src := *cfg.Text
+			if fill || len(src) < 4096 || st.previewText == "" {
+				st.previewText, st.pendingText = src, src
+			} else if st.previewText != src {
+				if st.pendingText != src {
+					st.pendingText = src
+					st.previewDue = time.Now().Add(120 * time.Millisecond)
+				}
+				if wait := time.Until(st.previewDue); wait > 0 {
+					v.Canvas().RequestFrameIn(wait)
+				} else {
+					st.previewText = src
+				}
+			}
+
 			previewCtx := cfg.Ctx
 			previewCtx.onDoc = func(d *richDocument) {
 				if d != nil {
@@ -649,7 +678,7 @@ func (m *model) richEditor(cfg richEditorConfig) {
 						components.Small("无预览")
 						return
 					}
-					m.rich(cfg.State, "编辑器预览-"+cfg.ID, *cfg.Text, previewCtx, cfg.Attachments)
+					m.rich(cfg.State, "编辑器预览-"+cfg.ID, st.previewText, previewCtx, cfg.Attachments)
 				})
 			})
 			return box
@@ -668,7 +697,9 @@ func (m *model) richEditor(cfg richEditorConfig) {
 				v.Row().Width(1).Height(h).Shrink(0).Background(theme.Border)
 				previewScroll = renderPreview(false)
 			})
-			m.syncSplitScroll(st, *cfg.Text, previewScroll, st.previewDocs)
+			if st.previewText == *cfg.Text {
+				m.syncSplitScroll(st, *cfg.Text, previewScroll, st.previewDocs)
+			}
 		default:
 			v.TextArea(&st.field, cfg.FieldLabel, cfg.Placeholder).FillWidth().Height(h).OnPaste(onPaste)
 			syncFieldWithText(st, cfg.Text)

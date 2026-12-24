@@ -1845,3 +1845,34 @@ func TestProjectTreeWikiTocAndEdit(t *testing.T) {
 	click("添加子任务")
 	expect("新建子任务")
 }
+
+func TestEmptyFilteredPageCanContinue(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	srv := mockserver.Start()
+	defer srv.Close()
+	m, app, page := buildConfig(t.Context(), "", "", srv.Client)
+	w, err := headless.Open(desktop.Configure(v.NewPage(page), app), nil, headless.Options{ReferenceText: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	if err = w.Expect("text", "#8042", "within", "3000"); err != nil {
+		t.Fatal(err)
+	}
+	if err = w.ClickLabel("搜索"); err != nil {
+		t.Fatal(err)
+	}
+	m.SearchRan = true
+	m.IssueResults.More = true
+	m.Applied.Text = "网络"
+	m.Local = "网络"
+	if err = w.Frame(); err != nil {
+		t.Fatal(err)
+	}
+	if err = w.ClickLabel("加载下一页"); err != nil {
+		t.Fatal(err)
+	}
+	if err = w.Expect("text", "网络重连后进度未更新", "within", "3000"); err != nil {
+		t.Fatal(err)
+	}
+}

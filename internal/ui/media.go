@@ -1,14 +1,10 @@
 package ui
 
 import (
-	"bytes"
+	"context"
 	"errors"
-	"image"
-	"image/color"
-	_ "image/gif"
-	_ "image/jpeg"
-	_ "image/png"
-	"math"
+	"io"
+	"os"
 
 	"github.com/vivaui/viva/gfx"
 	v "github.com/vivaui/viva/ui"
@@ -23,290 +19,29 @@ const (
 	maxPreviewPixels         = 4_000_000
 )
 
-type mediaCacheEntry struct {
-	bitmap gfx.Bitmap
-	bytes  int64
+var downloadSlots = make(chan struct{}, 2)
+
+// One staged file per reading view. The window hands exclusive ownership to
+// a worker during playback, so cancellation cannot close a file in use.
+type videoFile struct {
+	file *os.File
+	name string
+	stop func() bool
 }
 
-type mediaBitmapCache struct {
-	maxBytes int64
-	bytes    int64
-	entries  map[int]*mediaCacheEntry
-	order    []int
-}
-
-func newMediaBitmapCache(maxBytes int64) *mediaBitmapCache {
-	if maxBytes <= 0 {
-		maxBytes = maxMediaCacheBytes
+func (rd *reading) dropVideo() {
+	if src := rd.video; src != nil && src.stop() {
+		src.close()
 	}
-	return &mediaBitmapCache{
-		maxBytes: maxBytes,
-		entries:  make(map[int]*mediaCacheEntry),
-	}
-}
-
-func (c *mediaBitmapCache) moveToBack(id int) {
-	n := len(c.order)
-	if n > 0 && c.order[n-1] == id {
-		return
-	}
-	for i := range c.order {
-		if c.order[i] == id {
-			copy(c.order[i:], c.order[i+1:])
-			c.order[n-1] = id
-			return
-		}
-	}
-	c.order = append(c.order, id)
-}
-
-func (c *mediaBitmapCache) Get(id int) (gfx.Bitmap, bool) {
-	if c == nil || id <= 0 {
-		return gfx.Bitmap{}, false
-	}
-	e, ok := c.entries[id]
-	if !ok {
-		return gfx.Bitmap{}, false
-	}
-	c.moveToBack(id)
-	return e.bitmap, e.bitmap.Width > 0
-}
-
-func (c *mediaBitmapCache) Put(id int, bm gfx.Bitmap) {
-	if c == nil || id <= 0 || bm.Width <= 0 || bm.Height <= 0 {
-		return
-	}
-	size := int64(len(bm.Pix))
-	if old, ok := c.entries[id]; ok {
-		c.bytes -= old.bytes
-		old.bitmap = bm
-		old.bytes = size
-		c.bytes += size
-		c.moveToBack(id)
-	} else {
-		c.entries[id] = &mediaCacheEntry{bitmap: bm, bytes: size}
-		c.bytes += size
-		c.order = append(c.order, id)
-	}
-	for c.bytes > c.maxBytes && len(c.order) > 1 {
-		evictID := c.order[0]
-		c.order = c.order[1:]
-		if e, ok := c.entries[evictID]; ok {
-			c.bytes -= e.bytes
-			delete(c.entries, evictID)
-		}
-	}
-}
-
-func (c *mediaBitmapCache) Clear() {
-	if c == nil {
-		return
-	}
-	clear(c.entries)
-	c.order = c.order[:0]
-	c.bytes = 0
-}
-
-func (c *mediaBitmapCache) Bytes() int64 {
-	if c == nil {
-		return 0
-	}
-	return c.bytes
-}
-
-func (c *mediaBitmapCache) Len() int {
-	if c == nil {
-		return 0
-	}
-	return len(c.entries)
+	rd.video = nil
+	rd.videoID = 0
 }
 
 type preview struct {
-	video      []byte
 	busy       bool
 	loadedOnce bool
 	reloadGen  uint64
 	message    string
-}
-
-func decodePicture(data []byte) (gfx.Bitmap, error) {
-	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
-	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > 16384 || cfg.Height > 16384 || cfg.Width*cfg.Height > 16000000 {
-		return gfx.Bitmap{}, errors.New("图片格式无效或尺寸过大")
-	}
-	img, _, err := image.Decode(bytes.NewReader(data))
-	if err != nil {
-		return gfx.Bitmap{}, errors.New("图片解码失败")
-	}
-	scale := max(1.0, float64(cfg.Width)/float64(maxPreviewWidth), float64(cfg.Height)/float64(maxPreviewHeight))
-	w, h := max(1, int(math.Round(float64(cfg.Width)/scale))), max(1, int(math.Round(float64(cfg.Height)/scale)))
-	if w*h > maxPreviewPixels {
-		ps := math.Sqrt(float64(w*h) / float64(maxPreviewPixels))
-		w = max(1, int(float64(w)/ps))
-		h = max(1, int(float64(h)/ps))
-	}
-	b := gfx.Bitmap{Width: w, Height: h, Stride: w * 4, Pix: make([]byte, w*h*4)}
-	bounds := img.Bounds()
-	minX, minY := bounds.Min.X, bounds.Min.Y
-	if w == cfg.Width && h == cfg.Height {
-		copyBitmap1to1(&b, img, minX, minY, w, h)
-		return b, nil
-	}
-	downsampleBoxFilter(&b, img, minX, minY, cfg.Width, cfg.Height, w, h)
-	return b, nil
-}
-
-func copyBitmap1to1(b *gfx.Bitmap, img image.Image, minX, minY, w, h int) {
-	switch src := img.(type) {
-	case *image.RGBA:
-		for y := range h {
-			rowOff := (minY + y - src.Rect.Min.Y) * src.Stride
-			colOff := (minX - src.Rect.Min.X) * 4
-			dstOff := y * w * 4
-			for x := range w {
-				si := rowOff + colOff + x*4
-				di := dstOff + x*4
-				b.Pix[di] = src.Pix[si+2]
-				b.Pix[di+1] = src.Pix[si+1]
-				b.Pix[di+2] = src.Pix[si]
-				b.Pix[di+3] = src.Pix[si+3]
-			}
-		}
-	case *image.NRGBA:
-		for y := range h {
-			rowOff := (minY + y - src.Rect.Min.Y) * src.Stride
-			colOff := (minX - src.Rect.Min.X) * 4
-			dstOff := y * w * 4
-			for x := range w {
-				si := rowOff + colOff + x*4
-				di := dstOff + x*4
-				a := uint32(src.Pix[si+3])
-				if a == 255 {
-					b.Pix[di] = src.Pix[si+2]
-					b.Pix[di+1] = src.Pix[si+1]
-					b.Pix[di+2] = src.Pix[si]
-					b.Pix[di+3] = 255
-				} else if a == 0 {
-					b.Pix[di], b.Pix[di+1], b.Pix[di+2], b.Pix[di+3] = 0, 0, 0, 0
-				} else {
-					rr := ((uint32(src.Pix[si]) * 0x101 * a) / 0xff) >> 8
-					gg := ((uint32(src.Pix[si+1]) * 0x101 * a) / 0xff) >> 8
-					bb := ((uint32(src.Pix[si+2]) * 0x101 * a) / 0xff) >> 8
-					b.Pix[di] = byte(bb)
-					b.Pix[di+1] = byte(gg)
-					b.Pix[di+2] = byte(rr)
-					b.Pix[di+3] = byte(a)
-				}
-			}
-		}
-	case *image.YCbCr:
-		for y := range h {
-			sy := minY + y
-			dstOff := y * w * 4
-			for x := range w {
-				sx := minX + x
-				yi := src.YOffset(sx, sy)
-				ci := src.COffset(sx, sy)
-				rr, gg, bb := color.YCbCrToRGB(src.Y[yi], src.Cb[ci], src.Cr[ci])
-				di := dstOff + x*4
-				b.Pix[di] = bb
-				b.Pix[di+1] = gg
-				b.Pix[di+2] = rr
-				b.Pix[di+3] = 255
-			}
-		}
-	default:
-		for y := range h {
-			sy := minY + y
-			dstOff := y * w * 4
-			for x := range w {
-				red, g, blue, alpha := img.At(minX+x, sy).RGBA()
-				di := dstOff + x*4
-				b.Pix[di], b.Pix[di+1], b.Pix[di+2], b.Pix[di+3] = byte(blue>>8), byte(g>>8), byte(red>>8), byte(alpha>>8)
-			}
-		}
-	}
-}
-
-// downsampleBoxFilter 使用区域平均缩小图像，输出预乘 Alpha 的 BGRA 像素，
-// 避免最近邻采样跳像素导致截图文字锯齿与线条失真。
-func downsampleBoxFilter(b *gfx.Bitmap, img image.Image, minX, minY, srcW, srcH, dstW, dstH int) {
-	scaleX := float64(srcW) / float64(dstW)
-	scaleY := float64(srcH) / float64(dstH)
-	rgbaSrc, isRGBA := img.(*image.RGBA)
-	nrgbaSrc, isNRGBA := img.(*image.NRGBA)
-	ycbcrSrc, isYCbCr := img.(*image.YCbCr)
-
-	for dy := range dstH {
-		sy0 := float64(dy) * scaleY
-		sy1 := min(float64(dy+1)*scaleY, float64(srcH))
-		iy0 := max(0, int(math.Floor(sy0)))
-		iy1 := min(srcH, int(math.Ceil(sy1)))
-		dstOff := dy * dstW * 4
-		for dx := range dstW {
-			sx0 := float64(dx) * scaleX
-			sx1 := min(float64(dx+1)*scaleX, float64(srcW))
-			ix0 := max(0, int(math.Floor(sx0)))
-			ix1 := min(srcW, int(math.Ceil(sx1)))
-
-			var sumR, sumG, sumB, sumA, sumW float64
-			for iy := iy0; iy < iy1; iy++ {
-				wy := min(float64(iy+1), sy1) - max(float64(iy), sy0)
-				if wy <= 0 {
-					continue
-				}
-				sy := minY + iy
-				for ix := ix0; ix < ix1; ix++ {
-					wx := min(float64(ix+1), sx1) - max(float64(ix), sx0)
-					if wx <= 0 {
-						continue
-					}
-					w := wx * wy
-					sx := minX + ix
-					var rr, gg, bb, aa float64
-					switch {
-					case isRGBA:
-						si := (sy-rgbaSrc.Rect.Min.Y)*rgbaSrc.Stride + (sx-rgbaSrc.Rect.Min.X)*4
-						rr = float64(rgbaSrc.Pix[si])
-						gg = float64(rgbaSrc.Pix[si+1])
-						bb = float64(rgbaSrc.Pix[si+2])
-						aa = float64(rgbaSrc.Pix[si+3])
-					case isNRGBA:
-						si := (sy-nrgbaSrc.Rect.Min.Y)*nrgbaSrc.Stride + (sx-nrgbaSrc.Rect.Min.X)*4
-						aa = float64(nrgbaSrc.Pix[si+3])
-						af := aa / 255.0
-						rr = float64(nrgbaSrc.Pix[si]) * af
-						gg = float64(nrgbaSrc.Pix[si+1]) * af
-						bb = float64(nrgbaSrc.Pix[si+2]) * af
-					case isYCbCr:
-						yi := ycbcrSrc.YOffset(sx, sy)
-						ci := ycbcrSrc.COffset(sx, sy)
-						r8, g8, b8 := color.YCbCrToRGB(ycbcrSrc.Y[yi], ycbcrSrc.Cb[ci], ycbcrSrc.Cr[ci])
-						rr, gg, bb, aa = float64(r8), float64(g8), float64(b8), 255
-					default:
-						r16, g16, b16, a16 := img.At(sx, sy).RGBA()
-						rr = float64(r16) / 257.0
-						gg = float64(g16) / 257.0
-						bb = float64(b16) / 257.0
-						aa = float64(a16) / 257.0
-					}
-					sumR += rr * w
-					sumG += gg * w
-					sumB += bb * w
-					sumA += aa * w
-					sumW += w
-				}
-			}
-			di := dstOff + dx*4
-			if sumW <= 0 {
-				continue
-			}
-			b.Pix[di] = byte(min(max(math.Round(sumB/sumW), 0), 255))
-			b.Pix[di+1] = byte(min(max(math.Round(sumG/sumW), 0), 255))
-			b.Pix[di+2] = byte(min(max(math.Round(sumR/sumW), 0), 255))
-			b.Pix[di+3] = byte(min(max(math.Round(sumA/sumW), 0), 255))
-		}
-	}
 }
 
 func (m *model) cachedMediaBitmap(id int) (gfx.Bitmap, bool) {
@@ -342,48 +77,72 @@ func (m *model) previewFor(state *tabViewState, a r.Attachment) *preview {
 }
 
 func (m *model) loadMedia(state *tabViewState, a r.Attachment, p *preview, play bool) {
-	ctx, client, post, slots := state.read.ctx, m.MediaClient(), m.updates.post, state.read.slots
+	ctx, client, post, slots := state.read.ctx, m.MediaClient(), m.updates.post, downloadSlots
 	if ctx == nil || client == nil || p.busy {
 		return
 	}
-	if a.Kind() == "video" {
-		if old := state.read.previews[state.read.videoID]; old != nil && old != p {
-			old.video = nil
-		}
-		state.read.videoID = a.ID
-	}
 	p.busy = true
-	cached := p.video
+	var src *videoFile
+	if a.Kind() == "video" {
+		rd := &state.read
+		if rd.videoID == a.ID && rd.video != nil && rd.video.stop() {
+			src = rd.video
+			rd.video = nil
+		}
+		rd.dropVideo()
+		rd.videoID = a.ID
+	}
 	go func() {
-		select {
-		case slots <- struct{}{}:
-		case <-ctx.Done():
-			return
-		}
-		defer func() { <-slots }()
-		var err error
-		data := cached
-		if data == nil {
-			data, err = client.Media(ctx, a)
-		}
 		var b gfx.Bitmap
-		if err == nil {
-			img := data
-			if a.Kind() == "video" {
-				img, err = video(ctx, a.Filename, data, play)
-				if err != nil {
-					err = errors.New("视频处理失败，请检查格式及 FFmpeg 安装")
-				}
+		var err error
+		if a.Kind() == "video" {
+			var frame []byte
+			if src == nil {
+				src, err = stageVideo(a.Filename, func(dst io.Writer) error {
+					select {
+					case slots <- struct{}{}:
+					case <-ctx.Done():
+						return ctx.Err()
+					}
+					defer func() { <-slots }()
+					return client.WriteMedia(ctx, a, dst)
+				})
+			}
+			if err == nil {
+				frame, err = src.run(ctx, play)
+				src.stop = context.AfterFunc(ctx, src.close)
+			}
+			if err != nil && !errors.Is(err, r.Status(401)) {
+				err = errors.New("视频读取或处理失败，请检查格式及 FFmpeg 安装")
 			}
 			if err == nil && !play {
-				b, err = decodePicture(img)
+				b, err = decodePictureContext(ctx, frame)
+			}
+		} else {
+			select {
+			case slots <- struct{}{}:
+			case <-ctx.Done():
+				return
+			}
+			defer func() { <-slots }()
+			var data []byte
+			data, err = client.Media(ctx, a)
+			if err == nil {
+				b, err = decodePictureContext(ctx, data)
 			}
 		}
-		post(func() {
+		accepted := post(func() {
 			if ctx.Err() != nil {
 				return
 			}
 			p.busy = false
+			if src != nil {
+				if err == nil && state.read.videoID == a.ID && m.lastContentKey == m.ActiveKey && m.views[m.ActiveKey] == state {
+					state.read.video = src
+				} else if src.stop() {
+					src.close()
+				}
+			}
 			if errors.Is(err, r.Status(401)) {
 				m.Logout(err.Error())
 				return
@@ -393,9 +152,6 @@ func (m *model) loadMedia(state *tabViewState, a r.Attachment, p *preview, play 
 				return
 			}
 			p.message = ""
-			if a.Kind() == "video" && state.read.videoID == a.ID {
-				p.video = data
-			}
 			if !play {
 				if b.Width > 0 && a.ID > 0 {
 					b.ID = uint64(a.ID)
@@ -407,6 +163,9 @@ func (m *model) loadMedia(state *tabViewState, a r.Attachment, p *preview, play 
 					p.loadedOnce = true
 				}
 				for _, d := range state.read.docs {
+					if !d.images[a.ID] {
+						continue
+					}
 					d.overlayValid = false
 					d.Relayout()
 				}
@@ -418,6 +177,9 @@ func (m *model) loadMedia(state *tabViewState, a r.Attachment, p *preview, play 
 				}
 			}
 		})
+		if !accepted && src != nil && src.stop() {
+			src.close()
+		}
 	}()
 }
 
@@ -450,4 +212,40 @@ func (m *model) media(state *tabViewState, a r.Attachment) {
 	} else if a.Kind() == "video" && components.Secondary("播放视频") {
 		m.loadMedia(state, a, p, true)
 	}
+}
+
+// Local IDs use the negative half of the cache key space. PreviewData is
+// immutable after upload staging, so decoding needs no second byte copy.
+func (m *model) decodeLocalPreview(state *tabViewState, doc *richDocument, key string, raw []byte) {
+	ctx := state.read.ctx
+	if ctx == nil || m.updates == nil || m.updates.post == nil {
+		return
+	}
+	post := m.updates.post
+	doc.localDecoding[key] = true
+	ver := doc.localVer
+	go func() {
+		bm, err := decodePictureContext(ctx, raw)
+		if ctx.Err() != nil {
+			return
+		}
+		post(func() {
+			if ctx.Err() != nil || doc.localVer != ver {
+				return
+			}
+			delete(doc.localDecoding, key)
+			if err != nil {
+				doc.localBitMap[key] = 0
+				return
+			}
+			m.localBitmapSeq++
+			bm.ID = (1 << 60) | m.localBitmapSeq
+			bm.Version = 1
+			id := -int(m.localBitmapSeq)
+			m.mediaCache.Put(id, bm)
+			doc.localBitMap[key] = id
+			doc.overlayValid = false
+			doc.Relayout()
+		})
+	}()
 }

@@ -29,6 +29,16 @@
 - `make boundary`：检查 Git 已跟踪和未忽略文件中的私有目录、敏感文件名和符号链接，同时校验 `internal/workbench` 与正式版依赖边界。提交前仍需人工审阅差异，文件名检查无法识别源码内误写的值。
 - `bash tools/changelog.sh vX.Y.Z`：本地验证 `CHANGELOG.md` 中指定版本章节是否能被发布流水线正确提取且非空。
 
+## 性能回归
+
+在模块目录执行 `make bench`。每项运行三轮，比较同一环境中每组的中位数。常规 CI 不以耗时作为通过条件。
+
+- `BenchmarkColdLocalFilter` 包含从未索引的 5,000 行构建索引的成本。`BenchmarkLocalFilter` 在同一结果集交替输入两个全匹配关键词，首次索引成本摊入所有迭代。
+- `BenchmarkRichText` 使用重复行，`BenchmarkUniqueRichText` 每行使用不同工单号和内容。两者测量引用提取、分段和标记转换，不包括排版和绘制。
+- `BenchmarkMediaCacheHits` 轮流访问 4,096 张已缓存的小位图，测量查找和更新最近使用顺序的成本。
+- `BenchmarkDecodeLargePNG` 测量 4000×4000 透明 PNG 的解码与缩放，不计编码和下载。B/op 表示每次操作累计分配的字节数，不能直接换算为进程常驻内存。
+- `make headless` 中的 `TestLongHistoryJump` 用 1,000 条评论检查跨区间跳转和文档缓存回收。
+
 ## 可选真实只读测试
 
 仅在已获许可的实例上，由启动器提供 `REDMINE_BASE_URL`、`REDMINE_API_KEY` 和 `REDDESK_LIVE=yes`，执行 `go test -p 24 -tags live -count=1 -run '^TestLive$' ./internal/redmine`。测试假定账号有未关闭工单，且工单与 Wiki 标题中可搜索到 `backup`。常规验证和发布均不启用 `live`。

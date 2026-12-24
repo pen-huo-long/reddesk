@@ -318,18 +318,31 @@ func (c *Client) UpdateIssue(ctx context.Context, issueID int, expectedUpdated s
 	if issueID <= 0 {
 		return errors.New("无效工单编号")
 	}
-	if expectedUpdated != "" {
+	if strings.TrimSpace(expectedUpdated) == "" {
+		return errors.New("缺少工单更新时间，请刷新详情后重试")
+	}
+	// Avoid fetching journals, attachments and related issues on every save.
+	var snapshot struct {
+		Issue struct {
+			ID      int
+			Updated string `json:"updated_on"`
+		}
+	}
+	if err := c.get(ctx, fmt.Sprintf("issues/%d.json", issueID), nil, &snapshot); err != nil {
+		return err
+	}
+	if snapshot.Issue.ID != issueID || strings.TrimSpace(snapshot.Issue.Updated) == "" {
+		return errors.New("无法确认工单版本，请刷新详情后重试")
+	}
+	if snapshot.Issue.Updated != expectedUpdated {
 		latest, err := c.Issue(ctx, issueID)
 		if err != nil {
 			return err
 		}
-		if latest.Updated != "" && latest.Updated != expectedUpdated {
-			return &ConflictError{
-				Issue:           latest,
-				ExpectedUpdated: expectedUpdated,
-				ActualUpdated:   latest.Updated,
-			}
+		if strings.TrimSpace(latest.Updated) == "" {
+			return errors.New("无法确认工单版本，请刷新详情后重试")
 		}
+		return &ConflictError{Issue: latest, ExpectedUpdated: expectedUpdated, ActualUpdated: latest.Updated}
 	}
 	issue := map[string]any{}
 	if patch.Subject != nil {

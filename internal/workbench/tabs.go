@@ -35,6 +35,7 @@ type Tab struct {
 	PendingNote     int
 	DetailContext   context.Context
 	detail          task
+	cancelContent   context.CancelFunc
 	GitLabBranches  []string
 	GitLabBranchMRs map[string][]gitlab.MergeRequest
 	GitLabPrimaryMR map[string]gitlab.MergeRequest
@@ -277,13 +278,26 @@ func (m *Model) loadTab(t *Tab) {
 	m.loadTabMode(t, false)
 }
 
+func (t *Tab) stopContent() {
+	if t.cancelContent != nil {
+		t.cancelContent()
+		t.cancelContent = nil
+	}
+	t.DetailContext = nil
+}
+
+func (t *Tab) stopTasks() {
+	t.detail.stop()
+	t.gitlabTask.stop()
+	t.stopContent()
+}
+
 func (m *Model) loadTabMode(t *Tab, silent bool) {
 	c := m.client
 	if c == nil || (t.Kind != TabIssue && t.Kind != TabWiki) {
 		return
 	}
 	ctx, seq := t.detail.begin(m.ctx)
-	t.DetailContext = ctx
 	if !silent {
 		t.Loading = true
 		t.Err = ""
@@ -307,17 +321,23 @@ func (m *Model) loadTabMode(t *Tab, silent bool) {
 				t.Loading = false
 			}
 			if err != nil {
-				if silent {
-					m.noteAutoRefreshFailure()
-					return
-				}
+				t.detail.stop()
 				if errors.Is(err, r.Status(401)) {
 					m.Logout(err.Error())
+					return
+				}
+				if silent {
+					m.noteAutoRefreshFailure()
 					return
 				}
 				t.Err = err.Error()
 				return
 			}
+			// Transfer the successful request context to the displayed snapshot.
+			// A later probe may cancel a request without tearing down this view.
+			t.stopContent()
+			t.DetailContext, t.cancelContent = ctx, t.detail.cancel
+			t.detail.cancel = nil
 			now := time.Now()
 			t.LastSyncedAt = now
 			t.LastCheckedAt = now
@@ -515,9 +535,7 @@ func (m *Model) CloseTab(key string, force bool) bool {
 	if t.Permanent() || (t.Pinned && !force) {
 		return false
 	}
-	t.detail.stop()
-	t.gitlabTask.stop()
-	t.DetailContext = nil
+	t.stopTasks()
 	m.recordClosed(t)
 	m.Tabs = slices.Delete(m.Tabs, idx, idx+1)
 	m.mru = slices.DeleteFunc(m.mru, func(k string) bool { return k == key })

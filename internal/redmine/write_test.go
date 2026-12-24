@@ -112,7 +112,7 @@ func TestWriteOperationsAndErrors(t *testing.T) {
 
 	// 5. 服务端 422 校验错误
 	empty := "   "
-	err = c.UpdateIssue(t.Context(), 42, "", IssuePatch{Subject: &empty})
+	err = c.UpdateIssue(t.Context(), 42, updated, IssuePatch{Subject: &empty})
 	var ve *ValidationError
 	if !errors.As(err, &ve) || !strings.Contains(ve.Error(), "主题不能为空") {
 		t.Fatalf("expected ValidationError, got %v", err)
@@ -141,6 +141,8 @@ func TestMembersPaginationTrackerFieldsAndCustomFieldWrite(t *testing.T) {
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
+		case req.Method == http.MethodGet && req.URL.Path == "/demo/issues/42.json":
+			_ = json.NewEncoder(w).Encode(map[string]any{"issue": map[string]any{"id": 42, "updated_on": "v1"}})
 		case req.Method == http.MethodGet && req.URL.Path == "/demo/projects/1.json":
 			_ = json.NewEncoder(w).Encode(map[string]any{"project": map[string]any{
 				"trackers":            []map[string]any{{"id": 1, "name": "Bug"}, {"id": 2, "name": "Task"}},
@@ -193,7 +195,7 @@ func TestMembersPaginationTrackerFieldsAndCustomFieldWrite(t *testing.T) {
 	}
 
 	parentID := 167209
-	if err := c.UpdateIssue(t.Context(), 42, "", IssuePatch{
+	if err := c.UpdateIssue(t.Context(), 42, "v1", IssuePatch{
 		ParentID:     &parentID,
 		CustomFields: map[int]any{10: "hotfix/test"},
 	}); err != nil {
@@ -397,5 +399,25 @@ func TestUpdateTimeEntry(t *testing.T) {
 	}
 	if err := c.UpdateTimeEntry(t.Context(), UpdateTimeEntryRequest{ID: 101, Hours: 1, ActivityID: 0}); err == nil {
 		t.Fatal("expected invalid activity error")
+	}
+}
+
+func TestUpdateRequiresVerifiedVersion(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Method != http.MethodGet || req.URL.RawQuery != "" {
+			t.Errorf("unexpected request %s %s", req.Method, req.URL)
+		}
+		_, _ = io.WriteString(w, `{"issue":{"id":42}}`)
+	}))
+	defer srv.Close()
+	c, err := New(srv.URL, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.http = srv.Client()
+	for _, v := range []string{"", "v1"} {
+		if c.UpdateIssue(t.Context(), 42, v, IssuePatch{}) == nil {
+			t.Fatal("accepted unverified version")
+		}
 	}
 }

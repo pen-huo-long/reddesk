@@ -483,7 +483,7 @@ func (c *Client) fillRelated(ctx context.Context, issue *Issue) {
 	}
 }
 
-func (c *Client) IssueBriefs(ctx context.Context, ids []int) map[int]IssueBrief {
+func (c *Client) IssueBriefs(ctx context.Context, ids []int) (map[int]IssueBrief, error) {
 	seen := make(map[int]bool, len(ids))
 	uniq := make([]int, 0, len(ids))
 	for _, id := range ids {
@@ -493,7 +493,7 @@ func (c *Client) IssueBriefs(ctx context.Context, ids []int) map[int]IssueBrief 
 		}
 	}
 	if len(uniq) == 0 {
-		return nil
+		return nil, nil
 	}
 	out := make(map[int]IssueBrief, len(uniq))
 	for start := 0; start < len(uniq); start += 50 {
@@ -510,7 +510,7 @@ func (c *Client) IssueBriefs(ctx context.Context, ids []int) map[int]IssueBrief 
 			"status_id": {"*"},
 			"limit":     {"100"},
 		}, &d); err != nil {
-			continue
+			return out, err
 		}
 		for _, item := range d.Issues {
 			if item.ID <= 0 {
@@ -530,7 +530,7 @@ func (c *Client) IssueBriefs(ctx context.Context, ids []int) map[int]IssueBrief 
 			}
 		}
 	}
-	return out
+	return out, nil
 }
 
 type WikiParent struct {

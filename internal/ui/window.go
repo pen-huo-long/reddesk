@@ -117,6 +117,9 @@ func (m *model) page() {
 
 	if m.Connected() {
 		m.syncMessageBanner()
+		if prev := m.views[m.lastContentKey]; prev != nil && (m.ActiveKey != m.lastContentKey || m.IsSearchActive() || m.NewIssue != nil && m.NewIssue.Open) {
+			prev.read.dropVideo()
+		}
 		if !m.Mock() {
 			if c := m.MediaClient(); c != nil {
 				if base := c.Base(); base != "" && base != m.lastSyncedRouterBase {
@@ -154,6 +157,9 @@ func (m *model) page() {
 				m.newIssueView()
 				return
 			}
+			if m.newPreviewState != nil && m.newPreviewState.read.docs != nil {
+				m.releaseTabHeavyState(m.newPreviewState)
+			}
 			if m.IsSearchActive() {
 				m.searchView()
 				return
@@ -186,6 +192,10 @@ func (m *model) resetUIOnDisconnect() {
 	if oldTimer != nil {
 		oldTimer.Stop()
 	}
+	for _, st := range m.views {
+		m.releaseTabHeavyState(st)
+	}
+	m.releaseTabHeavyState(m.newPreviewState)
 	if m.mediaCache != nil {
 		m.mediaCache.Clear()
 	}

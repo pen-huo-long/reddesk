@@ -50,7 +50,7 @@ func (m *model) wikiEditPanel(tab *workbench.Tab) {
 	editorCtx.localImages = localImgs
 	editorCtx.localVer = localVer
 
-	v.Column().Basis(0).Grow(1).FillWidth().Background(theme.Faint).Border(1, theme.Border).Radius(10).Pad(14).Gap(10).Children(func() {
+	v.Column().Disabled(d.Submitting).Basis(0).Grow(1).FillWidth().Background(theme.Faint).Border(1, theme.Border).Radius(10).Pad(14).Gap(10).Children(func() {
 		components.Row(func() {
 			components.Title(fmt.Sprintf("编辑 Wiki · %s", tab.Wiki.Title))
 			v.Spacer()

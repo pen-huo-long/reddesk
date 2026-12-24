@@ -96,9 +96,11 @@ func (m *model) newIssueView() {
 		m.newPreviewState = &tabViewState{tab: "详情", scrollOffset: make(map[string]float32), openAttachments: make(map[int]bool)}
 	}
 	if m.newPreviewState.read.docs == nil {
-		m.newPreviewState.read = reading{docs: make(map[string]*richDocument), previews: make(map[int]*preview), slots: make(chan struct{}, 2)}
+		m.newPreviewState.read.reset(m.updates.ctx)
 	}
 	editorCtx := m.newIssueContext(d.ProjectID)
+	m.newPreviewState.read.beginFrame()
+	defer m.newPreviewState.read.endFrame()
 	editorCtx.localImages, editorCtx.localVer = workbench.LocalImages(d.Attachments)
 
 	trackerRefs := m.ProjectCatalog.Trackers
@@ -106,7 +108,7 @@ func (m *model) newIssueView() {
 		trackerRefs = m.Catalog.Trackers
 	}
 
-	v.Column().Fill().PadX(28).PadY(18).Gap(12).Children(func() {
+	v.Column().Disabled(d.Submitting).Fill().PadX(28).PadY(18).Gap(12).Children(func() {
 		components.Row(func() {
 			title := "新建工单"
 			if d.ParentID > 0 {

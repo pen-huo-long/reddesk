@@ -4,6 +4,7 @@ package ui
 
 import (
 	"context"
+	"io"
 	"os"
 	"os/exec"
 	"path"
@@ -11,7 +12,7 @@ import (
 	"time"
 )
 
-func video(ctx context.Context, name string, data []byte, play bool) ([]byte, error) {
+func stageVideo(name string, write func(io.Writer) error) (*videoFile, error) {
 	ext := strings.ToLower(path.Ext(name))
 	if ext != ".mp4" && ext != ".mov" && ext != ".webm" && ext != ".mkv" && ext != ".avi" {
 		ext = ".mp4"
@@ -21,14 +22,23 @@ func video(ctx context.Context, name string, data []byte, play bool) ([]byte, er
 		return nil, err
 	}
 	tmpPath := f.Name()
-	defer os.Remove(tmpPath)
-	if _, err = f.Write(data); err != nil {
+
+	if err = write(f); err != nil {
 		_ = f.Close()
+		_ = os.Remove(tmpPath)
 		return nil, err
 	}
 	if err = f.Close(); err != nil {
+		_ = os.Remove(tmpPath)
 		return nil, err
 	}
+	return &videoFile{name: tmpPath}, nil
+}
+
+func (src *videoFile) close() { _ = os.Remove(src.name) }
+
+func (src *videoFile) run(ctx context.Context, play bool) ([]byte, error) {
+	tmpPath := src.name
 	if play {
 		ffplay, err := exec.LookPath("ffplay")
 		if err != nil {

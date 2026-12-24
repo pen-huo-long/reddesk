@@ -7,6 +7,7 @@ import (
 	"image/color"
 	"image/jpeg"
 	"image/png"
+	"io"
 	"os"
 	"os/exec"
 	"testing"
@@ -60,6 +61,14 @@ func TestPicture(t *testing.T) {
 }
 
 func TestVideoFrame(t *testing.T) {
+	video := func(ctx context.Context, name string, data []byte, play bool) ([]byte, error) {
+		src, err := stageVideo(name, func(w io.Writer) error { _, err := w.Write(data); return err })
+		if err != nil {
+			return nil, err
+		}
+		defer src.close()
+		return src.run(ctx, play)
+	}
 	if _, err := os.Stat("/usr/bin/ffmpeg"); err != nil {
 		t.Skip("FFmpeg unavailable")
 	}
@@ -204,7 +213,6 @@ func TestPreviewReloadsAfterLRUEvictionWithoutLoop(t *testing.T) {
 		enterGen: 1,
 		read: reading{
 			previews: make(map[int]*preview),
-			slots:    make(chan struct{}, 2),
 		},
 	}
 	att := r.Attachment{ID: 42, Filename: "shot.png"}
@@ -225,5 +233,71 @@ func TestPreviewReloadsAfterLRUEvictionWithoutLoop(t *testing.T) {
 	_ = m.previewFor(st, att)
 	if p.reloadGen != 2 {
 		t.Fatalf("expected reloadGen=2 after re-entering tab, got %d", p.reloadGen)
+	}
+}
+
+func TestDecodeReservationCancellation(t *testing.T) {
+	release, err := acquireDecode(t.Context(), 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := acquireDecode(ctx, 1); err != context.Canceled {
+		t.Fatal("queued decode ignored cancellation")
+	}
+	release()
+	ctx, stop := context.WithTimeout(t.Context(), time.Second)
+	defer stop()
+	release, err = acquireDecode(ctx, 2)
+	if err != nil {
+		t.Fatal("leaked decode capacity")
+	}
+	release()
+}
+
+func TestHalfSizePremultiplied(t *testing.T) {
+	src := image.NewNRGBA(image.Rect(0, 0, 2, 2))
+	src.SetNRGBA(0, 0, color.NRGBA{R: 255, A: 128})
+	src.SetNRGBA(1, 1, color.NRGBA{B: 255, A: 255})
+	src.SetNRGBA(0, 1, color.NRGBA{G: 255})
+	dst := gfx.Bitmap{Width: 1, Height: 1, Stride: 4, Pix: make([]byte, 4)}
+	halfSize(&dst, src.Pix, src.Stride, true)
+	if !bytes.Equal(dst.Pix, []byte{64, 0, 32, 96}) {
+		t.Fatalf("premultiplied pixel %v", dst.Pix)
+	}
+}
+
+func BenchmarkMediaCacheHits(b *testing.B) {
+	c := newMediaBitmapCache(0)
+	for i := 1; i <= 4096; i++ {
+		c.Put(i, gfx.Bitmap{Width: 1, Height: 1, Stride: 4, Pix: make([]byte, 4)})
+	}
+	b.ResetTimer()
+	for i := range b.N {
+		if _, ok := c.Get(i%4096 + 1); !ok {
+			b.Fatal("unexpected miss")
+		}
+	}
+}
+
+func TestMediaCacheReplacementAndBudget(t *testing.T) {
+	c := newMediaBitmapCache(16)
+	put := func(id, n int) { c.Put(id, gfx.Bitmap{Width: 1, Height: n / 4, Stride: 4, Pix: make([]byte, n)}) }
+	put(-1, 8)
+	put(1, 8)
+	put(-1, 4)
+	put(2, 8)
+	if _, ok := c.Get(1); ok || c.Bytes() != 12 {
+		t.Fatal("replacement should promote the local image and update its cost")
+	}
+	put(-1, 20)
+	if _, ok := c.Get(-1); ok || c.Bytes() != 8 || c.Len() != 1 {
+		t.Fatal("oversized replacement retained stale image or evicted unrelated entry")
+	}
+	c.Clear()
+	put(3, 16)
+	if _, ok := c.Get(3); !ok || c.Bytes() != 16 {
+		t.Fatal("cache unusable after clear")
 	}
 }

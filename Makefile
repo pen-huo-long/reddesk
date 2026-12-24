@@ -10,13 +10,14 @@ BUILD := $(GO) build $(PAR) -trimpath
 APP := ./cmd/reddesk
 HEAD_TAGS := dev mock vivahead
 
-.PHONY: help build run dev dev-live dev-build mock-build head windows-build test test-dev headless race vet fmt-check boundary check package package-windows deb release-assets release-tag
+.PHONY: bench help build run dev dev-live dev-build mock-build head windows-build test test-dev headless race vet fmt-check boundary check package package-windows deb release-assets release-tag
 help:
 	@echo 'make dev             launch the local mock desktop'
 	@echo 'make dev-live        launch the development desktop with real login'
 	@echo 'make build           build bin/reddesk (release profile)'
 	@echo 'make head            build bin/reddesk-head for Viva automation'
 	@echo 'make check           run offline checks and build all profiles'
+	@echo 'make bench           benchmark search, rich text and image decoding'
 	@echo 'make package         create Linux amd64 archive in dist/'
 	@echo 'make package-windows create Windows amd64 archive in dist/'
 	@echo 'make deb             build a Debian package with desktop entry and icon'
@@ -42,6 +43,8 @@ dev: mock-build
 dev-live: dev-build
 	./bin/reddesk-dev
 
+bench:
+	$(GO) test $(PAR) -run "^NoTests" -bench "LocalFilter|MediaCacheHits|RichText|DecodeLargePNG" -benchmem -benchtime=500ms -count=3 ./internal/workbench ./internal/ui
 test:
 	$(GO) test $(PAR) ./...
 test-dev:

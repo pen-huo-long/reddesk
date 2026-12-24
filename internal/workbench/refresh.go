@@ -2,11 +2,12 @@ package workbench
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"time"
 
 	"reddesk/internal/gitlab"
-	"reddesk/internal/store"
+	r "reddesk/internal/redmine"
 )
 
 const maxAutoRefreshBackoff = 30 * time.Minute
@@ -112,7 +113,7 @@ func (m *Model) MaybeRefreshActive() {
 	case TabDashboard:
 		for _, w := range m.Widgets {
 			ws := m.WidgetState(w.ID)
-			if ws.Busy || (!ws.LastCheckedAt.IsZero() && now.Sub(ws.LastCheckedAt) < eff) {
+			if ws.Busy || ws.LoadingMore || ws.refreshing || (!ws.LastCheckedAt.IsZero() && now.Sub(ws.LastCheckedAt) < eff) {
 				continue
 			}
 			m.refreshWidgetMode(w.ID, true)
@@ -151,6 +152,7 @@ func (m *Model) probeIssueTab(t *Tab) {
 	if c == nil || t == nil || t.Issue.ID <= 0 {
 		return
 	}
+	detailSeq := t.detail.seq
 	issueID := t.Issue.ID
 	knownUpdated := t.Issue.Updated
 	branches := append([]string(nil), t.GitLabBranches...)
@@ -161,7 +163,7 @@ func (m *Model) probeIssueTab(t *Tab) {
 
 	go func() {
 		// 1. Redmine 轻量探测：仅查单个 issue 的 updated_on 摘要
-		briefs := c.IssueBriefs(ctx, []int{issueID})
+		briefs, probeErr := c.IssueBriefs(ctx, []int{issueID})
 		issueChanged := false
 		if b, ok := briefs[issueID]; ok && b.Updated != "" && b.Updated != knownUpdated {
 			issueChanged = true
@@ -243,11 +245,23 @@ func (m *Model) probeIssueTab(t *Tab) {
 		}
 
 		post(func() {
-			if seq != m.autoProbeTask.seq || m.findTab(t.Key) != t || m.client != c {
+			if seq != m.autoProbeTask.seq || m.findTab(t.Key) != t || m.client != c || t.detail.seq != detailSeq || t.Loading {
+				return
+			}
+			if ed := m.EditDrafts[issueID]; ed != nil && ed.Open {
 				return
 			}
 			now := time.Now()
 			t.LastCheckedAt = now
+			if probeErr != nil {
+				if errors.Is(probeErr, r.Status(401)) {
+					m.Logout(probeErr.Error())
+					return
+				}
+				m.noteAutoRefreshFailure()
+			} else {
+				m.autoRefreshFailures = 0
+			}
 			if issueChanged {
 				m.loadTabMode(t, true)
 				return
@@ -262,6 +276,7 @@ func (m *Model) probeIssueTab(t *Tab) {
 				}
 				for br, list := range branchMRs {
 					t.GitLabBranchMRs[br] = list
+					delete(t.GitLabPrimaryMR, br)
 				}
 				for br, pmr := range primaryMR {
 					t.GitLabPrimaryMR[br] = pmr
@@ -294,6 +309,7 @@ func (m *Model) probeIssueTab(t *Tab) {
 }
 
 func (m *Model) refreshActiveMRPipelines(t *Tab, gl gitlabReader) {
+	version := t.GitLabVer
 	mrs := make([]gitlab.MergeRequest, len(t.GitLabAllMRs))
 	copy(mrs, t.GitLabAllMRs)
 	ctx, seq := m.autoProbeTask.begin(m.ctx)
@@ -328,7 +344,7 @@ func (m *Model) refreshActiveMRPipelines(t *Tab, gl gitlabReader) {
 			return
 		}
 		post(func() {
-			if seq != m.autoProbeTask.seq || m.findTab(t.Key) != t || m.gitlabClient != gl {
+			if seq != m.autoProbeTask.seq || m.findTab(t.Key) != t || m.gitlabClient != gl || t.GitLabVer != version {
 				return
 			}
 			for i := range t.GitLabAllMRs {
@@ -355,6 +371,3 @@ func (m *Model) refreshActiveMRPipelines(t *Tab, gl gitlabReader) {
 		})
 	}()
 }
-
-// Unused import guard helper kept local for clarity on store.WidgetMyMRs checks.
-var _ = store.WidgetMyMRs
