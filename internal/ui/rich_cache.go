@@ -189,6 +189,7 @@ func (rd *reading) touch(id string) {
 }
 
 func (rd *reading) endFrame() {
+	rd.selection.finishFrame()
 	if rd.used == nil {
 		return
 	}

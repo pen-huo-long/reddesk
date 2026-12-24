@@ -258,7 +258,7 @@ type branchMRWidgetLabels struct {
 	tsKey     string
 }
 
-func (m *model) renderBranchMRInline(br string, mr gitlab.MergeRequest, labels branchMRWidgetLabels) {
+func (m *model) renderBranchMRInline(br string, mr gitlab.MergeRequest, labels branchMRWidgetLabels) v.Box {
 	renderMRBadge(gitlab.MRStateText(mr.State), mr.State)
 	linkBtn := components.Hand(
 		v.ButtonBase(labels.linkLabel).Height(24).PadX(7).Radius(5).
@@ -280,6 +280,7 @@ func (m *model) renderBranchMRInline(br string, mr gitlab.MergeRequest, labels b
 	if ts != "" {
 		renderMetaTip(labels.tsKey, "("+gitlab.FormatDateTime(ts)+")", tsTip, theme.InkMuted, false)
 	}
+	return linkBtn
 }
 
 func (m *model) renderBranchFieldValue(tab *workbench.Tab, raw any) {

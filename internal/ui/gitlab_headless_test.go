@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/keymap"
 	r "reddesk/internal/redmine"
 )
 
@@ -199,5 +200,51 @@ func TestRelationDefaults(t *testing.T) {
 	check(w.Frame())
 	if st.childrenOpen || st.relationsOpen {
 		t.Fatal("lost manual collapse")
+	}
+}
+
+func TestDragAcrossBranchAndTable(t *testing.T) {
+	m, w := openMockModelWindow(t)
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	check(w.Expect("text", "网络重连后进度未更新", "within", "3000"))
+	check(w.ClickLabel("#8042 网络重连后进度未更新"))
+	check(w.Expect("text", "相关的 MRs (2)", "within", "3000"))
+	tab := m.ActiveTab()
+	tab.Issue.Description = "起始段落\n* 修复 feature/demo-8042 后验证\n|_. 名称|_. 状态|\n|模块|通过|\n结束段落"
+	for range 6 {
+		check(w.Frame())
+	}
+	var start, end gfx.Point
+	for _, tx := range w.Snapshot().Texts {
+		b := tx.Bounds
+		if strings.Contains(tx.Value, "起始段落") {
+			start = gfx.Point{X: b.X + 1, Y: b.Y + b.Height/2}
+		}
+		if strings.Contains(tx.Value, "结束段落") {
+			end = gfx.Point{X: b.X + b.Width - 1, Y: b.Y + b.Height/2}
+		}
+	}
+	if start.Y == 0 || end.Y == 0 {
+		t.Fatal("missing endpoints")
+	}
+	for range 2 {
+		check(w.Press(start.X, start.Y))
+		check(w.Move(end.X, end.Y))
+		check(w.Release(end.X, end.Y))
+		check(w.Frame())
+		w.Driver().SetClipboard("")
+		_, err := w.Driver().ShortcutChord(keymap.Primary, 'c')
+		check(err)
+		check(w.Frame())
+		got := w.Driver().Clipboard()
+		if got != "起始段落\n修复 feature/demo-8042 后验证\n名称\t状态\n模块\t通过\n结束段落" {
+			t.Fatalf("cross-block copy: %q", got)
+		}
+		start, end = end, start
 	}
 }

@@ -616,6 +616,10 @@ func (m *model) renderBorderedTable(state *tabViewState, idPrefix string, seg *r
 							alignBox = alignBox.Justify(v.End)
 						}
 						alignBox.Children(func() {
+							sep := "\t"
+							if ci == 0 {
+								sep = "\n"
+							}
 							if isPlainTableCell(txt) {
 								t := v.Wrap(txt).FontSize(14)
 								if cell.align == "center" || cell.align == "right" {
@@ -629,6 +633,7 @@ func (m *model) renderBorderedTable(state *tabViewState, idPrefix string, seg *r
 								if cell.hasColor {
 									t = t.Color(cell.color)
 								}
+								state.read.selection.include(t, txt, sep)
 								return
 							}
 							cellSrc := txt
@@ -640,6 +645,7 @@ func (m *model) renderBorderedTable(state *tabViewState, idPrefix string, seg *r
 							}
 							cellID := fmt.Sprintf("%s-r%dc%d", idPrefix, ri, ci)
 							cellCtx := ctx
+							cellCtx.selectionSep = sep
 							cellCtx.attachments = attachments
 							m.richBlock(state, cellID, cellSrc, cellCtx, attachments, 14, 21)
 						})

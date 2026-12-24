@@ -65,6 +65,7 @@ var (
 
 type richContext struct {
 	branchInline  bool
+	selectionSep  string
 	listStart     []int
 	baseURL       string
 	project       string
@@ -109,7 +110,6 @@ type richDocument struct {
 	localImgs       map[string][]byte
 	localVer        int
 	paintY          float32
-	sel             v.TextSelection
 	controlID       gfx.ID
 	menuOpen        bool
 	menuAt          gfx.Rect
@@ -134,16 +134,6 @@ type richDocument struct {
 	overlayItems    []cachedOverlayItem
 }
 
-func (d *richDocument) clearSelection() {
-	d.sel.Clear()
-	d.Selection = v.TextRange{}
-}
-
-func (d *richDocument) selectAll() {
-	d.sel.SelectAll(1, func(int) int { return d.TextLen() })
-	d.Selection = d.sel.In(0)
-}
-
 type headingBoxRef struct {
 	idx    int
 	anchor string
@@ -165,6 +155,7 @@ type parsedRichCache struct {
 }
 
 type reading struct {
+	selection      richSelection
 	ctx            context.Context
 	docs           map[string]*richDocument
 	used           map[string]bool
@@ -185,17 +176,6 @@ func (rdr *reading) reset(parent context.Context) {
 	*rdr = reading{parent: parent, docs: make(map[string]*richDocument), previews: make(map[int]*preview)}
 	if parent != nil {
 		rdr.ctx, rdr.cancel = context.WithCancel(parent)
-	}
-}
-
-func (m *model) clearOtherSelections(state *tabViewState, keep *richDocument) {
-	state.selection = v.TextSelectionState{}
-	state.headerSelection = v.TextSelectionState{}
-	state.breadcrumbSelection = v.TextSelectionState{}
-	for _, d := range state.read.docs {
-		if d != keep {
-			d.clearSelection()
-		}
 	}
 }
 
@@ -415,14 +395,7 @@ func (m *model) richBlock(state *tabViewState, id, src string, ctx richContext, 
 			}
 			return gfx.Bitmap{}, false
 		}
-		at := func(pt gfx.Point) (v.TextPoint, bool) {
-			off, ok := doc.OffsetAt(pt)
-			if !ok {
-				return v.TextPoint{}, false
-			}
-			return v.TextPoint{Surface: 0, Offset: off}, true
-		}
-		textOf := func(int) string { return doc.PlainText() }
+		sel := &state.read.selection
 		doc.Pointer = func(event gfx.PointerEvent) gfx.EventResult {
 			switch event.Kind {
 			case gfx.PointerDown:
@@ -440,14 +413,15 @@ func (m *model) richBlock(state *tabViewState, id, src string, ctx richContext, 
 				if event.Button != gfx.PointerButtonPrimary {
 					return gfx.EventResult{}
 				}
-				m.clearOtherSelections(state, doc)
+				state.selection = v.TextSelectionState{}
+				state.headerSelection = v.TextSelectionState{}
+				state.breadcrumbSelection = v.TextSelectionState{}
 				clearNoteHighlight(state)
 				doc.downLink, doc.downOnLink = doc.LinkIndex(event.Target)
 				doc.moved = false
 				doc.press = gfx.Point{X: event.X, Y: event.Y}
-				res := doc.sel.PointerWithText(event, at, textOf)
-				doc.Selection = doc.sel.In(0)
-				return gfx.EventResult{Handled: true, Repaint: res.Changed || true, Focus: focusID}
+				sel.pointer(event)
+				return gfx.EventResult{Handled: true, Repaint: true, Focus: focusID}
 			case gfx.PointerMove:
 				prevHover, prevID := doc.hoveringLink, doc.hoverLinkID
 				nextHover, nextID := false, 0
@@ -463,22 +437,20 @@ func (m *model) richBlock(state *tabViewState, id, src string, ctx richContext, 
 				doc.hoverLinkID = nextID
 				doc.hoverTarget = nextTarget
 				hoverChanged := prevHover != nextHover || prevID != nextID
-				if !doc.sel.Dragging() {
+				if !sel.Dragging() {
 					return gfx.EventResult{Repaint: hoverChanged}
 				}
 				if math.Abs(float64(event.X-doc.press.X)) >= 3 || math.Abs(float64(event.Y-doc.press.Y)) >= 3 {
 					doc.moved = true
 				}
-				res := doc.sel.PointerWithText(event, at, textOf)
-				doc.Selection = doc.sel.In(0)
+				res := sel.pointer(event)
 				return gfx.EventResult{Handled: res.Handled, Repaint: res.Changed || hoverChanged}
 			case gfx.PointerUp:
-				if !doc.sel.Dragging() {
+				if !sel.Dragging() {
 					return gfx.EventResult{}
 				}
-				res := doc.sel.PointerWithText(event, at, textOf)
-				doc.Selection = doc.sel.In(0)
-				if doc.downOnLink && !doc.moved && doc.sel.Empty() {
+				res := sel.pointer(event)
+				if doc.downOnLink && !doc.moved && sel.Empty() {
 					m.activateLinkWithState(state, doc.Link(doc.downLink))
 				}
 				doc.downOnLink = false
@@ -488,11 +460,10 @@ func (m *model) richBlock(state *tabViewState, id, src string, ctx richContext, 
 				doc.hoveringLink = false
 				doc.hoverLinkID = 0
 				doc.hoverTarget = gfx.ID{}
-				if !doc.sel.Dragging() {
+				if !sel.Dragging() {
 					return gfx.EventResult{Repaint: wasHover}
 				}
-				res := doc.sel.PointerWithText(event, at, textOf)
-				doc.Selection = doc.sel.In(0)
+				res := sel.pointer(event)
 				doc.downOnLink = false
 				return gfx.EventResult{Handled: res.Handled, Repaint: res.Changed || wasHover}
 			}
@@ -502,8 +473,9 @@ func (m *model) richBlock(state *tabViewState, id, src string, ctx richContext, 
 			if event.Release {
 				return gfx.EventResult{}
 			}
-			if event.Key == gfx.KeyEscape && !doc.sel.Empty() {
-				doc.clearSelection()
+			if event.Key == gfx.KeyEscape && !sel.Empty() {
+				sel.Clear()
+				sel.syncRanges()
 				return gfx.EventResult{Handled: true, Repaint: true}
 			}
 			return gfx.EventResult{}
@@ -526,6 +498,12 @@ func (m *model) richBlock(state *tabViewState, id, src string, ctx richContext, 
 		}
 		m.prepareDocument(state, doc, src, ctx)
 	}
+	sel := &state.read.selection
+	sep := ctx.selectionSep
+	if sep == "" && !ctx.branchInline {
+		sep = "\n"
+	}
+	surface := sel.add(doc, src, sep)
 	h := max(float32(24), doc.Height())
 	imageCount := len(doc.images)
 	box := md.View("富文本 "+id, &doc.State).Height(h).Shrink(0)
@@ -542,6 +520,9 @@ func (m *model) richBlock(state *tabViewState, id, src string, ctx richContext, 
 		Role:   gfx.RoleGroup,
 		Cursor: gfx.PointerCursorText,
 	}).DrawOver(func(d *v.DrawContext) {
+		if surface < len(sel.parts) {
+			sel.parts[surface].bounds = d.Rect
+		}
 		doc.controlID = d.Node.ID
 		doc.paintY = d.Rect.Y
 		// A Flow needs the natural width, including the list marker, link
@@ -569,18 +550,18 @@ func (m *model) richBlock(state *tabViewState, id, src string, ctx richContext, 
 			d.Frame.RequestRelayout()
 		}
 	})
-	if box.Shortcut(v.Primary, "c") && !doc.sel.Empty() {
-		_ = v.SetClipboardText(doc.SelectedText())
+	if box.Shortcut(v.Primary, "c") && !sel.Empty() {
+		_ = v.SetClipboardText(sel.copyText())
 	}
 	if box.Shortcut(v.Primary, "a") {
-		doc.selectAll()
+		sel.selectDoc(doc)
 	}
 	v.MenuAt(&doc.menuOpen, doc.menuAt, func(menu *v.MenuItems) {
-		if menu.Item("复制").Keys(v.Primary, "c").Disabled(doc.sel.Empty()).Clicked() {
-			_ = v.SetClipboardText(doc.SelectedText())
+		if menu.Item("复制").Keys(v.Primary, "c").Disabled(sel.Empty()).Clicked() {
+			_ = v.SetClipboardText(sel.copyText())
 		}
 		if menu.Item("全选").Keys(v.Primary, "a").Disabled(doc.TextLen() == 0).Clicked() {
-			doc.selectAll()
+			sel.selectDoc(doc)
 		}
 	})
 	if ctx.onDoc != nil {

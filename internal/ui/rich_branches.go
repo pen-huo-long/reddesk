@@ -125,21 +125,31 @@ func (m *model) renderTextWithBranchMRs(state *tabViewState, segID, src string, 
 					if tok.branch == "" {
 						if strings.TrimSpace(tok.text) != "" {
 							part := chunkCtx
+							part.selectionSep = "\n"
 							part.branchInline = true
 							if ti > 0 {
 								part.listStart = nil
+								part.selectionSep = tok.text[:len(tok.text)-len(strings.TrimLeft(tok.text, " \t"))]
 							}
 							m.richBlock(state, fmt.Sprintf("%s-p%d-t%d", segID, idx, ti), tok.text, part, attachments, fontSize, lineHeight)
 						}
 						continue
 					}
 					v.Key(fmt.Sprintf("%s-br-%d-%d", segID, idx, ti))
-					m.renderBranchMRInline(tok.branch, tok.mr, branchMRWidgetLabels{
+					link := m.renderBranchMRInline(tok.branch, tok.mr, branchMRWidgetLabels{
 						linkLabel: fmt.Sprintf("打开正文分支 MR %s (%s-%d-%d)", tok.branch, segID, idx, ti),
 						copyLabel: fmt.Sprintf("复制正文分支 %s (%s-%d-%d)", tok.branch, segID, idx, ti),
 						pipeLabel: fmt.Sprintf("打开正文分支流水线 %d (%s-%d-%d)", tok.mr.ID, segID, idx, ti),
 						tsKey:     fmt.Sprintf("body-br-ts-%s-%d-%d", segID, idx, ti),
 					})
+					sep := "\n"
+					if ti > 0 {
+						before := ch.tokens[ti-1].text
+						if !strings.HasSuffix(before, "\u200b") {
+							sep = before[len(strings.TrimRight(before, " \t")):]
+						}
+					}
+					state.read.selection.include(link, tok.branch, sep)
 				}
 			})
 		}
