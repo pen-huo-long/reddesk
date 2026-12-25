@@ -555,6 +555,7 @@ func TestMouseBackOnInlineImage(t *testing.T) {
 	expect := func(text string) { t.Helper(); check(w.Expect("text", text, "within", "3000")) }
 
 	expect("指派给我的问题")
+	expect("网络重连后进度未更新")
 	check(w.ClickLabel("网络重连后进度未更新"))
 	expect("相关的问题 (1)")
 
