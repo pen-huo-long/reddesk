@@ -313,6 +313,96 @@ func (x *mockIssue) matches(q url.Values) bool {
 		if vals := q["v[author_id][]"]; len(vals) > 0 && !containsIntOrMe(vals, 2, false) {
 			return false
 		}
+		if vals := q["v[issue_id][]"]; len(vals) > 0 {
+			var allowed []string
+			for _, raw := range vals {
+				for _, part := range strings.Split(raw, ",") {
+					if p := strings.TrimSpace(part); p != "" {
+						allowed = append(allowed, p)
+					}
+				}
+			}
+			hit := slices.Contains(allowed, strconv.Itoa(x.id))
+			switch q.Get("op[issue_id]") {
+			case "!":
+				if hit {
+					return false
+				}
+			default:
+				if len(allowed) > 0 && !hit {
+					return false
+				}
+			}
+		}
+		if op := q.Get("op[subject]"); op != "" {
+			val := ""
+			if vals := q["v[subject][]"]; len(vals) > 0 {
+				val = strings.ToLower(strings.TrimSpace(vals[0]))
+			}
+			title := strings.ToLower(x.title)
+			switch op {
+			case "~":
+				if val != "" && !strings.Contains(title, val) {
+					return false
+				}
+			case "!~":
+				if val != "" && strings.Contains(title, val) {
+					return false
+				}
+			case "=":
+				if title != val {
+					return false
+				}
+			case "!":
+				if title == val {
+					return false
+				}
+			}
+		}
+		for _, cfField := range []string{"cf_10", "cf_11"} {
+			op := q.Get("op[" + cfField + "]")
+			if op == "" {
+				continue
+			}
+			cid, _ := strconv.Atoi(strings.TrimPrefix(cfField, "cf_"))
+			cfVal := ""
+			for _, cf := range x.customFields {
+				if id, _ := asInt(cf["id"]); id == cid {
+					cfVal = strings.ToLower(strings.TrimSpace(fmt.Sprint(cf["value"])))
+					break
+				}
+			}
+			target := ""
+			if vals := q["v["+cfField+"][]"]; len(vals) > 0 {
+				target = strings.ToLower(strings.TrimSpace(vals[0]))
+			}
+			switch op {
+			case "*":
+				if cfVal == "" {
+					return false
+				}
+			case "!*":
+				if cfVal != "" {
+					return false
+				}
+			case "~":
+				if target != "" && !strings.Contains(cfVal, target) {
+					return false
+				}
+			case "!~":
+				if target != "" && strings.Contains(cfVal, target) {
+					return false
+				}
+			case "=":
+				if cfVal != target {
+					return false
+				}
+			case "!":
+				if cfVal == target {
+					return false
+				}
+			}
+		}
 		switch q.Get("op[status_id]") {
 		case "o":
 			if x.status == 3 {
@@ -326,6 +416,11 @@ func (x *mockIssue) matches(q url.Values) bool {
 			if vals := q["v[status_id][]"]; len(vals) > 0 && !containsIntOrMe(vals, x.status, false) {
 				return false
 			}
+		case "!":
+			if vals := q["v[status_id][]"]; len(vals) > 0 && containsIntOrMe(vals, x.status, false) {
+				return false
+			}
+		case "*":
 		}
 		return true
 	}
@@ -1083,6 +1178,18 @@ func (st *mockState) serve(w http.ResponseWriter, req *http.Request) {
 		write(object{"wiki_page": object{"title": "运维指南", "text": "h1. 运维指南\n\n请查看 [[" + wikiTitle + "]]。", "version": 1, "author": ref(1, people[0]), "parent": object{"title": "Wiki"}}})
 	case "projects/1/wiki/" + wikiTitle + ".json", "projects/demo/wiki/" + wikiTitle + ".json":
 		write(object{"wiki_page": object{"title": wikiTitle, "text": st.wikiText, "version": st.wikiVersion, "author": ref(1, people[0]), "parent": object{"title": "运维指南"}}})
+	case "queries.json":
+		write(object{"queries": []object{
+			{"id": 1, "name": "关键问题清单", "is_public": true, "project_id": 0},
+			{"id": 2, "name": "待复核 Bug", "is_public": true, "project_id": 1},
+		}})
+	case "queries/filter":
+		w.Header().Set("Content-Type", "application/json")
+		if q.Get("name") == "watcher_id" {
+			_ = json.NewEncoder(w).Encode([][]string{{"<< me >>", "me"}, {people[0], "1"}, {people[1], "2"}})
+			return
+		}
+		_ = json.NewEncoder(w).Encode([][]string{})
 	case "issues.json", "search.json", "projects/1/search.json":
 		rows := []object{}
 		key := "issues"
@@ -1168,6 +1275,74 @@ func (st *mockState) serve(w http.ResponseWriter, req *http.Request) {
 		}
 		write(object{key: rows[off:min(off+limit, len(rows))], "offset": off, "total_count": len(rows), "limit": limit})
 	default:
+		// 问题列表 HTML 元数据页面（/issues 与 /projects/<slug>/issues）
+		if path == "issues" || (strings.HasPrefix(path, "projects/") && strings.HasSuffix(path, "/issues")) {
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			var stOpts, trOpts, prOpts, pjOpts strings.Builder
+			for i, n := range states {
+				if i > 0 {
+					stOpts.WriteByte(',')
+				}
+				fmt.Fprintf(&stOpts, `["%s","%d"]`, n, i+1)
+			}
+			for i, n := range trackers {
+				if i > 0 {
+					trOpts.WriteByte(',')
+				}
+				fmt.Fprintf(&trOpts, `["%s","%d"]`, n, i+1)
+			}
+			for i, n := range priorities {
+				if i > 0 {
+					prOpts.WriteByte(',')
+				}
+				fmt.Fprintf(&prOpts, `["%s","%d"]`, n, i+1)
+			}
+			for i, n := range projects {
+				if i > 0 {
+					pjOpts.WriteByte(',')
+				}
+				fmt.Fprintf(&pjOpts, `["%s","%d"]`, n, i+1)
+			}
+			fmt.Fprintf(w, `<!doctype html><html><head><script>
+var operatorLabels = {"o":"未关闭","c":"已关闭","=":"等于","!":"不等于","~":"包含","!~":"不包含","*":"全部","!*":"为空"};
+var operatorByType = {"list":["=","!"],"list_status":["o","=","!","c","*"],"list_optional":["=","!","!*","*"],"string":["~","=","!~","!","^","$","!*","*"],"integer":["=",">=","<=","><","!*","*"],"date_past":["=",">=","<=","><",">t-","<t-","t","ld","w","lw","m","lm","y","!*","*"]};
+var availableFilters = {"status_id":{"type":"list_status","name":"状态","values":[%s]},"issue_id":{"type":"integer","name":"问题"},"project_id":{"type":"list","name":"项目","values":[%s]},"tracker_id":{"type":"list","name":"跟踪","values":[%s]},"priority_id":{"type":"list","name":"优先级","values":[%s]},"assigned_to_id":{"type":"list_optional","name":"指派给","values":[["<< 我 >>","me"],["%s","1"],["%s","2"]]},"watcher_id":{"type":"list","name":"跟踪者","remote":true},"subject":{"type":"string","name":"主题"},"updated_on":{"type":"date_past","name":"更新于"},"cf_10":{"type":"string","name":"分支名称"}};
+</script></head><body><select id="add_filter_select"><option value=""></option><option value="issue_id">问题</option><option value="project_id">项目</option><option value="tracker_id">跟踪</option><option value="priority_id">优先级</option><option value="assigned_to_id">指派给</option><option value="watcher_id">跟踪者</option><option value="subject">主题</option><optgroup label="日期"><option value="updated_on">更新于</option></optgroup><optgroup label="自定义字段"><option value="cf_10">分支名称</option></optgroup></select></body></html>`,
+				stOpts.String(), pjOpts.String(), trOpts.String(), prOpts.String(), people[0], people[1])
+			return
+		}
+		if strings.HasPrefix(path, "projects/") && strings.HasSuffix(path, "/issues.json") {
+			slug := strings.TrimSuffix(strings.TrimPrefix(path, "projects/"), "/issues.json")
+			pid := 0
+			for i, id := range projectIDs {
+				if id == slug || strconv.Itoa(i+1) == slug {
+					pid = i + 1
+					break
+				}
+			}
+			var matched []*mockIssue
+			for _, x := range st.issues {
+				if pid > 0 && x.project != pid {
+					continue
+				}
+				if x.matches(q) {
+					matched = append(matched, x)
+				}
+			}
+			slices.SortStableFunc(matched, func(a, b *mockIssue) int { return b.id - a.id })
+			rows := make([]object, 0, len(matched))
+			for _, x := range matched {
+				rows = append(rows, x.json())
+			}
+			off, _ := strconv.Atoi(q.Get("offset"))
+			off = min(max(0, off), len(rows))
+			limit := 50
+			if l, err := strconv.Atoi(q.Get("limit")); err == nil && l > 0 {
+				limit = l
+			}
+			write(object{"issues": rows[off:min(off+limit, len(rows))], "offset": off, "total_count": len(rows), "limit": limit})
+			return
+		}
 		if strings.HasPrefix(path, "attachments/download/") {
 			idStr := strings.TrimPrefix(path, "attachments/download/")
 			if idx := strings.IndexByte(idStr, '/'); idx >= 0 {

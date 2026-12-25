@@ -9,11 +9,13 @@ import (
 const maxNavHistory = 64
 
 type NavEntry struct {
-	Key     string
-	Kind    TabKind
-	Row     r.Row
-	SubTab  string
-	ScrollY float32
+	Key           string
+	Kind          TabKind
+	Row           r.Row
+	SubTab        string
+	ScrollY       float32
+	ListSpec      *r.IssueListSpec
+	ListSourceURL string
 }
 
 func (m *Model) RecordNav(from NavEntry) {
@@ -66,6 +68,10 @@ func (m *Model) activateNavTarget(target NavEntry) {
 	default:
 		if m.findTab(target.Key) != nil {
 			m.ActivateTab(target.Key)
+			return
+		}
+		if target.Kind == TabIssueList && target.ListSpec != nil {
+			m.OpenIssueList(*target.ListSpec, target.ListSourceURL, false)
 			return
 		}
 		if target.Row.ID > 0 || target.Row.Wiki != "" {

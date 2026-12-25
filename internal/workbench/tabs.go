@@ -20,6 +20,7 @@ const (
 	TabSearch
 	TabIssue
 	TabWiki
+	TabIssueList
 )
 
 type Tab struct {
@@ -31,6 +32,12 @@ type Tab struct {
 	Row             r.Row
 	Issue           r.Issue
 	Wiki            r.Wiki
+	ListSpec        r.IssueListSpec
+	ListDraft       r.IssueListSpec
+	ListSourceURL   string
+	ListBucket      SearchBucket
+	ListLocal       string
+	ListLoaded      bool
 	Loading         bool
 	Err             string
 	PendingAnchor   string
@@ -56,11 +63,13 @@ func (t *Tab) Permanent() bool {
 }
 
 type ClosedTab struct {
-	Key    string
-	Kind   TabKind
-	Title  string
-	Row    r.Row
-	Pinned bool
+	Key           string
+	Kind          TabKind
+	Title         string
+	Row           r.Row
+	Pinned        bool
+	ListSpec      *r.IssueListSpec
+	ListSourceURL string
 }
 
 const (
@@ -272,6 +281,8 @@ func (m *Model) ReloadTab(key string) {
 		m.RefreshAllWidgets()
 	case TabSearch:
 		m.RunSearch("all", false)
+	case TabIssueList:
+		m.LoadIssueList(key, false)
 	case TabIssue, TabWiki:
 		m.loadTab(t)
 	}
@@ -292,6 +303,7 @@ func (t *Tab) stopContent() {
 func (t *Tab) stopTasks() {
 	t.detail.stop()
 	t.gitlabTask.stop()
+	t.ListBucket.stop()
 	t.stopContent()
 }
 
@@ -490,6 +502,11 @@ func (m *Model) recordClosed(t *Tab) {
 		Row:    t.Row,
 		Pinned: t.Pinned,
 	}
+	if t.Kind == TabIssueList {
+		spec := t.ListSpec.Clone()
+		c.ListSpec = &spec
+		c.ListSourceURL = t.ListSourceURL
+	}
 	m.ClosedTabs = slices.DeleteFunc(m.ClosedTabs, func(item ClosedTab) bool { return item.Key == t.Key })
 	m.ClosedTabs = append([]ClosedTab{c}, m.ClosedTabs...)
 	if len(m.ClosedTabs) > maxClosed {
@@ -655,6 +672,15 @@ func (m *Model) ReopenClosed(index int) *Tab {
 			m.TogglePin(t.Key)
 		}
 		return t
+	case TabIssueList:
+		if c.ListSpec == nil {
+			return nil
+		}
+		t := m.OpenIssueList(*c.ListSpec, c.ListSourceURL, false)
+		if t != nil && c.Pinned && !t.Pinned {
+			m.TogglePin(t.Key)
+		}
+		return t
 	default:
 		return nil
 	}
@@ -681,6 +707,11 @@ func (m *Model) TabWebURL(t *Tab) string {
 			row.Wiki = t.Wiki.Title
 		}
 		return c.WebURL(row)
+	case TabIssueList:
+		if strings.TrimSpace(t.ListSourceURL) != "" {
+			return strings.TrimSpace(t.ListSourceURL)
+		}
+		return t.ListSpec.WebURL(c.Base())
 	default:
 		return ""
 	}

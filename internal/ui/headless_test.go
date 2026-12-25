@@ -82,7 +82,7 @@ func TestTitlebarAndDashboard(t *testing.T) {
 			t.Fatalf("week time widget should stay compact by default without showing entry details")
 		}
 	}
-	for _, btn := range []string{"Minimize", "Maximize", "Close", "搜索", "新建工单"} {
+	for _, btn := range []string{"Minimize", "Maximize", "Close", "搜索", "新建工单", "问题列表"} {
 		if _, err := w.Locate(btn); err != nil {
 			t.Fatalf("missing custom titlebar control %q: %v", btn, err)
 		}
@@ -90,6 +90,8 @@ func TestTitlebarAndDashboard(t *testing.T) {
 	searchHit, err := w.Locate("搜索")
 	check(err)
 	newHit, err := w.Locate("新建工单")
+	check(err)
+	listHit, err := w.Locate("问题列表")
 	check(err)
 	if math.Abs(float64(newHit.Bounds.Width-searchHit.Bounds.Width)) > 0.5 || math.Abs(float64(newHit.Bounds.Height-searchHit.Bounds.Height)) > 0.5 {
 		t.Fatalf("expected 新建工单 icon button to match 搜索 size: new=%+v search=%+v", newHit.Bounds, searchHit.Bounds)
@@ -99,7 +101,7 @@ func TestTitlebarAndDashboard(t *testing.T) {
 	} else if homeHit.Bounds.X > 60 {
 		t.Fatalf("expected 我的工作台 pinned at top-left without logo, got X=%v", homeHit.Bounds.X)
 	}
-	if kind := w.PressAt(newHit.Bounds.X-20, newHit.Bounds.Y+newHit.Bounds.Height/2); kind != app.PressMove {
+	if kind := w.PressAt(listHit.Bounds.X-20, listHit.Bounds.Y+listHit.Bounds.Height/2); kind != app.PressMove {
 		t.Fatalf("expected custom titlebar empty space to be draggable (PressMove), got %v", kind)
 	}
 

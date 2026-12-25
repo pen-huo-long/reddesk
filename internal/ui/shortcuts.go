@@ -60,10 +60,21 @@ func (m *model) currentNavEntry() workbench.NavEntry {
 	}
 	st := m.viewState(t.Key)
 	scrollKey := "统一"
-	if t.Kind == workbench.TabWiki {
+	switch t.Kind {
+	case workbench.TabWiki:
 		scrollKey = "Wiki"
-	} else if t.Kind == workbench.TabDashboard {
+	case workbench.TabDashboard:
 		scrollKey = "dashboard"
+	case workbench.TabIssueList:
+		spec := t.ListSpec.Clone()
+		return workbench.NavEntry{
+			Key:           t.Key,
+			Kind:          t.Kind,
+			SubTab:        "list",
+			ScrollY:       st.listScrollY["list"],
+			ListSpec:      &spec,
+			ListSourceURL: t.ListSourceURL,
+		}
 	}
 	return workbench.NavEntry{
 		Key:     t.Key,
@@ -72,6 +83,14 @@ func (m *model) currentNavEntry() workbench.NavEntry {
 		SubTab:  scrollKey,
 		ScrollY: st.scrollOffset[scrollKey],
 	}
+}
+
+func (m *model) navigateToIssueList(spec r.IssueListSpec, sourceURL string, afterActive bool) {
+	cur := m.currentNavEntry()
+	if cur.Key != "" {
+		m.RecordNav(cur)
+	}
+	m.OpenIssueList(spec, sourceURL, afterActive)
 }
 
 func (m *model) navigateToRow(row r.Row, afterActive bool) {
@@ -123,6 +142,13 @@ func (m *model) applyNavRestore(target workbench.NavEntry) {
 		return
 	}
 	st := m.viewState(target.Key)
+	if target.Kind == workbench.TabIssueList {
+		if st.listPendingY == nil {
+			st.listPendingY = make(map[string]float32)
+		}
+		st.listPendingY["list"] = target.ScrollY
+		return
+	}
 	st.jumpToNote = 0
 	st.jumpToComments = 0
 	st.scrollToBottom = 0

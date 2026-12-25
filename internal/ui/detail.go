@@ -71,6 +71,27 @@ func detailIconActionTip(icon gfx.Icon, label, tip string, disabled bool) v.Box 
 	})
 }
 
+func (m *model) externalLinkIconAction(target string, onBeforeOpen func()) {
+	target = strings.TrimSpace(target)
+	if target == "" {
+		return
+	}
+	btn := detailIconActionTip(detailExternalIcon, "浏览器打开", "浏览器打开（右键复制链接）", false)
+	if btn.Clicked() {
+		if onBeforeOpen != nil {
+			onBeforeOpen()
+		}
+		m.openExternal(target)
+	}
+	v.ContextMenu(btn, func(menu *v.MenuItems) {
+		if menu.Item("复制链接").Clicked() {
+			if v.SetClipboardText(target) == nil {
+				m.Message = "已复制链接"
+			}
+		}
+	})
+}
+
 func detailIconTextAction(icon gfx.Icon, text, label string, primary bool) v.Box {
 	bg := theme.White
 	border := theme.Border
@@ -275,10 +296,9 @@ func (m *model) contentView(tab *workbench.Tab) {
 				m.ReloadTab(tab.Key)
 			}
 			if target := m.TabWebURL(tab); target != "" {
-				if detailIconAction(detailExternalIcon, "浏览器打开", false).Clicked() {
+				m.externalLinkIconAction(target, func() {
 					clearNoteHighlight(state)
-					m.openExternal(target)
-				}
+				})
 			}
 			if tab.Wiki.Title != "" {
 				wikiEditOpen := m.WikiDraft(tab.Key).Open

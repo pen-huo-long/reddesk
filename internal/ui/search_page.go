@@ -26,7 +26,7 @@ func (m *model) searchView() {
 
 	v.Column().Fill().PadX(24).PadY(18).Gap(12).Children(func() {
 		components.Row(func() {
-			searchBox := v.TextField(&m.Query.Text, "搜索", "关键词、#编号、工单或 Wiki 链接").Grow(1)
+			searchBox := v.TextField(&m.Query.Text, "搜索", "关键词、#编号、工单/列表或 Wiki 链接").Grow(1)
 			if m.focusSearch {
 				m.focusSearch = false
 				searchBox.RequestFocus()
@@ -35,6 +35,16 @@ func (m *model) searchView() {
 			if components.Hand(v.Button("搜索")).Clicked() || submitted {
 				m.searchPanel = ""
 				m.filterOpens = filterOpens{}
+				term := strings.TrimSpace(m.Query.Text)
+				if strings.Contains(term, "://") {
+					if c := m.MediaClient(); c != nil {
+						if spec, ok := c.ParseIssueListLink(term); ok {
+							m.Message = ""
+							m.navigateToIssueList(spec, term, true)
+							return
+						}
+					}
+				}
 				m.RunSearch("all", false)
 			}
 			for _, p := range []string{"筛选", "预设"} {

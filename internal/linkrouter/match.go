@@ -13,6 +13,8 @@ import (
 //   - reddesk://open?url=<encoded http(s) URL>
 //   - reddesk://issues/<id>[#note-N] or reddesk://issue/<id>[#note-N]
 //   - http(s)://<base host>/<base path>/issues/<id>[#note-N]
+//   - http(s)://<base host>/<base path>/issues[?<filters>]
+//   - http(s)://<base host>/<base path>/projects/<slug>/issues[?<filters>]
 //   - http(s)://<base host>/<base path>/projects/<slug>/wiki/<page>
 func ParseTargetURL(raw, baseURL string) (targetURL string, supported bool) {
 	raw = strings.TrimSpace(raw)
@@ -93,6 +95,17 @@ func ParseTargetURL(raw, baseURL string) (targetURL string, supported bool) {
 			out += "#" + u.EscapedFragment()
 		}
 		return out, true
+	}
+	if (len(parts) == 1 && parts[0] == "issues") ||
+		(len(parts) == 3 && parts[0] == "projects" && parts[1] != "" && parts[1] != "." && parts[1] != ".." && parts[2] == "issues") {
+		if f := strings.TrimSpace(u.Query().Get("format")); f != "" && !strings.EqualFold(f, "html") {
+			return "", false
+		}
+		out := normBase + "/" + rel
+		if u.RawQuery != "" {
+			out += "?" + u.RawQuery
+		}
+		return out + fragmentSuffix(u), true
 	}
 	if len(parts) == 4 && parts[0] == "projects" && parts[1] != "" && parts[2] == "wiki" && parts[3] != "" {
 		return normBase + "/projects/" + parts[1] + "/wiki/" + parts[3] + fragmentSuffix(u), true

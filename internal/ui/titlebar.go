@@ -42,6 +42,11 @@ var (
 		gfx.MoveTo(3.5, 7.5), gfx.LineTo(4, 12), gfx.LineTo(8.5, 11),
 		gfx.MoveTo(12, 8.5), gfx.LineTo(12, 12.5), gfx.LineTo(15, 14.5),
 	}}
+	titleListIcon = gfx.Icon{ViewBox: 24, Stroke: 2.2, Cap: gfx.CapButt, Join: gfx.JoinMiter, Commands: []gfx.PathCommand{
+		gfx.MoveTo(4, 6), gfx.LineTo(6, 6), gfx.MoveTo(9, 6), gfx.LineTo(20, 6),
+		gfx.MoveTo(4, 12), gfx.LineTo(6, 12), gfx.MoveTo(9, 12), gfx.LineTo(20, 12),
+		gfx.MoveTo(4, 18), gfx.LineTo(6, 18), gfx.MoveTo(9, 18), gfx.LineTo(20, 18),
+	}}
 	titlePlusIcon = gfx.Icon{ViewBox: 24, Stroke: 2.3, Cap: gfx.CapButt, Join: gfx.JoinMiter, Commands: []gfx.PathCommand{
 		gfx.MoveTo(12, 5), gfx.LineTo(12, 19),
 		gfx.MoveTo(5, 12), gfx.LineTo(19, 12),
@@ -294,6 +299,45 @@ func (m *model) titlebar() {
 		}
 
 		newActive := m.NewIssue != nil && m.NewIssue.Open && !m.updates.modalOpen && !m.updates.settingsOpen
+		listActive := false
+		if !newActive && !m.IsSearchActive() && !m.updates.modalOpen && !m.updates.settingsOpen {
+			if at := m.ActiveTab(); at != nil && at.Kind == workbench.TabIssueList {
+				listActive = true
+			}
+		}
+		listBg := theme.Faint
+		listHover := theme.Hover
+		listInk := theme.InkMuted
+		if listActive {
+			listBg = theme.Blue
+			listHover = theme.BlueHover
+			listInk = theme.Accent
+		}
+		listBtn := components.IconButton(components.IconButtonSpec{
+			Label:     "问题列表",
+			Icon:      titleListIcon,
+			Size:      28,
+			IconSize:  16,
+			Bg:        listBg,
+			HoverBg:   listHover,
+			PressBg:   theme.Press,
+			Ink:       listInk,
+			Tooltip:   "问题列表",
+			SkipFocus: true,
+		})
+		if listBtn.Clicked() {
+			m.updates.modalOpen = false
+			m.updates.settingsOpen = false
+			if m.NewIssue != nil && !m.NewIssue.Submitting {
+				m.CloseNewIssue()
+			}
+			cur := m.currentNavEntry()
+			if cur.Key != "" {
+				m.RecordNav(cur)
+			}
+			m.OpenDefaultIssueList()
+		}
+
 		newBg := theme.Faint
 		newHover := theme.Hover
 		newInk := theme.InkMuted
@@ -446,6 +490,7 @@ func (m *model) titlebar() {
 			m.setDarkMode(!m.darkMode, true)
 		}
 
+		githubURL := "https://github.com/pen-huo-long/reddesk"
 		githubBtn := components.IconButton(components.IconButtonSpec{
 			Label:     "GitHub",
 			Icon:      titleGitHubIcon,
@@ -455,12 +500,19 @@ func (m *model) titlebar() {
 			HoverBg:   theme.Hover,
 			PressBg:   theme.Press,
 			Ink:       theme.InkMuted,
-			Tooltip:   "RedDesk GitHub 主页",
+			Tooltip:   "RedDesk GitHub 主页（右键复制链接）",
 			SkipFocus: true,
 		})
 		if githubBtn.Clicked() {
-			m.openExternal("https://github.com/pen-huo-long/reddesk")
+			m.openExternal(githubURL)
 		}
+		v.ContextMenu(githubBtn, func(menu *v.MenuItems) {
+			if menu.Item("复制链接").Clicked() {
+				if v.SetClipboardText(githubURL) == nil {
+					m.Message = "已复制链接"
+				}
+			}
+		})
 
 		bm, hasAvatar := m.currentAvatarBitmap()
 		avatar := components.Hoverable(
@@ -519,12 +571,25 @@ func (m *model) titlebar() {
 					if target, tok := linkrouter.ParseTargetURL(raw, c.Base()); tok {
 						candidate = target
 					}
-					parsed, pok := c.ParseLink(candidate)
-					if !pok {
-						m.quickJumpErr = "请输入任务号（如 #12345）或 Redmine 工单/Wiki 链接"
+					if parsed, pok := c.ParseLink(candidate); pok {
+						row = parsed
+					} else if spec, sok := c.ParseIssueListLink(candidate); sok {
+						m.quickJumpErr = ""
+						m.quickJumpText = ""
+						m.quickJumpOpen = false
+						m.quickJumpFocusFrames = 0
+						m.quickJumpLeaveAt = 0
+						m.updates.modalOpen = false
+						m.updates.settingsOpen = false
+						if m.NewIssue != nil && !m.NewIssue.Submitting {
+							m.CloseNewIssue()
+						}
+						m.navigateToIssueList(spec, raw, true)
+						return
+					} else {
+						m.quickJumpErr = "请输入任务号（如 #12345）或 Redmine 工单/列表/Wiki 链接"
 						return
 					}
-					row = parsed
 				} else {
 					m.quickJumpErr = "请输入任务号，如 12345 或 #12345"
 					return

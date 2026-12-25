@@ -208,6 +208,10 @@ func (m *model) activateLinkWithState(state *tabViewState, dest string) {
 			m.navigateToRow(row, true)
 			return
 		}
+		if spec, ok := c.ParseIssueListLink(dest); ok {
+			m.navigateToIssueList(spec, dest, true)
+			return
+		}
 	}
 	m.openExternal(dest)
 }

@@ -131,6 +131,32 @@ func (*stub) ParseLink(raw string) (r.Row, bool) {
 	return r.Row{}, false
 }
 
+func (*stub) ParseIssueListLink(raw string) (r.IssueListSpec, bool) {
+	if strings.Contains(raw, "/issues?") || strings.HasSuffix(raw, "/issues") {
+		return r.DefaultIssueListSpec(""), true
+	}
+	return r.IssueListSpec{}, false
+}
+
+func (*stub) IssueList(_ context.Context, _ r.IssueListSpec, off, _ int) (r.Page, error) {
+	return r.Page{
+		Rows:  []r.Row{{ID: 8042, Title: "工单 8042", State: "处理中", Kind: "Task"}},
+		Total: 1,
+		Next:  off + 1,
+	}, nil
+}
+
+func (*stub) FetchIssueListMeta(_ context.Context, slug string) (r.IssueListMeta, error) {
+	return r.IssueListMeta{
+		ProjectSlug: slug,
+		Filters:     map[string]r.FilterDef{},
+	}, nil
+}
+
+func (*stub) FetchFilterValues(_ context.Context, _, _ string) ([]r.FilterOption, error) {
+	return nil, nil
+}
+
 func (*stub) UploadAttachment(_ context.Context, filename string, _ []byte) (r.UploadToken, error) {
 	return r.UploadToken{Token: "tok-" + filename, Filename: filename, ContentType: "text/plain"}, nil
 }

@@ -27,6 +27,9 @@ func (t *task) begin(parent context.Context) (context.Context, uint64) {
 
 type reader interface {
 	Search(context.Context, r.Query, int) (r.Page, error)
+	IssueList(context.Context, r.IssueListSpec, int, int) (r.Page, error)
+	FetchIssueListMeta(context.Context, string) (r.IssueListMeta, error)
+	FetchFilterValues(context.Context, string, string) ([]r.FilterOption, error)
 	Issue(context.Context, int) (r.Issue, error)
 	Wiki(context.Context, r.Row) (r.Wiki, error)
 	ProjectOptions(context.Context, int) r.ProjectCatalog
@@ -37,6 +40,7 @@ type reader interface {
 	UserAvatar(context.Context, int, string) ([]byte, error)
 	TimeEntries(context.Context, string, string) ([]r.TimeEntry, error)
 	ParseLink(string) (r.Row, bool)
+	ParseIssueListLink(string) (r.IssueListSpec, bool)
 	UploadAttachment(context.Context, string, []byte) (r.UploadToken, error)
 	AddComment(context.Context, int, string, bool, []r.UploadToken) error
 	UpdateJournal(context.Context, r.JournalRevision, string) error

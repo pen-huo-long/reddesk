@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/vivaui/viva/app"
@@ -128,10 +129,41 @@ type tabViewState struct {
 	gitlabRelInitID        int
 	mrsOpen                bool
 	testsOpen              bool
+	listFilterInited       bool
+	listFilterOpen         bool
+	listAddFilterOpen      bool
+	listAddFilterSearch    string
+	listValuePickField     string
+	listValuePickOpen      bool
+	listValuePickSearch    string
+	listProjectPickOpen    bool
+	listProjectPickSearch  string
+	listScrollY            map[string]float32
+	listPendingY           map[string]float32
+	listState              v.ListState
+	listVer                uint64
+	listLocal              string
+}
+
+type windowFocusState struct {
+	seq       atomic.Uint64
+	active    atomic.Bool
+	minimized atomic.Bool
+}
+
+func newWindowFocusState() *windowFocusState {
+	fs := &windowFocusState{}
+	fs.active.Store(true)
+	return fs
+}
+
+func (fs *windowFocusState) isForeground() bool {
+	return fs != nil && fs.active.Load() && !fs.minimized.Load()
 }
 
 type model struct {
 	*workbench.Model
+	focusState            *windowFocusState
 	updates               *updates
 	restore, auto         bool
 	strip                 *tabStrip
@@ -304,6 +336,7 @@ func buildConfig(ctx context.Context, base, key string, fixture *r.Client, gl ..
 	}
 	m := &model{
 		Model:              wb,
+		focusState:         newWindowFocusState(),
 		auto:               key != "" || fixture != nil,
 		strip:              newTabStrip(),
 		quickJumpCtrl:      newQuickJumpTrigger(),
@@ -430,15 +463,18 @@ func buildConfig(ctx context.Context, base, key string, fixture *r.Client, gl ..
 			closeWin()
 		},
 		OnActivate: func() {
+			m.focusState.active.Store(true)
 			m.SetWindowActive(true)
 		},
 		OnDeactivate: func() gfx.EventResult {
 			m.editorResizeID = ""
 			m.editorResizeAuto = false
+			m.focusState.active.Store(false)
 			m.SetWindowActive(false)
 			return gfx.EventResult{}
 		},
 		OnMinimize: func(minimized bool) {
+			m.focusState.minimized.Store(minimized)
 			m.SetWindowMinimized(minimized)
 		},
 		OnClosed: func() {

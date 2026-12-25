@@ -53,6 +53,11 @@ type Model struct {
 	ProjectCategories               map[int]map[int]string
 	fetchedMetaTrackers             map[string]bool
 	fetchedMetaIssues               map[int]bool
+	IssueListMetas                  map[string]r.IssueListMeta
+	issueListMetaLoading            map[string]bool
+	issueListMetaTasks              map[string]*task
+	filterValLoading                map[string]bool
+	listTabSeq                      uint64
 	checklistBusy                   map[int]bool
 	RelationDrafts                  map[int]*RelationDraft
 	file                            store.File
@@ -109,38 +114,42 @@ type postFunc = func(func()) bool
 
 func New(ctx context.Context, post func(func()) bool, base, key string, fixture *r.Client) *Model {
 	return &Model{
-		ctx:                 ctx,
-		post:                post,
-		Base:                base,
-		Key:                 key,
-		fixture:             fixture,
-		WidgetStates:        make(map[string]*WidgetData),
-		SearchSnapshots:     make(map[string]SearchSnapshot),
-		CommentDrafts:       make(map[int]*CommentDraft),
-		EditDrafts:          make(map[int]*IssueEditDraft),
-		WikiDrafts:          make(map[string]*WikiEditDraft),
-		TimeDrafts:          make(map[int]*TimeEntryDraft),
-		TrackerFields:       make(map[string][]r.Ref),
-		TrackerSchemas:      make(map[string]r.IssuePageMeta),
-		IssueSchemas:        make(map[int]r.IssuePageMeta),
-		IssueRefs:           make(map[int]r.IssueBrief),
-		issueRefMissing:     make(map[int]bool),
-		issueRefLoading:     make(map[int]bool),
-		issueRefPending:     make(map[int]bool),
-		Users:               make(map[int]string),
-		UserLogins:          make(map[string]string),
-		loadedProjUsers:     make(map[int]bool),
-		userLoading:         make(map[int]bool),
-		userMissing:         make(map[int]bool),
-		userLoginLoaded:     make(map[int]bool),
-		ProjectAllVersions:  make(map[int]map[int]string),
-		ProjectCategories:   make(map[int]map[int]string),
-		fetchedMetaTrackers: make(map[string]bool),
-		fetchedMetaIssues:   make(map[int]bool),
-		checklistBusy:       make(map[int]bool),
-		RelationDrafts:      make(map[int]*RelationDraft),
-		gitlabListerCache:   make(map[int]*GitLabListerCache),
-		windowActive:        true,
+		ctx:                  ctx,
+		post:                 post,
+		Base:                 base,
+		Key:                  key,
+		fixture:              fixture,
+		WidgetStates:         make(map[string]*WidgetData),
+		SearchSnapshots:      make(map[string]SearchSnapshot),
+		CommentDrafts:        make(map[int]*CommentDraft),
+		EditDrafts:           make(map[int]*IssueEditDraft),
+		WikiDrafts:           make(map[string]*WikiEditDraft),
+		TimeDrafts:           make(map[int]*TimeEntryDraft),
+		TrackerFields:        make(map[string][]r.Ref),
+		TrackerSchemas:       make(map[string]r.IssuePageMeta),
+		IssueSchemas:         make(map[int]r.IssuePageMeta),
+		IssueRefs:            make(map[int]r.IssueBrief),
+		issueRefMissing:      make(map[int]bool),
+		issueRefLoading:      make(map[int]bool),
+		issueRefPending:      make(map[int]bool),
+		Users:                make(map[int]string),
+		UserLogins:           make(map[string]string),
+		loadedProjUsers:      make(map[int]bool),
+		userLoading:          make(map[int]bool),
+		userMissing:          make(map[int]bool),
+		userLoginLoaded:      make(map[int]bool),
+		ProjectAllVersions:   make(map[int]map[int]string),
+		ProjectCategories:    make(map[int]map[int]string),
+		fetchedMetaTrackers:  make(map[string]bool),
+		fetchedMetaIssues:    make(map[int]bool),
+		IssueListMetas:       make(map[string]r.IssueListMeta),
+		issueListMetaLoading: make(map[string]bool),
+		issueListMetaTasks:   make(map[string]*task),
+		filterValLoading:     make(map[string]bool),
+		checklistBusy:        make(map[int]bool),
+		RelationDrafts:       make(map[int]*RelationDraft),
+		gitlabListerCache:    make(map[int]*GitLabListerCache),
+		windowActive:         true,
 	}
 }
 
@@ -171,50 +180,57 @@ func (m *Model) Disconnect(msg string) {
 	for _, ws := range m.WidgetStates {
 		ws.task.stop()
 	}
+	for _, mt := range m.issueListMetaTasks {
+		mt.stop()
+	}
 	// Keep generation counters so even a late result for the same account is rejected.
 	*m = Model{
-		ctx:                 m.ctx,
-		post:                m.post,
-		Base:                m.Base,
-		Err:                 msg,
-		fixture:             m.fixture,
-		gitlabFixture:       m.gitlabFixture,
-		gitlabFixtureCfg:    m.gitlabFixtureCfg,
-		connect:             m.connect,
-		projectOpt:          m.projectOpt,
-		trackerOpt:          m.trackerOpt,
-		timeEditLookup:      m.timeEditLookup,
-		gitlabTestTask:      m.gitlabTestTask,
-		gitlabListerTask:    m.gitlabListerTask,
-		WidgetStates:        make(map[string]*WidgetData),
-		SearchSnapshots:     make(map[string]SearchSnapshot),
-		CommentDrafts:       make(map[int]*CommentDraft),
-		EditDrafts:          make(map[int]*IssueEditDraft),
-		WikiDrafts:          make(map[string]*WikiEditDraft),
-		TimeDrafts:          make(map[int]*TimeEntryDraft),
-		TrackerFields:       make(map[string][]r.Ref),
-		TrackerSchemas:      make(map[string]r.IssuePageMeta),
-		IssueSchemas:        make(map[int]r.IssuePageMeta),
-		IssueRefs:           make(map[int]r.IssueBrief),
-		issueRefMissing:     make(map[int]bool),
-		issueRefLoading:     make(map[int]bool),
-		issueRefPending:     make(map[int]bool),
-		Users:               make(map[int]string),
-		UserLogins:          make(map[string]string),
-		loadedProjUsers:     make(map[int]bool),
-		userLoading:         make(map[int]bool),
-		userMissing:         make(map[int]bool),
-		userLoginLoaded:     make(map[int]bool),
-		ProjectAllVersions:  make(map[int]map[int]string),
-		ProjectCategories:   make(map[int]map[int]string),
-		fetchedMetaTrackers: make(map[string]bool),
-		fetchedMetaIssues:   make(map[int]bool),
-		checklistBusy:       make(map[int]bool),
-		RelationDrafts:      make(map[int]*RelationDraft),
-		gitlabListerCache:   make(map[int]*GitLabListerCache),
-		autoRefreshInterval: m.autoRefreshInterval,
-		windowActive:        m.windowActive,
-		windowMinimized:     m.windowMinimized,
+		ctx:                  m.ctx,
+		post:                 m.post,
+		Base:                 m.Base,
+		Err:                  msg,
+		fixture:              m.fixture,
+		gitlabFixture:        m.gitlabFixture,
+		gitlabFixtureCfg:     m.gitlabFixtureCfg,
+		connect:              m.connect,
+		projectOpt:           m.projectOpt,
+		trackerOpt:           m.trackerOpt,
+		timeEditLookup:       m.timeEditLookup,
+		gitlabTestTask:       m.gitlabTestTask,
+		gitlabListerTask:     m.gitlabListerTask,
+		WidgetStates:         make(map[string]*WidgetData),
+		SearchSnapshots:      make(map[string]SearchSnapshot),
+		CommentDrafts:        make(map[int]*CommentDraft),
+		EditDrafts:           make(map[int]*IssueEditDraft),
+		WikiDrafts:           make(map[string]*WikiEditDraft),
+		TimeDrafts:           make(map[int]*TimeEntryDraft),
+		TrackerFields:        make(map[string][]r.Ref),
+		TrackerSchemas:       make(map[string]r.IssuePageMeta),
+		IssueSchemas:         make(map[int]r.IssuePageMeta),
+		IssueRefs:            make(map[int]r.IssueBrief),
+		issueRefMissing:      make(map[int]bool),
+		issueRefLoading:      make(map[int]bool),
+		issueRefPending:      make(map[int]bool),
+		Users:                make(map[int]string),
+		UserLogins:           make(map[string]string),
+		loadedProjUsers:      make(map[int]bool),
+		userLoading:          make(map[int]bool),
+		userMissing:          make(map[int]bool),
+		userLoginLoaded:      make(map[int]bool),
+		ProjectAllVersions:   make(map[int]map[int]string),
+		ProjectCategories:    make(map[int]map[int]string),
+		fetchedMetaTrackers:  make(map[string]bool),
+		fetchedMetaIssues:    make(map[int]bool),
+		IssueListMetas:       make(map[string]r.IssueListMeta),
+		issueListMetaLoading: make(map[string]bool),
+		issueListMetaTasks:   make(map[string]*task),
+		filterValLoading:     make(map[string]bool),
+		checklistBusy:        make(map[int]bool),
+		RelationDrafts:       make(map[int]*RelationDraft),
+		gitlabListerCache:    make(map[int]*GitLabListerCache),
+		autoRefreshInterval:  m.autoRefreshInterval,
+		windowActive:         m.windowActive,
+		windowMinimized:      m.windowMinimized,
 	}
 }
 
@@ -270,6 +286,11 @@ func (m *Model) SaveTabsForUpdate() error {
 			}
 			st.Kind = "wiki"
 			st.Row = t.Row
+		case TabIssueList:
+			spec := t.ListSpec.Clone()
+			st.Kind = "issue_list"
+			st.ListSpec = &spec
+			st.ListSourceURL = t.ListSourceURL
 		default:
 			continue
 		}
@@ -295,6 +316,13 @@ func (m *Model) restoreUpdateTabs(base string, userID int) {
 		case "wiki":
 			if st.Row.Project != "" && st.Row.Wiki != "" {
 				t := m.OpenRow(st.Row, false)
+				if t != nil {
+					t.Pinned = st.Pinned
+				}
+			}
+		case "issue_list":
+			if st.ListSpec != nil {
+				t := m.OpenIssueList(*st.ListSpec, st.ListSourceURL, false)
 				if t != nil {
 					t.Pinned = st.Pinned
 				}

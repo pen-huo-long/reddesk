@@ -53,6 +53,11 @@ func (m *Model) SetWindowActive(active bool) {
 	}
 }
 
+// WindowActive reports whether the top-level window is focused and not minimized.
+func (m *Model) WindowActive() bool {
+	return m.windowActive && !m.windowMinimized
+}
+
 // SetWindowMinimized pauses background polling while the window is minimized.
 func (m *Model) SetWindowMinimized(minimized bool) {
 	prev := m.windowMinimized

@@ -13,11 +13,13 @@ import (
 
 // SavedTab 为更新重启时的一次性标签页快照（不含实例地址或凭据）。
 type SavedTab struct {
-	Key    string      `json:"key"`
-	Kind   string      `json:"kind"` // "dashboard" | "issue" | "wiki"
-	Title  string      `json:"title,omitempty"`
-	Row    redmine.Row `json:"row,omitempty"`
-	Pinned bool        `json:"pinned,omitempty"`
+	Key           string                 `json:"key"`
+	Kind          string                 `json:"kind"` // "dashboard" | "issue" | "wiki" | "issue_list"
+	Title         string                 `json:"title,omitempty"`
+	Row           redmine.Row            `json:"row,omitempty"`
+	Pinned        bool                   `json:"pinned,omitempty"`
+	ListSpec      *redmine.IssueListSpec `json:"list_spec,omitempty"`
+	ListSourceURL string                 `json:"list_source_url,omitempty"`
 }
 
 // RestoredTabs 记录更新重启前的账号哈希、当前激活项与打开的标签页列表。

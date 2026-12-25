@@ -172,6 +172,9 @@ func (m *model) page() {
 			case workbench.TabDashboard:
 				m.lastContentKey = workbench.DashboardKey
 				m.dashboardView()
+			case workbench.TabIssueList:
+				m.lastContentKey = t.Key
+				m.issueListView(t)
 			default:
 				m.contentView(t)
 			}
@@ -201,6 +204,7 @@ func (m *model) resetUIOnDisconnect() {
 	}
 	*m = model{
 		Model:                 m.Model,
+		focusState:            m.focusState,
 		updates:               m.updates,
 		strip:                 m.strip,
 		quickJumpCtrl:         m.quickJumpCtrl,

@@ -3,6 +3,7 @@ package ui
 import (
 	"os"
 	"strings"
+	"time"
 
 	v "github.com/vivaui/viva/ui"
 
@@ -11,15 +12,46 @@ import (
 	"reddesk/internal/ui/theme"
 )
 
+func (m *model) bringWindowToFront() {
+	win := m.win
+	if win == nil {
+		return
+	}
+	win.Show()
+	fs := m.focusState
+	if fs == nil {
+		fs = newWindowFocusState()
+		m.focusState = fs
+	}
+	seq := fs.seq.Add(1)
+	go func() {
+		raised := raiseCurrentProcessWindow()
+		pulseTop := func() {
+			if win.SetAlwaysOnTop(true) == nil {
+				time.Sleep(120 * time.Millisecond)
+				if fs.seq.Load() == seq {
+					_ = win.SetAlwaysOnTop(false)
+				}
+			}
+			_ = win.RequestAttention()
+		}
+		if !raised {
+			pulseTop()
+			return
+		}
+		time.Sleep(150 * time.Millisecond)
+		if fs.seq.Load() == seq && !fs.isForeground() {
+			pulseTop()
+		}
+	}()
+}
+
 func (m *model) handleExternalURL(raw string) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return
 	}
-	if m.win != nil {
-		m.win.Show()
-		_ = m.win.RequestAttention()
-	}
+	m.bringWindowToFront()
 	if m.updates != nil && !m.updates.installing {
 		m.updates.modalOpen = false
 		m.updates.settingsOpen = false
@@ -39,6 +71,13 @@ func (m *model) handleExternalURL(raw string) {
 	}
 	row, ok := c.ParseLink(target)
 	if !ok {
+		if spec, sok := c.ParseIssueListLink(target); sok {
+			if m.NewIssue != nil && !m.NewIssue.Submitting {
+				m.CloseNewIssue()
+			}
+			m.navigateToIssueList(spec, raw, true)
+			return
+		}
 		m.Message = "该链接不属于当前 Redmine 实例或暂不支持在应用内打开"
 		if !strings.HasPrefix(strings.ToLower(raw), "reddesk://") {
 			m.openExternal(raw)
@@ -196,7 +235,7 @@ func (m *model) linkRouterSettingsView() {
 		}
 
 		v.Divider()
-		v.Wrap("工作原理：启用后会在当前用户目录注册轻量分流器（仅拦截当前 Redmine 实例的 /issues/:id 和 /projects/:slug/wiki/:page 以及 reddesk:// 链接）。非 Redmine 链接及管理页不会启动主窗口，直接毫秒级转发给所选回退浏览器。随时可在此一键关闭并还原。").FontSize(12).Muted().FillWidth()
-		v.Wrap("提示：不启用系统接管时，也可以直接在顶部「搜索 / 快速跳转」输入框中粘贴 Redmine 工单或 Wiki 链接回车打开。").FontSize(12).Muted().FillWidth()
+		v.Wrap("工作原理：启用后会在当前用户目录注册轻量分流器（仅拦截当前 Redmine 实例的 /issues/:id、/issues?...、/projects/:slug/issues?... 和 /projects/:slug/wiki/:page 以及 reddesk:// 链接）。非 Redmine 链接及管理页不会启动主窗口，直接毫秒级转发给所选回退浏览器。随时可在此一键关闭并还原。").FontSize(12).Muted().FillWidth()
+		v.Wrap("提示：不启用系统接管时，也可以直接在顶部「搜索 / 快速跳转」输入框中粘贴 Redmine 工单、列表或 Wiki 链接回车打开。").FontSize(12).Muted().FillWidth()
 	})
 }
