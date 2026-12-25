@@ -278,7 +278,7 @@ func (m *model) richWithHeadings(state *tabViewState, id, src string, ctx richCo
 				hBox = hBox.Background(theme.Blue).Border(1, theme.Accent).Radius(6).PadX(8).PadY(4)
 			}
 			if hdAnchor != "" {
-				hBox = hBox.PadRight(22).DrawOver(func(d *v.DrawContext) { m.paintAnchor(d, state.read.docs[segID], hdAnchor) })
+				hBox = hBox.PadRight(22).DrawOver(func(d *v.DrawContext) { m.paintAnchor(d, state, state.read.docs[segID], hdIdx, hdAnchor) })
 			}
 			hBox.Children(func() {
 				m.richBlock(state, segID, seg.text, ctx, attachments, 15, 23)

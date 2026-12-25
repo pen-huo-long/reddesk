@@ -108,15 +108,6 @@ func (m *model) issueListView(t *workbench.Tab) {
 			}
 		})
 
-		if m.Message != "" {
-			components.Row(func() {
-				v.Wrap(m.Message).Grow(1).Color(theme.Accent)
-				if components.Hand(v.Button("×").Ghost()).Clicked() {
-					m.Message = ""
-				}
-			})
-		}
-
 		// 2. 可折叠过滤器面板
 		m.issueListFilterPanel(t, st, meta)
 

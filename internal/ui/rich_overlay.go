@@ -547,7 +547,12 @@ func paintImageCursorHits(d *v.DrawContext, doc *richDocument) {
 		}
 		return false
 	}
-	// 用独立且与控件 ID 无冲突的范围为非链接图片覆写默认箭头光标
+	// 用归属于当前页面作用域且与控件 ID 无冲突的范围为非链接图片覆写默认箭头光标，
+	// 避免 Scope==0 导致 Page.owns(target) 为 false 而吞掉 M4/M5 侧键快捷键。
+	scope := doc.controlID.Scope()
+	if scope == 0 && d.Node != nil {
+		scope = d.Node.ID.Scope()
+	}
 	baseID := doc.imgHitSeed
 	for idx, img := range imgs {
 		b := img.Bounds
@@ -560,7 +565,7 @@ func paintImageCursorHits(d *v.DrawContext, doc *richDocument) {
 		if overlapsLink(b) {
 			continue
 		}
-		hitID := gfx.Item(int(0x60000000 | ((baseID*64 + uint64(idx)) & 0x0fffffff)))
+		hitID := scope.At(int(0x60000000 | ((baseID*64 + uint64(idx)) & 0x0fffffff)))
 		d.Canvas.HitWithOptions(hitID, b, "", gfx.HitOptions{
 			Role:      gfx.RoleGroup,
 			Cursor:    gfx.PointerCursorDefault,

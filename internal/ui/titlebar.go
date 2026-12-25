@@ -509,7 +509,7 @@ func (m *model) titlebar() {
 		v.ContextMenu(githubBtn, func(menu *v.MenuItems) {
 			if menu.Item("复制链接").Clicked() {
 				if v.SetClipboardText(githubURL) == nil {
-					m.Message = "已复制链接"
+					m.showToast("已复制链接")
 				}
 			}
 		})

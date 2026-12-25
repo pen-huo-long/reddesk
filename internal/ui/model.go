@@ -143,6 +143,9 @@ type tabViewState struct {
 	listState              v.ListState
 	listVer                uint64
 	listLocal              string
+	anchorMenuOpen         bool
+	anchorMenuAt           gfx.Rect
+	anchorMenuFrag         string
 }
 
 type windowFocusState struct {
@@ -231,7 +234,8 @@ type model struct {
 	multiAssigneeModal    multiAssigneeModalState
 	msgLastText           string
 	msgShownAt            time.Duration
-	msgShownPage          string
+	msgSeq                uint64
+	msgShownSeq           uint64
 	winState              store.WindowState
 	persistWindow         bool
 	win                   *app.Window

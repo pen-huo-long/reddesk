@@ -1303,9 +1303,11 @@ func TestEditIssueConflictAndTimeEntry(t *testing.T) {
 	expect("已登记工时 1.5 h")
 	click("我的工作台")
 	expect("8.5 h")
+	expect("已登记工时 1.5 h")
+	click("关闭提示")
 	for _, tx := range w.Snapshot().Texts {
 		if tx.Value == "已登记工时 1.5 h" {
-			t.Fatal("time entry message banner should auto-clear on page switch")
+			t.Fatal("toast should disappear after clicking 关闭提示")
 		}
 	}
 }

@@ -44,6 +44,14 @@ var (
 		gfx.MoveTo(12, 19), gfx.LineTo(12, 5),
 		gfx.MoveTo(5, 12), gfx.LineTo(12, 5), gfx.LineTo(19, 12),
 	}}
+	detailLinkIcon = gfx.Icon{ViewBox: 24, Stroke: 2.0, Cap: gfx.CapRound, Join: gfx.JoinRound, Commands: []gfx.PathCommand{
+		gfx.MoveTo(10, 13), gfx.CubicTo(11.3, 14.3, 13.5, 14.3, 14.8, 13),
+		gfx.LineTo(18.3, 9.5), gfx.CubicTo(19.6, 8.2, 19.6, 6.0, 18.3, 4.7),
+		gfx.CubicTo(17.0, 3.4, 14.8, 3.4, 13.5, 4.7), gfx.LineTo(11.8, 6.4),
+		gfx.MoveTo(14, 11), gfx.CubicTo(12.7, 9.7, 10.5, 9.7, 9.2, 11),
+		gfx.LineTo(5.7, 14.5), gfx.CubicTo(4.4, 15.8, 4.4, 18.0, 5.7, 19.3),
+		gfx.CubicTo(7.0, 20.6, 9.2, 20.6, 10.5, 19.3), gfx.LineTo(12.2, 17.6),
+	}}
 )
 
 func detailIconAction(icon gfx.Icon, label string, disabled bool) v.Box {
@@ -86,7 +94,7 @@ func (m *model) externalLinkIconAction(target string, onBeforeOpen func()) {
 	v.ContextMenu(btn, func(menu *v.MenuItems) {
 		if menu.Item("复制链接").Clicked() {
 			if v.SetClipboardText(target) == nil {
-				m.Message = "已复制链接"
+				m.showToast("已复制链接")
 			}
 		}
 	})
@@ -348,14 +356,6 @@ func (m *model) contentView(tab *workbench.Tab) {
 			}
 			v.Checkbox(&state.raw, "原文")
 		})
-		if m.Message != "" {
-			components.Row(func() {
-				v.Wrap(m.Message).Grow(1).Color(theme.Accent)
-				if components.Hand(v.Button("×").Ghost()).Clicked() {
-					m.Message = ""
-				}
-			})
-		}
 		if tab.Loading {
 			components.Small("正在读取详情…")
 			return
@@ -896,4 +896,11 @@ func (m *model) contentView(tab *workbench.Tab) {
 			m.renderBackToTopButton(scroll, state, "统一")
 		})
 	})
+	if state.anchorMenuOpen && state.anchorMenuFrag != "" {
+		v.MenuAt(&state.anchorMenuOpen, state.anchorMenuAt, func(menu *v.MenuItems) {
+			if menu.Item("复制链接").Clicked() {
+				m.copyDetailLink(state.anchorMenuFrag)
+			}
+		})
+	}
 }

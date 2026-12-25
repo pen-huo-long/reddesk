@@ -114,7 +114,7 @@ func (m *model) historyRows(scroll v.Box, state *tabViewState, x *r.Issue, rctx 
 			components.Row(func() {
 				v.Wrap(row.label).Bold().Color(theme.Accent).Basis(0).Grow(1)
 				if row.hasNote {
-					if detailIconActionTip(glCopyIcon, fmt.Sprintf("复制评论链接 %d", row.id), "复制链接", false).Clicked() {
+					if detailIconActionTip(detailLinkIcon, fmt.Sprintf("复制评论链接 %d", row.id), "复制链接", false).Clicked() {
 						m.copyDetailLink(fmt.Sprintf("note-%d", row.noteNum))
 					}
 					if detailIconActionTip(quoteIcon, fmt.Sprintf("引用评论 %d", row.id), "引用", false).Clicked() {

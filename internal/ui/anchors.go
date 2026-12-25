@@ -86,17 +86,21 @@ func (m *model) copyDetailLink(fragment string) {
 	}
 	u.Fragment = fragment
 	if v.SetClipboardText(u.String()) != nil {
-		m.Message = "复制链接失败"
+		m.showToast("复制链接失败")
 		return
 	}
-	m.Message = "链接已复制"
+	m.showToast("已复制链接")
 }
 
 // Use the final typeset caret so the marker follows wrapped or styled titles
 // without changing layout or intercepting selection on the heading itself.
-func (m *model) paintAnchor(d *v.DrawContext, doc *richDocument, anchor string) {
+func (m *model) paintAnchor(d *v.DrawContext, state *tabViewState, doc *richDocument, hdIdx int, anchor string) {
 	page := v.CurrentPage()
-	if doc == nil || page == nil || !page.GetPointerIn() || !pointInRectPad(page.GetPointer(), d.Rect, 0) {
+	if doc == nil || page == nil {
+		return
+	}
+	menuActive := state != nil && state.anchorMenuOpen && state.anchorMenuFrag == anchor
+	if !menuActive && (!page.GetPointerIn() || !pointInRectPad(page.GetPointer(), d.Rect, 0)) {
 		return
 	}
 	end, ok := doc.CaretAt(doc.TextLen())
@@ -104,14 +108,28 @@ func (m *model) paintAnchor(d *v.DrawContext, doc *richDocument, anchor string) 
 		return
 	}
 	b := gfx.Rect{X: min(end.X+2, d.Rect.X+d.Rect.Width-22), Y: end.Y, Width: 22, Height: end.Height}
-	id := gfx.Item(0x50000000 + int(doc.imgHitSeed&0xfffffff))
+	scope := doc.controlID.Scope()
+	if scope == 0 && d.Node != nil {
+		scope = d.Node.ID.Scope()
+	}
+	id := scope.At(0x50000000 + int(doc.imgHitSeed&0xfffffff))
 	ink := theme.InkMuted
-	if pointInRectPad(page.GetPointer(), b, 0) {
+	if menuActive || (page.GetPointerIn() && pointInRectPad(page.GetPointer(), b, 0)) {
 		ink = theme.Text
 	}
 	d.Canvas.LabelCenter("¶", b, gfx.TextStyle{Size: 18, Color: ink})
-	d.Canvas.HitWithOptions(id, b, "复制标题链接 "+anchor, gfx.HitOptions{Role: gfx.RoleButton, SkipFocus: true})
-	if d.Canvas.Clicked(id) {
-		m.copyDetailLink(anchor)
+	d.Canvas.HitWithOptions(id, b, "标题链接 "+anchor, gfx.HitOptions{Role: gfx.RoleButton, SkipFocus: true})
+	d.Canvas.HoverHint(0, b, "跳转至标题（右键复制链接）", id)
+	if ev, hit := d.Canvas.PointerOn(id); hit && ev.Kind == gfx.PointerDown && ev.Button == gfx.PointerButtonSecondary {
+		if state != nil {
+			state.anchorMenuOpen = true
+			state.anchorMenuAt = gfx.Rect{X: ev.X, Y: ev.Y, Width: 1, Height: 1}
+			state.anchorMenuFrag = anchor
+		}
+		d.Canvas.Consume()
+		return
+	}
+	if d.Canvas.Clicked(id) && state != nil && hdIdx >= 0 {
+		state.jumpHeading(hdIdx)
 	}
 }

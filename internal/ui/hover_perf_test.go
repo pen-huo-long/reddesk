@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
 	v "github.com/vivaui/viva/ui"
 
@@ -453,7 +454,7 @@ func TestWeekTimeExpandedHoverPerformance(t *testing.T) {
 }
 
 func TestRightTOCPlacementAndJump(t *testing.T) {
-	w := openMockWindow(t)
+	m, w := openMockModelWindow(t)
 	check := func(err error) {
 		t.Helper()
 		if err != nil {
@@ -492,7 +493,7 @@ func TestRightTOCPlacementAndJump(t *testing.T) {
 		t.Fatalf("expected right TOC placed to the right of body content: bodyX=%v tocBounds=%+v", bodyX, tocHit.Bounds)
 	}
 
-	const marker = "复制标题链接 检查步骤"
+	const marker = "标题链接 检查步骤"
 	check(w.Move(bodyX+180, bodyY))
 	check(w.Frame())
 	hit, err := w.Locate(marker)
@@ -502,7 +503,22 @@ func TestRightTOCPlacementAndJump(t *testing.T) {
 	}
 	check(w.Move(hit.Bounds.X+10, hit.Bounds.Y+8))
 	check(w.Frame())
+	// 左键点击跳转并高亮标题
 	check(w.ClickLabel(marker))
+	check(w.Frame())
+	if st := m.viewState(m.ActiveTab().Key); st.highlightHeadingIdx < 0 {
+		t.Fatal("expected left-click on heading anchor to jump and highlight heading")
+	}
+	// 右键点击弹出「复制链接」菜单并复制到剪贴板，显示顶部悬浮提示
+	check(w.Move(hit.Bounds.X+10, hit.Bounds.Y+8))
+	check(w.Frame())
+	hit, err = w.Locate(marker)
+	check(err)
+	check(w.Driver().ClickButton(hit.Bounds.X+hit.Bounds.Width/2, hit.Bounds.Y+hit.Bounds.Height/2, gfx.PointerButtonSecondary))
+	check(w.Frame())
+	expect("复制链接")
+	check(w.ClickLabel("复制链接"))
+	expect("已复制链接")
 	if !strings.HasSuffix(w.Driver().Clipboard(), "#%E6%A3%80%E6%9F%A5%E6%AD%A5%E9%AA%A4") {
 		t.Fatalf("heading link: %q", w.Driver().Clipboard())
 	}
@@ -515,4 +531,51 @@ func TestRightTOCPlacementAndJump(t *testing.T) {
 	check(w.ClickLabel("目录 检查步骤"))
 	check(w.Frame())
 	expect("恢复排障手册")
+	// 鼠标悬停在标题锚点 ¶ 上按下 M4 侧键后退，应能返回搜索页
+	check(w.Move(bodyX+180, bodyY))
+	check(w.Frame())
+	hit, err = w.Locate(marker)
+	check(err)
+	if hit.ID.Scope() == 0 {
+		t.Fatalf("expected heading anchor hit ID in page scope, got %v", hit.ID)
+	}
+	check(w.Driver().ClickButton(hit.Bounds.X+hit.Bounds.Width/2, hit.Bounds.Y+hit.Bounds.Height/2, gfx.PointerButtonBack))
+	check(w.Frame())
+	expect("Wiki  1")
+}
+
+func TestMouseBackOnInlineImage(t *testing.T) {
+	m, w := openMockModelWindow(t)
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("%v\n%v", err, w.Texts())
+		}
+	}
+	expect := func(text string) { t.Helper(); check(w.Expect("text", text, "within", "3000")) }
+
+	expect("指派给我的问题")
+	check(w.ClickLabel("网络重连后进度未更新"))
+	expect("相关的问题 (1)")
+
+	// 等待描述区非链接内嵌图片的光标覆写命中区渲染完成
+	var imgHit gfx.Hit
+	check(w.WaitFor(func(snap app.Snapshot) bool {
+		for _, h := range snap.Hits {
+			if h.Role == gfx.RoleGroup && h.Cursor == gfx.PointerCursorDefault && h.Label == "" && h.Bounds.Width >= 50 && h.Bounds.Height >= 8 {
+				imgHit = h
+				return true
+			}
+		}
+		return false
+	}, 3*time.Second))
+	if imgHit.ID.Scope() == 0 {
+		t.Fatalf("expected inline image hit ID in page scope, got %v", imgHit.ID)
+	}
+	// 在图片区域中心按下 M4 后退，应返回工作台
+	check(w.Driver().ClickButton(imgHit.Bounds.X+imgHit.Bounds.Width/2, imgHit.Bounds.Y+imgHit.Bounds.Height/2, gfx.PointerButtonBack))
+	check(w.Frame())
+	if m.ActiveTab() == nil || m.ActiveTab().Key != "dashboard" {
+		t.Fatalf("expected M4 back on inline image to return to dashboard, got %+v", m.ActiveTab())
+	}
 }

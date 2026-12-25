@@ -439,15 +439,6 @@ func (m *model) dashboardView() {
 			}
 		})
 
-		if m.Message != "" {
-			components.Row(func() {
-				v.Wrap(m.Message).Grow(1).Color(theme.Accent)
-				if components.Hand(v.Button("×").Ghost()).Clicked() {
-					m.Message = ""
-				}
-			})
-		}
-
 		items, totalRows := m.dashboardRenderLayout()
 		canvasH := float32(totalRows)*gridRowUnit + float32(max(totalRows-1, 0))*gridGap
 

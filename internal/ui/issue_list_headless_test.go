@@ -47,6 +47,12 @@ func TestIssueListEntryAndFilterURL(t *testing.T) {
 	expect("复制链接")
 	check(w.ClickLabel("复制链接"))
 	expect("已复制链接")
+	// 断言 Toast 位于标题栏下方水平居中位置
+	if toastHit, lerr := w.Locate("已复制链接"); lerr == nil {
+		if toastHit.Bounds.Y < titlebarHeight || toastHit.Bounds.Y > titlebarHeight+60 {
+			t.Fatalf("expected toast near top below titlebar, got Y=%v", toastHit.Bounds.Y)
+		}
+	}
 
 	active := m.ActiveTab()
 	if active == nil || active.Kind != workbench.TabIssueList {

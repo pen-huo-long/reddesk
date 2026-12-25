@@ -97,15 +97,6 @@ func (m *model) searchView() {
 			})
 		}
 
-		if m.Message != "" {
-			components.Row(func() {
-				v.Wrap(m.Message).Grow(1).Color(theme.Accent)
-				if components.Hand(v.Button("×").Ghost()).Clicked() {
-					m.Message = ""
-				}
-			})
-		}
-
 		switch m.searchPanel {
 		case "筛选":
 			m.filters()
