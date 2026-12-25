@@ -1975,3 +1975,35 @@ func TestJournalActions(t *testing.T) {
 	click("取消修改评论")
 
 }
+
+func TestWikiTableCollapse(t *testing.T) {
+	m, w := openMockModelWindow(t)
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	check(w.Expect("text", "指派给我的问题", "within", "3000"))
+	row, ok := m.MediaClient().ParseLink(m.MediaClient().Base() + "/projects/1/wiki/恢复排障手册")
+	if !ok {
+		t.Fatal("invalid mock Wiki")
+	}
+	m.navigateToRow(row, true)
+	check(w.Expect("text", "检查步骤", "within", "3000"))
+	m.ActiveTab().Wiki.Text = "|_. 项目|_. 说明|_. 备注|\n|样例|摘要\n{{collapse(查看甲)\n内部详情甲\n}}|第二格\n{{collapse(查看乙)\n内部详情乙\n}}|\n|下一行|已完成|结束|"
+	for range 4 {
+		check(w.Frame())
+	}
+	check(w.Expect("text", "下一行", "within", "3000"))
+	check(w.ClickLabel("折叠 查看甲"))
+	check(w.Expect("text", "内部详情甲", "within", "3000"))
+	if strings.Contains(strings.Join(w.Texts(), " "), "内部详情乙") {
+		t.Fatal("expanding a cell affected its neighbor")
+	}
+	check(w.ClickLabel("折叠 查看甲"))
+	check(w.Frame())
+	if strings.Contains(strings.Join(w.Texts(), " "), "内部详情甲") {
+		t.Fatal("cannot close table details")
+	}
+}

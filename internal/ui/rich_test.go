@@ -561,3 +561,36 @@ func TestPageHeadingAnchors(t *testing.T) {
 		t.Fatal("comment heading not targeted")
 	}
 }
+
+func TestTextileMultilineTable(t *testing.T) {
+	const row = "|#100<code class=\"issue tracker id next-td-state\"></code>||概要\n补充说明|说明一\n{{collapse(详情)\n内容一\n}}|说明二\n{{collapse(详情)\n内容二\n}}|尾列|A|B|C|D|E|F|G|\n"
+	src := "|_. 工单|_. 状态|_. 摘要|_. 记录|_. 附注|_. 结果|_. A|_. B|_. C|_. D|_. E|_. F|_. G|\n" + strings.Repeat(row, 120) + "\nh2. 下一节"
+	segs := splitRichSegmentsFull(strings.ReplaceAll(src, "\n", "\r\n"), false, true, map[int]r.IssueBrief{100: {Status: "完成"}})
+	if len(segs) != 2 || segs[0].kind != segTable || segs[1].kind != segHeading {
+		t.Fatalf("unexpected segmentation: %d", len(segs))
+	}
+	rows := segs[0].tableRows
+	if len(rows) != 121 || len(rows[0]) != 13 {
+		t.Fatalf("grid size %dx%d", len(rows), len(rows[0]))
+	}
+	if _, total := computeTableColWidths(rows, 680); total > 681 {
+		t.Fatalf("table wider than viewport: %v", total)
+	}
+	for i, r := range rows[1:] {
+		if r[1].text != "完成" || r[2].text != "概要\n补充说明" || r[5].text != "尾列" {
+			t.Fatalf("misaligned row %d: %+v", i, r)
+		}
+		for _, c := range r[3:5] {
+			parts := splitRichSegments(c.text, false)
+			if len(parts) != 2 || parts[1].kind != segCollapse {
+				t.Fatalf("missing collapse: %+v", parts)
+			}
+		}
+	}
+	for _, boundary := range []string{"", "h2. 下一节", "|新行|", "<pre>", "~~~"} {
+		rows, end := readTableRows([]string{"|表头|", "|残缺", boundary, "正文|"}, 0)
+		if end != 1 || len(rows) != 1 {
+			t.Fatalf("swallowed %q", boundary)
+		}
+	}
+}

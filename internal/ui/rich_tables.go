@@ -15,6 +15,49 @@ func isPipeTableRow(trimmed string) bool {
 	return len(trimmed) >= 3 && strings.HasPrefix(trimmed, "|") && strings.HasSuffix(trimmed, "|") && strings.Count(trimmed, "|") >= 2
 }
 
+// Textile permits a cell to continue on subsequent lines, including a
+// collapse block. Commit a row only after its final pipe, so an incomplete
+// row cannot consume the next row, paragraph or section.
+func readTableRows(lines []string, start int) ([]string, int) {
+	var rows []string
+	i := start
+nextRow:
+	for i < len(lines) {
+		line := strings.TrimSpace(lines[i])
+		if !strings.HasPrefix(line, "|") {
+			break
+		}
+		if isPipeTableRow(line) {
+			rows = append(rows, line)
+			i++
+			continue
+		}
+		inCollapse := false
+		for end := i + 1; end < len(lines); end++ {
+			part := strings.TrimSpace(lines[end])
+			if inCollapse {
+				if !strings.HasPrefix(part, "}}") {
+					continue
+				}
+				inCollapse = false
+			} else {
+				if part == "" || strings.HasPrefix(part, "|") || heading.MatchString(part) ||
+					htmlPreOpen.MatchString(part) || strings.HasPrefix(part, "~~~") || strings.HasPrefix(part, "```") {
+					break
+				}
+				inCollapse = collapseOpen.MatchString(part)
+			}
+			if strings.HasSuffix(part, "|") {
+				rows = append(rows, strings.TrimSpace(strings.Join(lines[i:end+1], "\n")))
+				i = end + 1
+				continue nextRow
+			}
+		}
+		break
+	}
+	return rows, i
+}
+
 func splitTableCells(row string) []string {
 	s := strings.TrimSpace(row)
 	s = strings.TrimPrefix(s, "|")
@@ -499,10 +542,13 @@ func computeTableColWidths(rows [][]tableCell, maxTableW float32) ([]float32, fl
 	totalW := sumW + borderTotal
 	if maxTableW > 0 && totalW > maxTableW {
 		avail := max(maxTableW-borderTotal, float32(cols)*36)
-		scale := avail / sumW
+		// Reserve each column's minimum before scaling. Clamping afterwards
+		// lets wide tables overflow the viewport when many columns are short.
+		minimum := float32(cols) * 36
+		scale := (avail - minimum) / (sumW - minimum)
 		sumW = 0
 		for i := range colWidths {
-			colWidths[i] = max(colWidths[i]*scale, 36)
+			colWidths[i] = 36 + (colWidths[i]-36)*scale
 			sumW += colWidths[i]
 		}
 		totalW = sumW + borderTotal
@@ -647,7 +693,12 @@ func (m *model) renderBorderedTable(state *tabViewState, idPrefix string, seg *r
 							cellCtx := ctx
 							cellCtx.selectionSep = sep
 							cellCtx.attachments = attachments
-							m.richBlock(state, cellID, cellSrc, cellCtx, attachments, 14, 21)
+							if strings.Contains(txt, "{{collapse") {
+								cellCtx.inTable = true
+								m.rich(state, cellID, txt, cellCtx, attachments)
+							} else {
+								m.richBlock(state, cellID, cellSrc, cellCtx, attachments, 14, 21)
+							}
 						})
 					})
 				}

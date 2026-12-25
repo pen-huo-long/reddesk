@@ -64,6 +64,7 @@ var (
 )
 
 type richContext struct {
+	inTable       bool
 	onHeading     func(headingBoxRef)
 	branchInline  bool
 	selectionSep  string
@@ -294,12 +295,22 @@ func (m *model) richWithHeadings(state *tabViewState, id, src string, ctx richCo
 						state.openCollapses = make(map[string]bool)
 					}
 					isOpen := state.openCollapses[segID]
-					v.Column().FillWidth().Background(theme.Faint).Border(1, theme.Border).Radius(7).PadX(10).PadY(6).Gap(6).Children(func() {
+					panel := v.Column().FillWidth().Gap(6)
+					if !ctx.inTable {
+						panel = panel.Background(theme.Faint).Border(1, theme.Border).Radius(7).PadX(10).PadY(6)
+					}
+					panel.Children(func() {
 						arrow := "▸"
 						if isOpen {
 							arrow = "▾"
 						}
-						if components.Hand(components.LabelButton(arrow+" "+seg.collapseTitle, "折叠 "+seg.collapseTitle).Ghost().Height(26).PadX(4)).Clicked() {
+						label := "折叠 " + seg.collapseTitle
+						button := v.Button(label).Ghost().Height(26).PadX(4)
+						if ctx.inTable {
+							button = button.FillWidth().Tooltip(seg.collapseTitle)
+						}
+						button.Children(func() { v.Text(arrow + " " + seg.collapseTitle).Ellipsis() })
+						if components.Hand(button).Clicked() {
 							state.openCollapses[segID] = !isOpen
 						}
 						if isOpen {

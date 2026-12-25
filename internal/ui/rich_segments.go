@@ -243,17 +243,8 @@ func splitRichSegmentsFull(src string, allowMarkdown, splitHeadings bool, refs m
 				continue
 			}
 		}
-		if isPipeTableRow(t) {
-			j := i
-			var block []string
-			for j < len(lines) {
-				jt := strings.TrimSpace(lines[j])
-				if !isPipeTableRow(jt) {
-					break
-				}
-				block = append(block, jt)
-				j++
-			}
+		if strings.HasPrefix(t, "|") {
+			block, j := readTableRows(lines, i)
 			if rows := parseRichTableBlockWithRefs(block, allowMarkdown, refs); len(rows) > 0 {
 				flushText()
 				segs = append(segs, richSegment{kind: segTable, tableRows: rows})
