@@ -573,7 +573,7 @@ func TestTextileMultilineTable(t *testing.T) {
 	if len(rows) != 121 || len(rows[0]) != 13 {
 		t.Fatalf("grid size %dx%d", len(rows), len(rows[0]))
 	}
-	if _, total := computeTableColWidths(rows, 680); total > 681 {
+	if widths, total := computeTableColWidths(rows, 680); total > 681 || widths[3] < 68 || widths[4] < 68 {
 		t.Fatalf("table wider than viewport: %v", total)
 	}
 	for i, r := range rows[1:] {
@@ -591,6 +591,24 @@ func TestTextileMultilineTable(t *testing.T) {
 		rows, end := readTableRows([]string{"|表头|", "|残缺", boundary, "正文|"}, 0)
 		if end != 1 || len(rows) != 1 {
 			t.Fatalf("swallowed %q", boundary)
+		}
+	}
+}
+
+func TestVisibleTextileComments(t *testing.T) {
+	const marker = "<!-- metadata -->"
+	for _, tc := range []struct{ src, want string }{
+		{"|<!-- project-note:sample:1 -->正文<!-- /project-note:sample:1 -->|", "|正文|"},
+		{"前<!-- 隐藏\n内容 -->后", "前后"},
+		{"\\<!-- summary-managed:sample -->", ""},
+		{"未结束<!-- 保留", "未结束<!-- 保留"},
+		{"<pre>" + marker + "</pre>" + marker, "<pre>" + marker + "</pre>"},
+		{"<notextile>" + marker + "</notextile>", "<notextile>" + marker + "</notextile>"},
+		{"@" + marker + "@", "@" + marker + "@"},
+		{"```html\n" + marker + "\n```", "```html\n" + marker + "\n```"},
+	} {
+		if got := visibleTextile(tc.src); got != tc.want {
+			t.Errorf("%q => %q, want %q", tc.src, got, tc.want)
 		}
 	}
 }

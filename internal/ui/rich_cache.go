@@ -30,12 +30,14 @@ func (m *model) parsedDocument(rd *reading, id, src string, ctx richContext) *pa
 			splitHeadings: id == "Wiki" || id == "描述" || strings.HasPrefix(id, "评论 ") || strings.Contains(strings.ToLower(src), "toc}}"),
 			mentions:      strings.Contains(src, "@"),
 		}
-		c.refIDs = extractIssueRefIDs(src, ctx.allowMarkdown)
+		c.visible = visibleTextile(src)
+		c.refIDs = extractIssueRefIDs(c.visible, ctx.allowMarkdown)
 		c.refs = make([]renderedIssueRef, len(c.refIDs))
 		rd.parsed[id] = c
 	} else if c.issueRefVer == ctx.issueRefVer && c.refsCount == len(ctx.issueRefs) {
 		return c
 	}
+	src = c.visible
 	c.issueRefVer, c.refsCount = ctx.issueRefVer, len(ctx.issueRefs)
 	changed := fresh
 	for i, ref := range c.refIDs {

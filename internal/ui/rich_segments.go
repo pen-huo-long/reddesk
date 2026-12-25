@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 
 	v "github.com/vivaui/viva/ui"
@@ -36,9 +37,29 @@ type richSegment struct {
 	tableTotalW    float32
 	tocAlign       string
 	collapseTitle  string
+	collapseClose  string
 	collapseBody   string
 	headingIdx     int
 	headingLevel   int
+}
+
+// Match literal regions first so comments shown as code remain visible.
+// The original source is retained for raw view and editing.
+var literalOrComment = regexp.MustCompile("(?ims)" +
+	`<pre\b[^>]*>.*?</pre>|<code\b[^>]*>.*?</code>|<notextile>.*?</notextile>|` +
+	"^\\s*```.*?^\\s*```|`[^`\n]*`|" +
+	`^[ \t]*~~~.*?^[ \t]*~~~|^bc\. [^\n]*|@[^@\n]+@|\\?<!--.*?-->`)
+
+func visibleTextile(src string) string {
+	if !strings.Contains(src, "<!--") {
+		return src
+	}
+	return literalOrComment.ReplaceAllStringFunc(src, func(part string) string {
+		if strings.HasPrefix(part, "<!--") || strings.HasPrefix(part, `\<!--`) {
+			return ""
+		}
+		return part
+	})
 }
 
 func cleanHeadingTitle(raw string) string {
@@ -220,7 +241,9 @@ func splitRichSegmentsFull(src string, allowMarkdown, splitHeadings bool, refs m
 			continue
 		}
 		if cm := collapseOpen.FindStringSubmatch(t); cm != nil {
-			title := strings.TrimSpace(cm[1])
+			title, closeTitle, _ := strings.Cut(cm[1], ",")
+			title = strings.TrimSpace(title)
+			closeTitle = strings.TrimSpace(closeTitle)
 			if title == "" {
 				title = "展开详情"
 			}
@@ -237,7 +260,7 @@ func splitRichSegmentsFull(src string, allowMarkdown, splitHeadings bool, refs m
 			}
 			if foundEnd {
 				flushText()
-				segs = append(segs, richSegment{kind: segCollapse, collapseTitle: title, collapseBody: strings.Join(bodyLines, "\n")})
+				segs = append(segs, richSegment{kind: segCollapse, collapseTitle: title, collapseClose: closeTitle, collapseBody: strings.Join(bodyLines, "\n")})
 				hasSpecial = true
 				i = j
 				continue
@@ -274,6 +297,84 @@ func splitRichSegmentsFull(src string, allowMarkdown, splitHeadings bool, refs m
 	}
 	flushText()
 	return segs
+}
+
+// layoutSegments reserves space only alongside a floating right-hand TOC.
+func (cached *parsedRichCache) layoutSegments(available float32, rightTOCIdx int, renderSegment func(int, float32), renderTOC func()) {
+	segs := cached.segs
+	const tocWidth, tocGap = 216, 16
+	width := available
+	if width <= 0 {
+		width = v.PageBounds().Width - 220
+	}
+	minBody := float32(448)
+	for _, seg := range segs {
+		if len(seg.tableRows) > 0 {
+			minBody = max(minBody, float32(len(seg.tableRows[0]))*48+16)
+		}
+	}
+	useRightTOC := rightTOCIdx >= 0 && width >= minBody+tocWidth+tocGap
+	if cached.bodyWidth > 0 {
+		width = min(width, cached.bodyWidth)
+	}
+
+	renderBody := func(blocks []v.Box) {
+		v.Column().FillWidth().Gap(8).Draw(func(d *v.DrawContext) {
+			if d.Rect.Width > 0 && d.Rect.Width != cached.bodyWidth {
+				cached.bodyWidth = d.Rect.Width
+				d.Frame.RequestRelayout()
+			}
+		}).Children(func() {
+			for idx := range segs {
+				if !useRightTOC {
+					renderSegment(idx, width)
+					continue
+				}
+				if idx == rightTOCIdx {
+					continue
+				}
+				block := v.Column().FillWidth()
+				bodyWidth := width
+				if cached.firstFullWidth == 0 || idx < cached.firstFullWidth {
+					block = block.PadRight(tocWidth + tocGap)
+					bodyWidth -= tocWidth + tocGap
+				}
+				blocks[idx] = block
+				block.Children(func() { renderSegment(idx, bodyWidth) })
+			}
+		})
+	}
+	if useRightTOC {
+		// A table that starts beside the TOC stays narrow for its entire height.
+		// Measure in the same scroll space so scrolling cannot move the boundary.
+		blocks := make([]v.Box, len(segs))
+		var toc v.Box
+		v.Stack().FillWidth().DrawOver(func(d *v.DrawContext) {
+			rect := toc.Rect()
+			if rect.Height <= 0 {
+				return
+			}
+			first := len(segs)
+			for idx, block := range blocks {
+				if idx != rightTOCIdx && block.Rect().Y >= rect.Y+rect.Height {
+					first = idx
+					break
+				}
+			}
+			if first != cached.firstFullWidth {
+				cached.firstFullWidth = first
+				d.Frame.RequestRelayout()
+			}
+		}).Children(func() {
+			renderBody(blocks)
+			v.Row().FillWidth().Justify(v.End).Items(v.Start).Children(func() {
+				toc = v.Column().Width(tocWidth).Shrink(0)
+				toc.Children(renderTOC)
+			})
+		})
+	} else {
+		renderBody(nil)
+	}
 }
 
 func (m *model) renderTOCCard(state *tabViewState, headings []tocHeading, rightStyle bool) {

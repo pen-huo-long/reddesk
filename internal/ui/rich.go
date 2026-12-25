@@ -142,6 +142,9 @@ type headingBoxRef struct {
 }
 
 type parsedRichCache struct {
+	visible        string
+	bodyWidth      float32
+	firstFullWidth int
 	src            string
 	allowMarkdown  bool
 	splitHeadings  bool
@@ -224,6 +227,10 @@ func (m *model) richWithHeadings(state *tabViewState, id, src string, ctx richCo
 	}
 	ctx.attachments = attachments
 	cached := m.parsedDocument(&state.read, id, src, ctx)
+	src = cached.visible
+	if strings.TrimSpace(src) == "" {
+		return
+	}
 	ctx.issueRefVer = cached.contentVersion
 	if !cached.mentions {
 		ctx.userVer = 0
@@ -246,98 +253,75 @@ func (m *model) richWithHeadings(state *tabViewState, id, src string, ctx richCo
 			}
 		}
 	}
-	wideEnough := v.PageBounds().Width >= 900
-	if state != nil && state.contentWidth > 0 {
-		wideEnough = state.contentWidth >= 680
-	}
-	useRightTOC := rightTOCIdx >= 0 && wideEnough
-
-	renderSegments := func(skipRightTOC bool) {
-		col := v.Column().FillWidth().Gap(8)
-		if skipRightTOC {
-			col = col.Basis(0).Grow(1)
-		}
-		col.Children(func() {
-			usedPrimary := false
-			for idx := range segs {
-				if skipRightTOC && idx == rightTOCIdx {
-					continue
-				}
-				seg := &segs[idx]
-				segID := fmt.Sprintf("%s#%d", id, idx)
-				switch seg.kind {
-				case segTable:
-					m.renderBorderedTable(state, segID, seg, ctx, attachments)
-				case segTOC:
-					m.renderTOCCard(state, headings, seg.tocAlign == ">")
-				case segHeading:
-					hdIdx := seg.headingIdx
-					hdAnchor := ""
-					if page := state.pageHeadings[id]; hdIdx >= 0 && hdIdx < len(page) {
-						hdAnchor = page[hdIdx].anchor
-						hdIdx = page[hdIdx].index
-					}
-					hBox := v.Column().FillWidth()
-					if state.highlightHeadingIdx == hdIdx && hdIdx >= 0 {
-						hBox = hBox.Background(theme.Blue).Border(1, theme.Accent).Radius(6).PadX(8).PadY(4)
-					}
-					if hdAnchor != "" {
-						hBox = hBox.PadRight(22).DrawOver(func(d *v.DrawContext) { m.paintAnchor(d, state.read.docs[segID], hdAnchor) })
-					}
-					hBox.Children(func() {
-						m.richBlock(state, segID, seg.text, ctx, attachments, 15, 23)
-					})
-					if onHeading != nil {
-						onHeading(headingBoxRef{idx: hdIdx, box: hBox})
-					}
-				case segCollapse:
-					if state.openCollapses == nil {
-						state.openCollapses = make(map[string]bool)
-					}
-					isOpen := state.openCollapses[segID]
-					panel := v.Column().FillWidth().Gap(6)
-					if !ctx.inTable {
-						panel = panel.Background(theme.Faint).Border(1, theme.Border).Radius(7).PadX(10).PadY(6)
-					}
-					panel.Children(func() {
-						arrow := "▸"
-						if isOpen {
-							arrow = "▾"
-						}
-						label := "折叠 " + seg.collapseTitle
-						button := v.Button(label).Ghost().Height(26).PadX(4)
-						if ctx.inTable {
-							button = button.FillWidth().Tooltip(seg.collapseTitle)
-						}
-						button.Children(func() { v.Text(arrow + " " + seg.collapseTitle).Ellipsis() })
-						if components.Hand(button).Clicked() {
-							state.openCollapses[segID] = !isOpen
-						}
-						if isOpen {
-							m.rich(state, segID+"-body", seg.collapseBody, ctx, attachments)
-						}
-					})
-				default:
-					if !usedPrimary {
-						segID = id
-						usedPrimary = true
-					}
-					m.renderTextWithBranchMRs(state, segID, seg.text, ctx, attachments, 15, 23)
-				}
+	usedPrimary := false
+	renderSegment := func(idx int, bodyWidth float32) {
+		seg := &segs[idx]
+		segID := fmt.Sprintf("%s#%d", id, idx)
+		switch seg.kind {
+		case segTable:
+			m.renderBorderedTable(state, segID, seg, ctx, attachments, bodyWidth)
+		case segTOC:
+			m.renderTOCCard(state, headings, seg.tocAlign == ">")
+		case segHeading:
+			hdIdx := seg.headingIdx
+			hdAnchor := ""
+			if page := state.pageHeadings[id]; hdIdx >= 0 && hdIdx < len(page) {
+				hdAnchor = page[hdIdx].anchor
+				hdIdx = page[hdIdx].index
 			}
-		})
-	}
-
-	if useRightTOC {
-		v.Row().FillWidth().Items(v.Start).Gap(16).Children(func() {
-			renderSegments(true)
-			v.Column().Width(216).Shrink(0).Children(func() {
-				m.renderTOCCard(state, headings, true)
+			hBox := v.Column().FillWidth()
+			if state.highlightHeadingIdx == hdIdx && hdIdx >= 0 {
+				hBox = hBox.Background(theme.Blue).Border(1, theme.Accent).Radius(6).PadX(8).PadY(4)
+			}
+			if hdAnchor != "" {
+				hBox = hBox.PadRight(22).DrawOver(func(d *v.DrawContext) { m.paintAnchor(d, state.read.docs[segID], hdAnchor) })
+			}
+			hBox.Children(func() {
+				m.richBlock(state, segID, seg.text, ctx, attachments, 15, 23)
 			})
-		})
-	} else {
-		renderSegments(false)
+			if onHeading != nil {
+				onHeading(headingBoxRef{idx: hdIdx, box: hBox})
+			}
+		case segCollapse:
+			if state.openCollapses == nil {
+				state.openCollapses = make(map[string]bool)
+			}
+			isOpen := state.openCollapses[segID]
+			panel := v.Column().FillWidth().Gap(6)
+			if !ctx.inTable {
+				panel = panel.Background(theme.Faint).Border(1, theme.Border).Radius(7).PadX(10).PadY(6)
+			}
+			panel.Children(func() {
+				arrow := "▸"
+				if isOpen {
+					arrow = "▾"
+				}
+				title := seg.collapseTitle
+				if isOpen && seg.collapseClose != "" {
+					title = seg.collapseClose
+				}
+				label := "折叠 " + title
+				button := v.Button(label).Ghost().Height(26).PadX(4)
+				if ctx.inTable {
+					button = button.FillWidth().Tooltip(title)
+				}
+				button.Children(func() { v.Text(arrow + " " + title).Ellipsis() })
+				if components.Hand(button).Clicked() {
+					state.openCollapses[segID] = !isOpen
+				}
+				if isOpen {
+					m.rich(state, segID+"-body", seg.collapseBody, ctx, attachments)
+				}
+			})
+		default:
+			if !usedPrimary {
+				segID = id
+				usedPrimary = true
+			}
+			m.renderTextWithBranchMRs(state, segID, seg.text, ctx, attachments, 15, 23)
+		}
 	}
+	cached.layoutSegments(state.contentWidth, rightTOCIdx, renderSegment, func() { m.renderTOCCard(state, headings, true) })
 	if id != "Wiki" {
 		for _, a := range attachments {
 			if a.Kind() == "video" && a.Filename != "" && (strings.Contains(src, a.Filename) || strings.Contains(src, url.PathEscape(a.Filename))) {

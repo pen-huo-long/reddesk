@@ -1991,19 +1991,83 @@ func TestWikiTableCollapse(t *testing.T) {
 	}
 	m.navigateToRow(row, true)
 	check(w.Expect("text", "检查步骤", "within", "3000"))
-	m.ActiveTab().Wiki.Text = "|_. 项目|_. 说明|_. 备注|\n|样例|摘要\n{{collapse(查看甲)\n内部详情甲\n}}|第二格\n{{collapse(查看乙)\n内部详情乙\n}}|\n|下一行|已完成|结束|"
+	m.ActiveTab().Wiki.Text = "h1. 测试目录\n\n{{>toc}}\n\n<!-- summary-managed:sample -->\n\n|_. 项目|_. 说明|_. 备注|" +
+		strings.Repeat("_. 样例列|", 9) + "_. 末列|\n|样例|摘要\n{{collapse(展开,收起)\n内部详情甲\n}}|第二格\n{{collapse(查看乙)\n内部详情乙\n}}|" +
+		strings.Repeat("数据|", 9) + "<!-- project-note:sample:1 -->值<!-- /project-note:sample:1 -->|\n|下一行|已完成|结束|" + strings.Repeat("数据|", 10)
+	// Both tables need the full available width. Only the first overlaps the TOC.
+	wideRow := "|" + strings.Repeat("较长的示例内容|", 12)
+	m.ActiveTab().Wiki.Text += "\n" + wideRow + "前表|\n\nh2. 后续章节\n\n" + wideRow + "后表|" + strings.Repeat("\n"+wideRow+"内容|", 25)
+	state := m.viewState(m.ActiveTab().Key)
+	state.pageHeadings = nil
 	for range 4 {
 		check(w.Frame())
 	}
 	check(w.Expect("text", "下一行", "within", "3000"))
-	check(w.ClickLabel("折叠 查看甲"))
+	texts := strings.Join(w.Texts(), " ")
+	if strings.Contains(texts, "<!--") || strings.Contains(texts, "展开,收起") {
+		t.Fatal("raw markup in rendered view")
+	}
+	toc, err := w.Locate("目录 测试目录")
+	check(err)
+	var sawLast bool
+	var firstX, secondX float32
+	for _, tx := range w.Snapshot().Texts {
+		if tx.Value == "前表" {
+			firstX = tx.Bounds.X
+		}
+		if tx.Value == "后表" {
+			secondX = tx.Bounds.X
+		}
+		if tx.Value == "值" {
+			sawLast = true
+			if tx.Bounds.X+tx.Bounds.Width >= toc.Bounds.X-12 {
+				t.Fatalf("table overlaps TOC: %+v %+v", tx.Bounds, toc.Bounds)
+			}
+		}
+	}
+	if firstX <= 0 || secondX < firstX+150 || secondX <= toc.Bounds.X {
+		t.Fatalf("expected full width below TOC: first=%v second=%v toc=%v, firstFull=%d, texts=%v", firstX, secondX, toc.Bounds, state.read.parsed["Wiki"].firstFullWidth, w.Texts())
+	}
+	if !sawLast {
+		t.Fatal("missing visible text between notes")
+	}
+	tableWidths := func() []float32 {
+		var widths []float32
+		for _, seg := range state.read.parsed["Wiki"].segs {
+			if seg.kind == segTable {
+				widths = append(widths, seg.tableTotalW)
+			}
+		}
+		return widths
+	}
+	before := tableWidths()
+	checkWidths := func() {
+		t.Helper()
+		for range 4 {
+			check(w.Frame())
+		}
+		if got := tableWidths(); len(got) != 2 || got[0] != before[0] || got[1] != before[1] {
+			t.Fatalf("table widths changed from %v to %v", before, got)
+		}
+	}
+	check(w.ClickLabel("折叠 展开"))
 	check(w.Expect("text", "内部详情甲", "within", "3000"))
 	if strings.Contains(strings.Join(w.Texts(), " "), "内部详情乙") {
 		t.Fatal("expanding a cell affected its neighbor")
 	}
-	check(w.ClickLabel("折叠 查看甲"))
+	if _, err := w.Locate("折叠 展开"); err == nil {
+		t.Fatal("open cell still offers expand")
+	}
+	checkWidths()
+	check(w.ClickLabel("折叠 收起"))
 	check(w.Frame())
 	if strings.Contains(strings.Join(w.Texts(), " "), "内部详情甲") {
 		t.Fatal("cannot close table details")
 	}
+	check(w.Scroll(gfx.ScrollEvent{X: 600, Y: 500, DeltaY: 450}))
+	checkWidths()
+	if state.lastWikiScroll <= 0 {
+		t.Fatal("Wiki did not scroll")
+	}
+
 }

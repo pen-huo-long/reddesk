@@ -469,8 +469,6 @@ func parseRichTableBlockWithRefs(block []string, allowMarkdown bool, issueRefs m
 	return grid
 }
 
-// splitRichSegments 将正文安全切分为普通文本段、pipe 表格段、TOC 目录段与折叠块段（跳过嵌套 <pre> 和代码围栏）。
-
 func plainCellText(raw string) string {
 	s := strings.TrimSpace(raw)
 	s = textileSpan.ReplaceAllString(s, "$2")
@@ -485,12 +483,19 @@ func computeTableColWidths(rows [][]tableCell, maxTableW float32) ([]float32, fl
 	}
 	cols := len(rows[0])
 	colWidths := make([]float32, cols)
+	minWidths := make([]float32, cols)
+	var minimum float32
 	for c := 0; c < cols; c++ {
 		var maxW float32 = 48
+		minWidths[c] = 36
 		for ri := 0; ri < len(rows); ri++ {
 			cell := rows[ri][c]
 			if cell.covered || cell.colspan > 1 {
 				continue
+			}
+			if strings.Contains(cell.text, "{{collapse") {
+				// Leave room for the arrow and two CJK characters.
+				minWidths[c] = 68
 			}
 			txt := plainCellText(cell.text)
 			if txt == "" {
@@ -511,7 +516,8 @@ func computeTableColWidths(rows [][]tableCell, maxTableW float32) ([]float32, fl
 				maxW = need
 			}
 		}
-		colWidths[c] = min(max(maxW, 48), 360)
+		colWidths[c] = min(max(maxW, minWidths[c]), 360)
+		minimum += minWidths[c]
 	}
 	// 处理跨列 colspan 单元格的最小宽度需求
 	for ri := 0; ri < len(rows); ri++ {
@@ -544,11 +550,16 @@ func computeTableColWidths(rows [][]tableCell, maxTableW float32) ([]float32, fl
 		avail := max(maxTableW-borderTotal, float32(cols)*36)
 		// Reserve each column's minimum before scaling. Clamping afterwards
 		// lets wide tables overflow the viewport when many columns are short.
-		minimum := float32(cols) * 36
+		if avail < minimum {
+			minimum = float32(cols) * 36
+			for i := range minWidths {
+				minWidths[i] = 36
+			}
+		}
 		scale := (avail - minimum) / (sumW - minimum)
 		sumW = 0
 		for i := range colWidths {
-			colWidths[i] = 36 + (colWidths[i]-36)*scale
+			colWidths[i] = minWidths[i] + (colWidths[i]-minWidths[i])*scale
 			sumW += colWidths[i]
 		}
 		totalW = sumW + borderTotal
@@ -569,7 +580,7 @@ func isPlainTableCell(txt string) bool {
 	return true
 }
 
-func (m *model) renderBorderedTable(state *tabViewState, idPrefix string, seg *richSegment, ctx richContext, attachments []r.Attachment) {
+func (m *model) renderBorderedTable(state *tabViewState, idPrefix string, seg *richSegment, ctx richContext, attachments []r.Attachment, bodyWidth float32) {
 	rows := seg.tableRows
 	if len(rows) == 0 {
 		return
@@ -578,7 +589,7 @@ func (m *model) renderBorderedTable(state *tabViewState, idPrefix string, seg *r
 	if cols == 0 {
 		return
 	}
-	availW := state.contentWidth - 16
+	availW := bodyWidth - 4
 	if availW <= 80 {
 		if strings.HasPrefix(idPrefix, "编辑器预览-") {
 			availW = 500
@@ -638,7 +649,11 @@ func (m *model) renderBorderedTable(state *tabViewState, idPrefix string, seg *r
 					if ci+span > cols {
 						span = cols - ci
 					}
-					cBox := v.Column().Width(spanWidth(ci, span)).Shrink(0).PadX(10).PadY(6).Justify(v.Center)
+					padX := float32(10)
+					if cols >= 8 {
+						padX = 4
+					}
+					cBox := v.Column().Width(spanWidth(ci, span)).Shrink(0).PadX(padX).PadY(6).Justify(v.Center)
 					if cell.hasBg {
 						cBox = cBox.Background(cell.bg)
 					} else if cell.isHeader || ri == 0 {
@@ -653,6 +668,9 @@ func (m *model) renderBorderedTable(state *tabViewState, idPrefix string, seg *r
 						if txt == "" {
 							v.Text(" ").FontSize(14)
 							return
+						}
+						if cell.isHeader && cell.align == "" {
+							cell.align = "center"
 						}
 						alignBox := v.Row().FillWidth()
 						switch cell.align {
@@ -669,7 +687,7 @@ func (m *model) renderBorderedTable(state *tabViewState, idPrefix string, seg *r
 							if isPlainTableCell(txt) {
 								t := v.Wrap(txt).FontSize(14)
 								if cell.align == "center" || cell.align == "right" {
-									t = t.MaxWidth(max(spanWidth(ci, span)-20, 24))
+									t = t.MaxWidth(max(spanWidth(ci, span)-2*padX, 24))
 								} else {
 									t = t.FillWidth()
 								}

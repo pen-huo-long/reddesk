@@ -31,7 +31,7 @@ func (state *tabViewState) indexHeadings(tab *workbench.Tab) {
 		if !strings.Contains(src, ". ") {
 			return
 		}
-		headings := extractHeadings(src)
+		headings := extractHeadings(visibleTextile(src))
 		if len(headings) == 0 {
 			return
 		}
