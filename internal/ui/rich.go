@@ -64,6 +64,7 @@ var (
 )
 
 type richContext struct {
+	onHeading     func(headingBoxRef)
 	branchInline  bool
 	selectionSep  string
 	listStart     []int
@@ -135,9 +136,8 @@ type richDocument struct {
 }
 
 type headingBoxRef struct {
-	idx    int
-	anchor string
-	box    v.Box
+	idx int
+	box v.Box
 }
 
 type parsedRichCache struct {
@@ -191,11 +191,7 @@ func (m *model) activateLinkWithState(state *tabViewState, dest string) {
 		if state != nil && strings.TrimSpace(rawAnchor) != "" {
 			clearNoteHighlight(state)
 			if idx, ok := lookupHeadingAnchorIndex(state.headingAnchorIndex, rawAnchor); ok {
-				state.jumpToHeadingIdx = idx
-				state.highlightHeadingIdx = idx
-				state.jumpToHeadingFrames = 6
-				state.pinHeading = true
-				state.pinHeadingHasApplied = false
+				state.jumpHeading(idx)
 			}
 		}
 		return
@@ -237,6 +233,9 @@ func (m *model) richWithHeadings(state *tabViewState, id, src string, ctx richCo
 		return
 	}
 	headings := cached.headings
+	if page := state.pageHeadings[id]; len(page) > 0 {
+		headings = page
+	}
 	rightTOCIdx := -1
 	if len(headings) > 0 {
 		for idx := range segs {
@@ -272,16 +271,23 @@ func (m *model) richWithHeadings(state *tabViewState, id, src string, ctx richCo
 					m.renderTOCCard(state, headings, seg.tocAlign == ">")
 				case segHeading:
 					hdIdx := seg.headingIdx
-					hdAnchor := seg.headingAnchor
+					hdAnchor := ""
+					if page := state.pageHeadings[id]; hdIdx >= 0 && hdIdx < len(page) {
+						hdAnchor = page[hdIdx].anchor
+						hdIdx = page[hdIdx].index
+					}
 					hBox := v.Column().FillWidth()
 					if state.highlightHeadingIdx == hdIdx && hdIdx >= 0 {
 						hBox = hBox.Background(theme.Blue).Border(1, theme.Accent).Radius(6).PadX(8).PadY(4)
+					}
+					if hdAnchor != "" {
+						hBox = hBox.PadRight(22).DrawOver(func(d *v.DrawContext) { m.paintAnchor(d, state.read.docs[segID], hdAnchor) })
 					}
 					hBox.Children(func() {
 						m.richBlock(state, segID, seg.text, ctx, attachments, 15, 23)
 					})
 					if onHeading != nil {
-						onHeading(headingBoxRef{idx: hdIdx, anchor: hdAnchor, box: hBox})
+						onHeading(headingBoxRef{idx: hdIdx, box: hBox})
 					}
 				case segCollapse:
 					if state.openCollapses == nil {

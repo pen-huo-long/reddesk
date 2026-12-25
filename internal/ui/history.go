@@ -2,13 +2,16 @@ package ui
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
+	"github.com/vivaui/viva/gfx"
 	v "github.com/vivaui/viva/ui"
 
 	r "reddesk/internal/redmine"
 	"reddesk/internal/ui/components"
 	"reddesk/internal/ui/theme"
+	"reddesk/internal/workbench"
 )
 
 func (m *model) historyList(scroll v.Box, state *tabViewState, x *r.Issue, rctx richContext) historyFrame {
@@ -68,6 +71,14 @@ func (m *model) historyList(scroll v.Box, state *tabViewState, x *r.Issue, rctx 
 		state.historyLayout = historyLayout{}
 	}
 	rows := state.historyRows
+	// Keep the draft reachable when a filter or refresh removes its source row.
+	if tab := m.ActiveTab(); tab != nil && tab.JournalEdit != nil {
+		id := tab.JournalEdit.Original.JournalID
+		if !slices.ContainsFunc(rows, func(row cachedJournalRow) bool { return row.id == id && row.hasNote }) {
+			components.Small("原评论不在当前列表中")
+			m.journalEditor(tab, state, rctx)
+		}
+	}
 	if len(rows) > historyWindowThreshold {
 		return m.windowHistory(scroll, state, x, rctx)
 	}
@@ -83,6 +94,7 @@ func (m *model) historyList(scroll v.Box, state *tabViewState, x *r.Issue, rctx 
 }
 
 func (m *model) historyRows(scroll v.Box, state *tabViewState, x *r.Issue, rctx richContext, rows []cachedJournalRow) {
+	tab := m.ActiveTab()
 	for _, row := range rows {
 		card := v.Column().FillWidth().Gap(6)
 		if state.highlightNote == row.noteNum {
@@ -102,21 +114,78 @@ func (m *model) historyRows(scroll v.Box, state *tabViewState, x *r.Issue, rctx 
 			components.Row(func() {
 				v.Wrap(row.label).Bold().Color(theme.Accent).Basis(0).Grow(1)
 				if row.hasNote {
-					if components.Hand(components.LabelButton("引用", fmt.Sprintf("引用评论 %d", row.id)).Ghost()).Clicked() {
+					if detailIconActionTip(glCopyIcon, fmt.Sprintf("复制评论链接 %d", row.id), "复制链接", false).Clicked() {
+						m.copyDetailLink(fmt.Sprintf("note-%d", row.noteNum))
+					}
+					if detailIconActionTip(quoteIcon, fmt.Sprintf("引用评论 %d", row.id), "引用", false).Clicked() {
 						clearNoteHighlight(state)
 						m.QuoteJournal(x.ID, row.user, row.notes)
 						state.commentComposerOpen = true
 						state.scrollToBottom = 3
+					}
+					if m.UserID > 0 && x.Journals[row.index].User.ID == m.UserID && row.id > 0 {
+						if detailIconActionTip(detailEditIcon, fmt.Sprintf("编辑评论 %d", row.id), "编辑", tab.JournalEdit != nil).Clicked() {
+							m.BeginJournalEdit(tab, row.index, false)
+						}
+						if detailIconActionTip(trashIcon, fmt.Sprintf("删除评论 %d", row.id), "删除", tab.JournalEdit != nil).Clicked() {
+							m.BeginJournalEdit(tab, row.index, true)
+						}
 					}
 				}
 			})
 			if state.showActivity && row.text != "" {
 				v.Wrap(row.text).Muted().FillWidth()
 			}
-			if row.notes != "" {
-				m.rich(state, fmt.Sprintf("评论 %d", row.index), row.notes, rctx, x.Attachments)
+			editing := row.hasNote && tab.JournalEdit != nil && tab.JournalEdit.Original.JournalID == row.id
+			if editing {
+				m.journalEditor(tab, state, rctx)
+			}
+			if row.notes != "" && (!editing || tab.JournalEdit == nil || tab.JournalEdit.Delete) {
+				m.richWithHeadings(state, fmt.Sprintf("评论 %d", row.index), row.notes, rctx, x.Attachments, rctx.onHeading)
 			}
 		})
 		v.Divider()
 	}
+}
+
+var (
+	quoteIcon = gfx.Icon{ViewBox: 24, Stroke: 2, Join: gfx.JoinRound, Cap: gfx.CapRound, Commands: []gfx.PathCommand{
+		gfx.MoveTo(4, 6), gfx.LineTo(10, 6), gfx.LineTo(10, 13), gfx.LineTo(6, 18), gfx.MoveTo(10, 12), gfx.LineTo(4, 12), gfx.LineTo(4, 6),
+		gfx.MoveTo(14, 6), gfx.LineTo(20, 6), gfx.LineTo(20, 13), gfx.LineTo(16, 18), gfx.MoveTo(20, 12), gfx.LineTo(14, 12), gfx.LineTo(14, 6),
+	}}
+	trashIcon = gfx.Icon{ViewBox: 24, Stroke: 2, Join: gfx.JoinRound, Cap: gfx.CapRound, Commands: []gfx.PathCommand{
+		gfx.MoveTo(3, 6), gfx.LineTo(21, 6), gfx.MoveTo(9, 6), gfx.LineTo(9, 3), gfx.LineTo(15, 3), gfx.LineTo(15, 6),
+		gfx.MoveTo(5, 6), gfx.LineTo(6, 21), gfx.LineTo(18, 21), gfx.LineTo(19, 6),
+		gfx.MoveTo(10, 10), gfx.LineTo(10, 17), gfx.MoveTo(14, 10), gfx.LineTo(14, 17),
+	}}
+)
+
+func (m *model) journalEditor(tab *workbench.Tab, state *tabViewState, ctx richContext) {
+	d := tab.JournalEdit
+	label := "保存评论"
+	if d.Delete {
+		label = "确认删除评论"
+		v.Wrap("删除后无法恢复评论正文。工单字段的变更记录会保留。").Color(theme.Warn).FillWidth()
+	} else if d.Submitting {
+		components.Small("正在保存评论…")
+	} else {
+		m.richEditor(richEditorConfig{
+			ID: "修改评论", FieldLabel: "修改评论内容",
+			Text: &d.Notes, Mode: &d.Mode, Height: 116,
+			State: state, Ctx: ctx, Attachments: tab.Issue.Attachments,
+		})
+	}
+	if d.Err != "" {
+		v.Wrap(d.Err).Color(theme.Warn).FillWidth()
+	}
+	components.Row(func() {
+		v.Spacer()
+		if components.Hand(components.LabelButton("取消", "取消修改评论").Outline().Disabled(d.Submitting)).Clicked() {
+			tab.JournalEdit = nil
+		}
+		disabled := d.Submitting || d.Stale || (!d.Delete && (strings.TrimSpace(d.Notes) == "" || d.Notes == d.Original.Notes))
+		if components.Hand(v.Button(label).Primary().Disabled(disabled)).Clicked() {
+			m.SubmitJournalEdit(tab)
+		}
+	})
 }

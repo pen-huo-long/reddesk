@@ -749,3 +749,36 @@ func (c *Client) CreateRelation(ctx context.Context, issueID, targetID int, rela
 	}
 	return d.Relation, nil
 }
+
+// JournalRevision identifies the issue and the exact note shown to its author.
+type JournalRevision struct {
+	IssueID, JournalID, AuthorID int
+	IssueUpdated, Updated, Notes string
+	Private                      bool
+}
+
+func (x *Issue) JournalRevision(i int) JournalRevision {
+	j := x.Journals[i]
+	return JournalRevision{x.ID, j.ID, j.User.ID, x.Updated, j.Updated, j.Notes, j.Private}
+}
+
+// UpdateJournal clears only the notes on deletion. Redmine retains field changes.
+func (c *Client) UpdateJournal(ctx context.Context, original JournalRevision, notes string) error {
+	if original.IssueID <= 0 || original.JournalID <= 0 || original.AuthorID <= 0 || original.IssueUpdated == "" || original.Notes == "" {
+		return errors.New("缺少评论版本信息，请刷新后重试")
+	}
+	var current struct{ Issue Issue }
+	if err := c.get(ctx, fmt.Sprintf("issues/%d.json", original.IssueID), url.Values{"include": {"journals"}}, &current); err != nil {
+		return err
+	}
+	for i, j := range current.Issue.Journals {
+		if j.ID != original.JournalID {
+			continue
+		}
+		if current.Issue.JournalRevision(i) != original {
+			break
+		}
+		return c.doJSON(ctx, http.MethodPut, fmt.Sprintf("journals/%d.json", j.ID), map[string]any{"journal": map[string]string{"notes": notes}}, nil)
+	}
+	return errors.New("工单或评论已变更，请刷新并核对后重试")
+}

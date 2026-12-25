@@ -39,7 +39,6 @@ type richSegment struct {
 	collapseBody   string
 	headingIdx     int
 	headingLevel   int
-	headingAnchor  string
 }
 
 func cleanHeadingTitle(raw string) string {
@@ -53,7 +52,8 @@ func cleanHeadingTitle(raw string) string {
 	})
 	s = textileImage.ReplaceAllString(s, "")
 	s = textileSpan.ReplaceAllString(s, "$2")
-	s = strings.NewReplacer("*", "", "_", "", "@", "", "+", "").Replace(s)
+	s = textileItalic.ReplaceAllString(s, "$1$2$3")
+	s = strings.NewReplacer("*", "", "@", "", "+", "").Replace(s)
 	return strings.TrimSpace(s)
 }
 
@@ -70,11 +70,15 @@ func lookupHeadingAnchorIndex(anchors map[string]int, target string) (int, bool)
 	if len(anchors) == 0 {
 		return -1, false
 	}
+	if idx, ok := anchors[target]; ok {
+		return idx, true
+	}
 	norm := normalizeAnchor(target)
 	if idx, ok := anchors[norm]; ok {
 		return idx, true
 	}
 	for k, idx := range anchors {
+		k = normalizeAnchor(k)
 		if k != "" && norm != "" && (strings.Contains(k, norm) || strings.Contains(norm, k)) {
 			return idx, true
 		}
@@ -259,14 +263,13 @@ func splitRichSegmentsFull(src string, allowMarkdown, splitHeadings bool, refs m
 			}
 		}
 		if splitHeadings {
-			if lvl, _, anchor, ok := parseHeadingLine(line); ok {
+			if lvl, _, _, ok := parseHeadingLine(line); ok {
 				flushText()
 				segs = append(segs, richSegment{
-					kind:          segHeading,
-					text:          line,
-					headingIdx:    headingCount,
-					headingLevel:  lvl,
-					headingAnchor: anchor,
+					kind:         segHeading,
+					text:         line,
+					headingIdx:   headingCount,
+					headingLevel: lvl,
 				})
 				headingCount++
 				hasSpecial = true
@@ -329,12 +332,7 @@ func (m *model) renderTOCCard(state *tabViewState, headings []tocHeading, rightS
 				})
 			})
 			if btn.Clicked() {
-				clearNoteHighlight(state)
-				state.jumpToHeadingIdx = hd.index
-				state.highlightHeadingIdx = hd.index
-				state.jumpToHeadingFrames = 6
-				state.pinHeading = true
-				state.pinHeadingHasApplied = false
+				state.jumpHeading(hd.index)
 			}
 		}
 	})

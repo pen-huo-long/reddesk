@@ -479,9 +479,11 @@ func TestRightTOCPlacementAndJump(t *testing.T) {
 	if err != nil {
 		t.Fatalf("missing right TOC item: %v", err)
 	}
+	var bodyY float32
 	var bodyX float32 = -1
 	for _, tx := range w.Snapshot().Texts {
 		if strings.Contains(tx.Value, "检查步骤") && tx.Bounds.X < tocHit.Bounds.X {
+			bodyY = tx.Bounds.Y + tx.Bounds.Height/2
 			bodyX = tx.Bounds.X
 			break
 		}
@@ -490,6 +492,25 @@ func TestRightTOCPlacementAndJump(t *testing.T) {
 		t.Fatalf("expected right TOC placed to the right of body content: bodyX=%v tocBounds=%+v", bodyX, tocHit.Bounds)
 	}
 
+	const marker = "复制标题链接 检查步骤"
+	check(w.Move(bodyX+180, bodyY))
+	check(w.Frame())
+	hit, err := w.Locate(marker)
+	check(err)
+	if hit.Bounds.X <= bodyX || hit.Bounds.X >= bodyX+180 {
+		t.Fatalf("anchor away from heading: %v", hit.Bounds)
+	}
+	check(w.Move(hit.Bounds.X+10, hit.Bounds.Y+8))
+	check(w.Frame())
+	check(w.ClickLabel(marker))
+	if !strings.HasSuffix(w.Driver().Clipboard(), "#%E6%A3%80%E6%9F%A5%E6%AD%A5%E9%AA%A4") {
+		t.Fatalf("heading link: %q", w.Driver().Clipboard())
+	}
+	check(w.Move(10, 10))
+	check(w.Frame())
+	if _, err := w.Locate(marker); err == nil {
+		t.Fatal("marker still visible after exit")
+	}
 	// 点击目录项可正常触发跳转高亮
 	check(w.ClickLabel("目录 检查步骤"))
 	check(w.Frame())

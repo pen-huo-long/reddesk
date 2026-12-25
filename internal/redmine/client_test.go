@@ -109,6 +109,10 @@ func TestSearchAndDetails(t *testing.T) {
 			t.Fatal(term, e)
 		}
 	}
+	p, e = c.Search(t.Context(), Query{Text: c.Base() + "/issues/43#Setup-2"}, 0)
+	if e != nil || len(p.Rows) != 1 || p.Rows[0].Anchor != "Setup-2" {
+		t.Fatal(p, e)
+	}
 	if u := c.WebURL(Row{ID: 43}); u != c.Base()+"/issues/43" {
 		t.Fatalf("WebURL issue = %q", u)
 	}

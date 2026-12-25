@@ -70,9 +70,7 @@ func (m *model) commentComposer(state *tabViewState, x *r.Issue, rctx richContex
 			if components.Hand(components.LabelButton("添加附件", "添加评论附件").Outline().Disabled(draft.Submitting)).Clicked() {
 				m.pickCommentFiles(x.ID)
 			}
-			if components.Hand(components.LabelButton("收起", "收起评论输入").Ghost().Disabled(draft.Submitting)).Clicked() {
-				state.commentComposerOpen = false
-			}
+
 		})
 
 		m.richEditor(richEditorConfig{
@@ -130,9 +128,9 @@ func (m *model) commentComposer(state *tabViewState, x *r.Issue, rctx richContex
 
 		components.Row(func() {
 			v.Spacer()
-			hasDraft := strings.TrimSpace(draft.Notes) != "" || len(draft.Attachments) > 0 || draft.Err != ""
-			if components.Hand(v.Button("清空草稿").Outline().Disabled(!hasDraft || draft.Submitting)).Clicked() {
+			if components.Hand(components.LabelButton("取消", "取消评论").Outline().Disabled(draft.Submitting)).Clicked() {
 				m.ClearCommentDraft(x.ID)
+				state.commentComposerOpen = false
 			}
 			uploading := draft.Uploading()
 			submitLabel := "发送评论"

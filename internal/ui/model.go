@@ -103,6 +103,8 @@ type tabViewState struct {
 	lastUnifiedScroll      float32
 	lastWikiScroll         float32
 	contentWidth           float32
+	pageHeadings           map[string][]tocHeading
+	headingNotes           []int
 	headingOffsets         map[int]float32
 	headingAnchorIndex     map[string]int
 	jumpToHeadingIdx       int
@@ -567,6 +569,8 @@ func (m *model) releaseTabHeavyState(st *tabViewState) {
 	}
 	st.read = reading{}
 	st.historyRows = nil
+	st.pageHeadings = nil
+	st.headingNotes = nil
 	st.historyLayout = historyLayout{}
 	st.historyKey = historyCacheKey{}
 	st.relChildren = nil

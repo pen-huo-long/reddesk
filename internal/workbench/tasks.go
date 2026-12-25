@@ -39,6 +39,7 @@ type reader interface {
 	ParseLink(string) (r.Row, bool)
 	UploadAttachment(context.Context, string, []byte) (r.UploadToken, error)
 	AddComment(context.Context, int, string, bool, []r.UploadToken) error
+	UpdateJournal(context.Context, r.JournalRevision, string) error
 	UpdateIssue(context.Context, int, string, r.IssuePatch) error
 	CreateIssue(context.Context, r.CreateIssueRequest) (r.Issue, error)
 	CreateTimeEntry(context.Context, r.CreateTimeEntryRequest) (r.TimeEntry, error)

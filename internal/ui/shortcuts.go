@@ -80,7 +80,7 @@ func (m *model) navigateToRow(row r.Row, afterActive bool) {
 	}
 	targetKey := workbench.TabKeyForRow(row)
 	cur := m.currentNavEntry()
-	if cur.Key != "" && (cur.Key != targetKey || row.Note > 0) {
+	if cur.Key != "" && (cur.Key != targetKey || row.Note > 0 || row.Anchor != "") {
 		m.RecordNav(cur)
 	}
 	m.OpenRow(row, afterActive)

@@ -27,7 +27,7 @@ func (m *model) parsedDocument(rd *reading, id, src string, ctx richContext) *pa
 	if fresh {
 		c = &parsedRichCache{
 			src: src, allowMarkdown: ctx.allowMarkdown,
-			splitHeadings: id == "Wiki" || strings.Contains(strings.ToLower(src), "toc}}"),
+			splitHeadings: id == "Wiki" || id == "描述" || strings.HasPrefix(id, "评论 ") || strings.Contains(strings.ToLower(src), "toc}}"),
 			mentions:      strings.Contains(src, "@"),
 		}
 		c.refIDs = extractIssueRefIDs(src, ctx.allowMarkdown)
@@ -97,6 +97,7 @@ func (doc *richDocument) applyText(t documentText) {
 // still decides which candidates are actual links.
 func (ctx richContext) workerSnapshot(src string) richContext {
 	ctx.onDoc = nil
+	ctx.onHeading = nil
 	ctx.localImages = nil
 	ctx.attachments = slices.Clone(ctx.attachments)
 	ctx.branchMRs = maps.Clone(ctx.branchMRs)

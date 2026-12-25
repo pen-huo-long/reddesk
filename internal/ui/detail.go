@@ -218,6 +218,7 @@ func (m *model) contentView(tab *workbench.Tab) {
 		state.historyKey = historyCacheKey{}
 		state.headingOffsets = make(map[int]float32)
 		state.headingAnchorIndex = make(map[string]int)
+		state.pageHeadings = nil
 		state.jumpToHeadingIdx = -1
 		state.highlightHeadingIdx = -1
 		state.jumpToHeadingFrames = 0
@@ -351,6 +352,16 @@ func (m *model) contentView(tab *workbench.Tab) {
 			components.Small("未能载入详情")
 			return
 		}
+		if state.pageHeadings == nil {
+			state.indexHeadings(tab)
+		}
+		if tab.PendingAnchor != "" {
+			if idx, ok := lookupHeadingAnchorIndex(state.headingAnchorIndex, tab.PendingAnchor); ok {
+				state.jumpHeading(idx)
+				state.raw = false
+			}
+			tab.PendingAnchor = ""
+		}
 		rctx := m.richContextFor(tab)
 		if w := tab.Wiki; w.Title != "" {
 			if m.WikiDraft(tab.Key).Open {
@@ -444,16 +455,8 @@ func (m *model) contentView(tab *workbench.Tab) {
 						if state.headingOffsets == nil {
 							state.headingOffsets = make(map[int]float32)
 						}
-						if state.headingAnchorIndex == nil {
-							state.headingAnchorIndex = make(map[string]int)
-						}
 						for _, hb := range wikiHeadingBoxes {
 							state.headingOffsets[hb.idx] = curOff + (hb.box.Rect().Y - d.Rect.Y)
-							if hb.anchor != "" {
-								if _, exists := state.headingAnchorIndex[hb.anchor]; !exists {
-									state.headingAnchorIndex[hb.anchor] = hb.idx
-								}
-							}
 						}
 					}
 					if state.jumpToHeadingFrames > 0 {
@@ -508,6 +511,9 @@ func (m *model) contentView(tab *workbench.Tab) {
 			activityCount = len(x.Journals)
 		}
 		if tab.PendingNote > 0 {
+			clearHeadingHighlight(state)
+			state.jumpToHeadingFrames = 0
+			state.notes = ""
 			state.targetNote = tab.PendingNote
 			state.highlightNote = tab.PendingNote
 			state.jumpToNote = 6
@@ -660,16 +666,8 @@ func (m *model) contentView(tab *workbench.Tab) {
 					if state.headingOffsets == nil {
 						state.headingOffsets = make(map[int]float32)
 					}
-					if state.headingAnchorIndex == nil {
-						state.headingAnchorIndex = make(map[string]int)
-					}
 					for _, hb := range issueHeadingBoxes {
 						state.headingOffsets[hb.idx] = curOff + (hb.box.Rect().Y - d.Rect.Y)
-						if hb.anchor != "" {
-							if _, exists := state.headingAnchorIndex[hb.anchor]; !exists {
-								state.headingAnchorIndex[hb.anchor] = hb.idx
-							}
-						}
 					}
 				}
 				if state.scrollToBottom > 0 || state.jumpToComments > 0 || state.jumpToNote > 0 || state.jumpToHeadingFrames > 0 {
@@ -853,7 +851,9 @@ func (m *model) contentView(tab *workbench.Tab) {
 						v.TextField(&state.notes, "查找评论", "查找评论/作者/动态").Width(220)
 						v.Checkbox(&state.showActivity, fmt.Sprintf("展开动态 (%d)", len(x.Journals)))
 					})
-					history = m.historyList(scroll, state, x, rctx)
+					historyCtx := rctx
+					historyCtx.onHeading = func(hb headingBoxRef) { issueHeadingBoxes = append(issueHeadingBoxes, hb) }
+					history = m.historyList(scroll, state, x, historyCtx)
 
 					// 6. 页面最底部评论输入区（默认折叠为入口条，点击展开编辑框）
 					draft := m.CommentDraft(x.ID)

@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -9,6 +10,7 @@ import (
 
 	"reddesk/internal/gitlab"
 	r "reddesk/internal/redmine"
+	"reddesk/internal/workbench"
 )
 
 func TestTextileTableAndLinks(t *testing.T) {
@@ -539,5 +541,23 @@ func TestWorkerSnapshot(t *testing.T) {
 	plain := snapshot.workerSnapshot("plain")
 	if plain.issueRefs != nil || plain.userLogins != nil {
 		t.Fatal("plain block retained session maps")
+	}
+}
+
+func TestPageHeadingAnchors(t *testing.T) {
+	tab := &workbench.Tab{Kind: workbench.TabIssue}
+	if err := json.Unmarshal([]byte(`{"description":"h2. 问题一：历史作业条目缺失\n\nh3. Foo_bar - API 2.0","journals":[{"notes":"h2. 问题一：历史作业条目缺失"},{"notes":"h1. 问题一：历史作业条目缺失"}]}`), &tab.Issue); err != nil {
+		t.Fatal(err)
+	}
+	state := tabViewState{headingAnchorIndex: map[string]int{}}
+	state.indexHeadings(tab)
+	for idx, anchor := range []string{"问题一历史作业条目缺失", "Foo_bar-API-20", "问题一历史作业条目缺失-2", "问题一历史作业条目缺失-3"} {
+		if got, ok := state.headingAnchorIndex[anchor]; !ok || got != idx {
+			t.Fatalf("anchor %q: %+v", anchor, state.headingAnchorIndex)
+		}
+	}
+	state.jumpHeading(3)
+	if state.targetNote != 2 || state.highlightHeadingIdx != 3 {
+		t.Fatal("comment heading not targeted")
 	}
 }

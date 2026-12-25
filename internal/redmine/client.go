@@ -239,6 +239,7 @@ type Issue struct {
 		ID      int
 		User    Ref
 		Created string `json:"created_on"`
+		Updated string `json:"updated_on"`
 		Notes   string
 		Private bool `json:"private_notes"`
 		Details []struct {

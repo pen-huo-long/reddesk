@@ -421,3 +421,29 @@ func TestUpdateRequiresVerifiedVersion(t *testing.T) {
 		}
 	}
 }
+
+func TestJournalConflictPreventsWrite(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Method != "GET" || req.URL.Path != "/issues/42.json" || req.URL.Query().Get("include") != "journals" {
+			t.Errorf("unexpected request %s %s", req.Method, req.URL)
+		}
+		_, _ = io.WriteString(w, `{"issue":{"id":42,"updated_on":"v2","journals":[{"id":71,"user":{"id":3},"notes":"original","updated_on":"j2"}]}}`)
+	}))
+	defer srv.Close()
+	c, err := New(srv.URL, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.http = srv.Client()
+	for _, rev := range []JournalRevision{
+		{42, 71, 3, "v1", "j2", "original", false},
+		{42, 71, 3, "v2", "j1", "original", false},
+		{42, 71, 3, "v2", "j2", "changed", false},
+		{42, 71, 4, "v2", "j2", "original", false},
+		{42, 72, 3, "v2", "j2", "original", false},
+	} {
+		if err := c.UpdateJournal(t.Context(), rev, ""); err == nil || !strings.Contains(err.Error(), "已变更") {
+			t.Fatalf("revision %+v: %v", rev, err)
+		}
+	}
+}

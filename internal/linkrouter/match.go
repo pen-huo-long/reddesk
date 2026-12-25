@@ -89,13 +89,22 @@ func ParseTargetURL(raw, baseURL string) (targetURL string, supported bool) {
 		out := normBase + "/issues/" + strconv.Itoa(id)
 		if frag := normalizeNoteFragment(u.Fragment); frag != "" {
 			out += "#" + frag
+		} else if u.Fragment != "" {
+			out += "#" + u.EscapedFragment()
 		}
 		return out, true
 	}
 	if len(parts) == 4 && parts[0] == "projects" && parts[1] != "" && parts[2] == "wiki" && parts[3] != "" {
-		return normBase + "/projects/" + parts[1] + "/wiki/" + parts[3], true
+		return normBase + "/projects/" + parts[1] + "/wiki/" + parts[3] + fragmentSuffix(u), true
 	}
 	return "", false
+}
+
+func fragmentSuffix(u *url.URL) string {
+	if u.Fragment == "" {
+		return ""
+	}
+	return "#" + u.EscapedFragment()
 }
 
 func normalizeNoteFragment(fragment string) string {

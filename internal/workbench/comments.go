@@ -236,3 +236,58 @@ func (m *Model) SubmitComment(issueID int) {
 		})
 	}()
 }
+
+type JournalEdit struct {
+	Original                  r.JournalRevision
+	Notes, Mode, Err          string
+	Delete, Submitting, Stale bool
+}
+
+func (m *Model) BeginJournalEdit(t *Tab, index int, remove bool) {
+	if t == nil || t.JournalEdit != nil || index < 0 || index >= len(t.Issue.Journals) {
+		return
+	}
+	rev := t.Issue.JournalRevision(index)
+	if m.UserID <= 0 || rev.AuthorID != m.UserID || rev.JournalID <= 0 || rev.Notes == "" {
+		return
+	}
+	t.JournalEdit = &JournalEdit{Original: rev, Notes: rev.Notes, Mode: "edit", Delete: remove}
+}
+
+func (m *Model) SubmitJournalEdit(t *Tab) {
+	d := t.JournalEdit
+	if d == nil || d.Submitting || d.Stale || m.client == nil || m.UserID != d.Original.AuthorID || t.Issue.ID != d.Original.IssueID {
+		return
+	}
+	notes := d.Notes
+	if d.Delete {
+		notes = ""
+	} else if strings.TrimSpace(notes) == "" || notes == d.Original.Notes {
+		return
+	}
+	d.Submitting, d.Err = true, ""
+	c, ctx, post, rev := m.client, m.ctx, m.post, d.Original
+	go func() {
+		err := c.UpdateJournal(ctx, rev, notes)
+		post(func() {
+			if c != m.client || m.findTab(t.Key) != t || t.JournalEdit != d {
+				return
+			}
+			d.Submitting = false
+			if err != nil {
+				if errors.Is(err, r.Status(401)) {
+					m.Logout(err.Error())
+					return
+				}
+				d.Err = err.Error()
+				return
+			}
+			t.JournalEdit = nil
+			m.Message = "评论已更新"
+			if notes == "" {
+				m.Message = "评论已删除"
+			}
+			m.ReloadTab(t.Key)
+		})
+	}()
+}

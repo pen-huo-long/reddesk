@@ -17,6 +17,8 @@ func TestParseTargetURL(t *testing.T) {
 		{"issue http upgrade", "http://EXAMPLE.ORG/redmine/issues/12345#note-9", "https://example.org/redmine/issues/12345#note-9", true},
 		{"issue trailing slash", "https://example.org/redmine/issues/42/", "https://example.org/redmine/issues/42", true},
 		{"issue duplicated prefix", "https://example.org/redmine/redmine/issues/77#NOTE-3", "https://example.org/redmine/issues/77#note-3", true},
+		{"wiki heading", "https://example.org/redmine/projects/demo/wiki/Guide#Setup-2", "https://example.org/redmine/projects/demo/wiki/Guide#Setup-2", true},
+		{"issue heading", "https://example.org/redmine/issues/42#Foo_bar", "https://example.org/redmine/issues/42#Foo_bar", true},
 		{"wiki page", "https://example.org/redmine/projects/demo/wiki/Guide", "https://example.org/redmine/projects/demo/wiki/Guide", true},
 		{"reddesk open issue", "reddesk://open?url=https%3A%2F%2Fexample.org%2Fredmine%2Fissues%2F88%23note-2", "https://example.org/redmine/issues/88#note-2", true},
 		{"reddesk issue shorthand", "reddesk://issues/99#note-4", "https://example.org/redmine/issues/99#note-4", true},

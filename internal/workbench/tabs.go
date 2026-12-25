@@ -23,6 +23,7 @@ const (
 )
 
 type Tab struct {
+	JournalEdit     *JournalEdit
 	Key             string
 	Kind            TabKind
 	Title           string
@@ -32,6 +33,7 @@ type Tab struct {
 	Wiki            r.Wiki
 	Loading         bool
 	Err             string
+	PendingAnchor   string
 	PendingNote     int
 	DetailContext   context.Context
 	detail          task
@@ -237,7 +239,8 @@ func (m *Model) OpenRow(row r.Row, afterActive bool) *Tab {
 	}
 	key := TabKeyForRow(row)
 	if t := m.findTab(key); t != nil {
-		if row.Note > 0 {
+		if row.Note > 0 || row.Anchor != "" {
+			t.PendingAnchor = row.Anchor
 			t.PendingNote = row.Note
 		}
 		m.ActivateTab(key)
@@ -252,7 +255,7 @@ func (m *Model) OpenRow(row r.Row, afterActive bool) *Tab {
 		Kind:        kind,
 		Title:       titleForRow(row),
 		Row:         row,
-		PendingNote: row.Note,
+		PendingNote: row.Note, PendingAnchor: row.Anchor,
 	}
 	m.insertTab(t, afterActive)
 	m.loadTab(t)
@@ -343,6 +346,18 @@ func (m *Model) loadTabMode(t *Tab, silent bool) {
 			t.LastCheckedAt = now
 			m.autoRefreshFailures = 0
 			t.Issue = issue
+			if d := t.JournalEdit; d != nil && !d.Submitting {
+				d.Stale = true
+				for i, j := range issue.Journals {
+					if j.ID == d.Original.JournalID {
+						d.Stale = issue.JournalRevision(i) != d.Original
+						break
+					}
+				}
+				if d.Stale {
+					d.Err = "工单或评论已变更，无法提交。请复制需要保留的内容，取消后重新核对。"
+				}
+			}
 			m.CacheIssue(issue)
 			if t.Kind == TabIssue && issue.ID > 0 {
 				m.CacheUser(issue.Author.ID, issue.Author.Name, "")

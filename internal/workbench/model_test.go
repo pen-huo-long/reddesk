@@ -1171,3 +1171,5 @@ func TestEditDraftHasChangesAndCloseDeletes(t *testing.T) {
 		t.Fatal("expected CloseWikiEdit to delete draft completely")
 	}
 }
+
+func (*stub) UpdateJournal(context.Context, r.JournalRevision, string) error { return nil }

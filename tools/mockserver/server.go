@@ -652,6 +652,38 @@ func (st *mockState) serve(w http.ResponseWriter, req *http.Request) {
 		return
 
 	case http.MethodPut:
+		if strings.HasPrefix(path, "journals/") {
+			var body struct {
+				Journal struct {
+					Notes *string `json:"notes"`
+				} `json:"journal"`
+			}
+			if json.NewDecoder(req.Body).Decode(&body) != nil || body.Journal.Notes == nil {
+				w.WriteHeader(422)
+				return
+			}
+			for _, x := range st.issues {
+				for i, j := range x.journals {
+					if path != fmt.Sprintf("journals/%v.json", j["id"]) {
+						continue
+					}
+					if j["user"].(object)["id"] != 1 {
+						w.WriteHeader(403)
+						return
+					}
+					x.updated = st.nextTimestamp()
+					j["notes"] = *body.Journal.Notes
+					j["updated_on"] = x.updated
+					if *body.Journal.Notes == "" && j["details"] == nil {
+						x.journals = append(x.journals[:i], x.journals[i+1:]...)
+					}
+					w.WriteHeader(204)
+					return
+				}
+			}
+			w.WriteHeader(404)
+			return
+		}
 		if (strings.HasPrefix(path, "projects/1/wiki/") || strings.HasPrefix(path, "projects/demo/wiki/")) && strings.HasSuffix(path, ".json") {
 			var body struct {
 				WikiPage struct {

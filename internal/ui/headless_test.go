@@ -1020,7 +1020,8 @@ func TestCommentPreviewUploadAndSubmit(t *testing.T) {
 			t.Fatalf("empty selection toolbar button must not insert placeholder text")
 		}
 	}
-	click("清空草稿")
+	click("取消评论")
+	click("展开写评论")
 	click("工具 表 评论")
 	expect("插入表格")
 	// 连续插入多列，验证出现水平滚动条
@@ -1895,4 +1896,82 @@ func TestEmptyFilteredPageCanContinue(t *testing.T) {
 	if err = w.Expect("text", "网络重连后进度未更新", "within", "3000"); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestJournalActions(t *testing.T) {
+	m, w := openMockModelWindow(t)
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	click := func(label string) { t.Helper(); check(w.ClickLabel(label)); check(w.Frame()) }
+	check(w.Expect("text", "网络重连后进度未更新", "within", "3000"))
+	click("#8042 网络重连后进度未更新")
+	check(w.Expect("text", "相关的问题 (1)", "within", "3000"))
+	jump := func() {
+		m.ActiveTab().PendingNote = 6
+		for range 8 {
+			check(w.Frame())
+		}
+	}
+	jump()
+	click("复制评论链接 6")
+	if !strings.HasSuffix(w.Driver().Clipboard(), "/issues/8042#note-6") {
+		t.Fatal(w.Driver().Clipboard())
+	}
+	if _, err := w.Locate("编辑评论 7"); err == nil {
+		t.Fatal("allowed editing another author")
+	}
+	click("编辑评论 6")
+	click("修改评论内容")
+	_, err := w.Driver().ShortcutChord(keymap.Primary, 'a')
+	check(err)
+	check(w.Type("h2. 补充验证"))
+
+	check(w.Frame())
+	click("保存评论")
+	check(w.WaitFor(func(app.Snapshot) bool {
+		tab := m.ActiveTab()
+		return tab.JournalEdit == nil && !tab.Loading && strings.Contains(tab.Issue.Journals[5].Notes, "补充验证")
+	}, 3*time.Second))
+	jump()
+	row, ok := m.MediaClient().ParseLink(m.TabWebURL(m.ActiveTab()) + "#补充验证")
+	if !ok {
+		t.Fatal("invalid heading link")
+	}
+	m.navigateToRow(row, true)
+	for range 8 {
+		check(w.Frame())
+	}
+	state := m.viewState(m.ActiveTab().Key)
+	if state.targetNote != 6 || state.highlightHeadingIdx < 0 {
+		t.Fatalf("heading not located: note=%d index=%d", state.targetNote, state.highlightHeadingIdx)
+	}
+	jump()
+	click("删除评论 6")
+	click("取消修改评论")
+	click("删除评论 6")
+	click("确认删除评论")
+	check(w.WaitFor(func(app.Snapshot) bool {
+		tab := m.ActiveTab()
+		return tab.JournalEdit == nil && !tab.Loading && len(tab.Issue.Journals) == 7 && tab.Issue.Journals[5].ID == 7
+	}, 3*time.Second))
+	jump()
+	click("编辑评论 4")
+	tab := m.ActiveTab()
+	tab.JournalEdit.Notes = "未发送的修改"
+	check(m.MediaClient().UpdateJournal(t.Context(), tab.JournalEdit.Original, ""))
+	m.ReloadTab(tab.Key)
+	check(w.WaitFor(func(app.Snapshot) bool { return !tab.Loading && tab.JournalEdit.Stale }, 3*time.Second))
+	if tab.JournalEdit.Notes != "未发送的修改" {
+		t.Fatal("refresh lost draft")
+	}
+	click("跳转评论")
+	for range 6 {
+		check(w.Frame())
+	}
+	click("取消修改评论")
+
 }

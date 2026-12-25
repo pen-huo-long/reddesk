@@ -124,6 +124,7 @@ func (q *Query) UnmarshalJSON(data []byte) error {
 }
 
 type Row struct {
+	Anchor                                                      string `json:"-"`
 	ID                                                          int
 	Note                                                        int `json:"-"`
 	Title, Project, Kind, State, Priority, Owner, Updated, Wiki string
@@ -205,10 +206,14 @@ func (c *Client) parseLink(raw string) (Row, bool) {
 	parts := strings.Split(strings.TrimSuffix(path, "/"), "/")
 	if len(parts) == 2 && parts[0] == "issues" {
 		id, e := strconv.Atoi(parts[1])
-		return Row{ID: id, Note: parseNoteFragment(u.Fragment)}, e == nil && id > 0
+		row := Row{ID: id, Note: parseNoteFragment(u.Fragment)}
+		if row.Note == 0 {
+			row.Anchor = u.Fragment
+		}
+		return row, e == nil && id > 0
 	}
 	if len(parts) == 4 && parts[0] == "projects" && parts[2] == "wiki" && parts[3] != "" {
-		return Row{Title: parts[3], Kind: "Wiki", Project: parts[1], Wiki: parts[3]}, true
+		return Row{Anchor: u.Fragment, Title: parts[3], Kind: "Wiki", Project: parts[1], Wiki: parts[3]}, true
 	}
 	return Row{}, false
 }
@@ -382,6 +387,7 @@ func (q Query) params(offset int) url.Values {
 
 func (c *Client) Search(ctx context.Context, q Query, offset int) (Page, error) {
 	term := strings.TrimSpace(q.Text)
+	var target Row
 	if strings.Contains(term, "://") {
 		r, ok := c.parseLink(term)
 		if !ok {
@@ -390,6 +396,7 @@ func (c *Client) Search(ctx context.Context, q Query, offset int) (Page, error) 
 		if r.Wiki != "" {
 			return Page{Rows: []Row{r}, Total: 1, Next: 1}, nil
 		}
+		target = r
 		term = "#" + strconv.Itoa(r.ID)
 	}
 	if id, e := strconv.Atoi(strings.TrimPrefix(term, "#")); e == nil && id > 0 && (!q.Wiki || strings.HasPrefix(term, "#")) {
@@ -397,7 +404,9 @@ func (c *Client) Search(ctx context.Context, q Query, offset int) (Page, error) 
 		if e != nil {
 			return Page{}, e
 		}
-		return Page{Rows: []Row{summary(x)}, Total: 1, Next: 1}, nil
+		row := summary(x)
+		row.Note, row.Anchor = target.Note, target.Anchor
+		return Page{Rows: []Row{row}, Total: 1, Next: 1}, nil
 	}
 	if term == "" {
 		if q.Wiki {

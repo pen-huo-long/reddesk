@@ -119,7 +119,7 @@ func (m *Model) MaybeRefreshActive() {
 			m.refreshWidgetMode(w.ID, true)
 		}
 	case TabIssue:
-		if t.Issue.ID <= 0 || t.Loading {
+		if t.Issue.ID <= 0 || t.Loading || t.JournalEdit != nil {
 			return
 		}
 		if ed := m.EditDrafts[t.Issue.ID]; ed != nil && ed.Open {
@@ -245,7 +245,7 @@ func (m *Model) probeIssueTab(t *Tab) {
 		}
 
 		post(func() {
-			if seq != m.autoProbeTask.seq || m.findTab(t.Key) != t || m.client != c || t.detail.seq != detailSeq || t.Loading {
+			if seq != m.autoProbeTask.seq || m.findTab(t.Key) != t || m.client != c || t.detail.seq != detailSeq || t.Loading || t.JournalEdit != nil {
 				return
 			}
 			if ed := m.EditDrafts[issueID]; ed != nil && ed.Open {
