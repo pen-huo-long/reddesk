@@ -10,7 +10,7 @@ BUILD := $(GO) build $(PAR) -trimpath
 APP := ./cmd/reddesk
 HEAD_TAGS := dev mock vivahead
 
-.PHONY: bench help build run dev dev-live dev-build mock-build head windows-build test test-dev headless race vet fmt-check boundary check package package-windows deb release-assets release-tag
+.PHONY: bench help build run dev dev-live dev-build mock-build head windows-build test test-dev headless race vet fmt-check boundary check package package-windows package-macos deb release-assets release-tag
 help:
 	@echo 'make dev             launch the local mock desktop'
 	@echo 'make dev-live        launch the development desktop with real login'
@@ -20,6 +20,7 @@ help:
 	@echo 'make bench           benchmark search, rich text and image decoding'
 	@echo 'make package         create Linux amd64 archive in dist/'
 	@echo 'make package-windows create Windows amd64 archive in dist/'
+	@echo 'make package-macos   create a native macOS DMG in dist/'
 	@echo 'make deb             build a Debian package with desktop entry and icon'
 	@echo 'make release-assets  build Linux tar.gz, deb, and Windows zip in dist/'
 	@echo 'make release-tag VERSION=vX.Y.Z SIGNING_KEY_FILE=...   create local signed release tag'
@@ -66,6 +67,8 @@ package: boundary build
 	@bash tools/package.sh
 package-windows: boundary
 	@bash tools/package-windows.sh
+package-macos: boundary
+	@JOBS=$(JOBS) bash tools/package-macos.sh
 deb: package
 	@bash tools/deb.sh
 release-assets: deb package-windows

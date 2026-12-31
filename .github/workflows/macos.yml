@@ -1,0 +1,43 @@
+name: macOS
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: macos-15
+          - arch: amd64
+            runner: macos-15-intel
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    env:
+      VERSION: ${{ github.ref_type == 'tag' && github.ref_name || 'snapshot' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: |
+          test "$(go env GOHOSTARCH)" = "${{ matrix.arch }}"
+          go mod download
+          go mod verify
+      - run: command -v rsvg-convert || brew install librsvg
+      - run: make package-macos
+      - uses: actions/upload-artifact@v4
+        if: github.event_name != 'pull_request'
+        with:
+          name: reddesk-macos-${{ matrix.arch }}
+          path: dist/reddesk-${{ env.VERSION }}-macos-${{ matrix.arch }}.dmg*
+          if-no-files-found: error
+          retention-days: 14
