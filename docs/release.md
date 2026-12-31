@@ -4,9 +4,16 @@
 
 ## macOS 预览包
 
-独立的 `macOS` 工作流在 Apple Silicon 和 Intel 运行器上分别构建原生应用。推送到 `main`、推送版本标签或在 Actions 中手动运行时，工作流上传两份 Artifact，保留 14 天。PR 只构建验证。分支构建使用 `snapshot`，标签构建使用 `vX.Y.Z`。标签构建的 DMG 也仅作为预览包提供，不上传到正式 Release，不在下述 Ed25519 签名清单内。
+独立的 `macOS` 工作流在 Apple Silicon 和 Intel 运行器上分别构建原生应用。推送到 `main`、推送版本标签或在 Actions 中手动运行时，工作流上传两份 Artifact，保留 14 天。PR 只构建验证。分支构建使用 `snapshot`，标签构建使用 `vX.Y.Z`。发布者核对标签指向的提交、工作流与两份 DMG 后，在本地使用发布密钥对独立的 `SHA256SUMS-macos` 签名，再将镜像、清单和签名附加到对应 Release。
 
-在“关于本机”中查看芯片，M 系列下载 `reddesk-macos-arm64`，Intel 下载 `reddesk-macos-amd64`。解压后在对应目录运行 `shasum -a 256 -c *.dmg.sha256` 检查文件完整性。校验文件与镜像来自同一次构建，不能独立验证发布者身份。打开 DMG，将 RedDesk 拖入 Applications。
+从 Release 下载对应的 DMG、`SHA256SUMS-macos` 和 `SHA256SUMS-macos.sig`。使用可信的发布公钥与 OpenSSL 3 验签，再核对所选文件的 SHA-256。以下示例适用于 M 系列，Intel 用户将 `arm64` 改为 `amd64`。
+
+```sh
+openssl pkeyutl -verify -rawin -pubin -inkey release.pub -in SHA256SUMS-macos -sigfile SHA256SUMS-macos.sig
+grep 'macos-arm64.dmg$' SHA256SUMS-macos | shasum -a 256 -c -
+```
+
+如需从 Actions 试用分支构建，在“关于本机”中查看芯片，M 系列下载 `reddesk-macos-arm64`，Intel 下载 `reddesk-macos-amd64`。解压后在对应目录运行 `shasum -a 256 -c *.dmg.sha256` 检查文件完整性。校验文件与镜像来自同一次构建，不能独立验证发布者身份。打开 DMG，将 RedDesk 拖入 Applications。
 
 应用使用 ad hoc 签名，未使用 Developer ID 签名，也未经 Apple 公证，Gatekeeper 可能阻止首次启动。当前 macOS 版需手动更新，未接入系统钥匙串，登录信息和 GitLab 令牌仅在当前会话生效。
 

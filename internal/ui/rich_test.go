@@ -612,3 +612,35 @@ func TestVisibleTextileComments(t *testing.T) {
 		}
 	}
 }
+
+func TestTextileListBold(t *testing.T) {
+	for _, tc := range []struct {
+		src, text, bold string
+	}{
+		{"* *重点*：说明", "重点：说明", "重点"},
+		{"# *注意：*说明", "注意：说明", "注意："},
+		{"*# 状态：*完成*（已验证）", "状态：完成（已验证）", "完成"},
+		{"#* 请*立即*处理", "请立即处理", "立即"},
+		{"** *甲* *乙*、*丙*", "甲 乙、丙", "甲乙丙"},
+		{"* *执行 @a*b@ 命令* 后", "执行 a*b 命令 后", "执行 a*b 命令"},
+		{"* @*代码*@ 和 <notextile>*原文*</notextile>", "*代码* 和 *原文*", ""},
+		{"# 2*3*4 和 **Markdown**", "2*3*4 和 **Markdown**", ""},
+	} {
+		var doc markdown.Document
+		doc.Parse(parseDocumentText(tc.src, richContext{}).source)
+		if len(doc.Blocks) != 1 || doc.Blocks[0].Kind != markdown.Item {
+			t.Errorf("%q: expected one list item, got %+v", tc.src, doc.Blocks)
+			continue
+		}
+		var text, bold strings.Builder
+		for _, span := range doc.Spans(&doc.Blocks[0]) {
+			text.WriteString(span.Text)
+			if span.Style&markdown.Bold != 0 {
+				bold.WriteString(span.Text)
+			}
+		}
+		if text.String() != tc.text || bold.String() != tc.bold {
+			t.Errorf("%q: text=%q bold=%q, want %q and %q", tc.src, text.String(), bold.String(), tc.text, tc.bold)
+		}
+	}
+}

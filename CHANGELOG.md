@@ -2,6 +2,14 @@
 
 本文件记录 RedDesk 各正式版本的变更内容，格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本（`vMAJOR.MINOR.PATCH`）。
 
+## [v0.3.35] - 2026-12-31
+
+### 修复
+- 修复 Textile 有序、无序及嵌套列表中，粗体紧邻中文或标点、连续出现或包含行内代码时显示为星号原文的问题。
+
+### 新增
+- 提供 macOS 预览安装包。M 系列选择 `arm64.dmg`，Intel 选择 `amd64.dmg`。镜像校验清单为 `SHA256SUMS-macos`，签名为 `SHA256SUMS-macos.sig`。应用未经 Apple 公证，首次打开可能被系统拦截。
+
 ## [v0.3.34] - 2026-12-25
 
 ### 修复

@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 func findClosingBracket(s string, open int) int {
@@ -57,7 +59,48 @@ func escapeMarkdownInlinePlain(s string) string {
 	return b.String()
 }
 
-func transformTextilePlain(chunk string) string {
+// Inspect boundaries without consuming them: two bold spans can share a
+// separator, and Chinese text often has no space around an emphasized word.
+func replaceTextileBold(s string, stash func(string) string) string {
+	boundary := func(r rune) bool {
+		return r == utf8.RuneError || r == 0 || unicode.IsSpace(r) || unicode.Is(unicode.Han, r) ||
+			(r != '*' && r != '_' && unicode.IsPunct(r))
+	}
+	var out strings.Builder
+	start, open := 0, -1
+	for i := 0; i < len(s); i++ {
+		if s[i] != '*' {
+			continue
+		}
+		before, _ := utf8.DecodeLastRuneInString(s[:i])
+		after, _ := utf8.DecodeRuneInString(s[i+1:])
+		if open >= 0 && !unicode.IsSpace(before) && boundary(after) {
+			out.WriteString(s[start:open])
+			out.WriteString(stash("**" + escapeMarkdownInlinePlain(s[open+1:i]) + "**"))
+			start, open = i+1, -1
+			continue
+		}
+		open = -1
+		if boundary(before) && after != '*' && !unicode.IsSpace(after) {
+			open = i
+		}
+	}
+	if start == 0 {
+		return s
+	}
+	out.WriteString(s[start:])
+	return out.String()
+}
+
+type textileFragments []string
+
+func (f *textileFragments) stash(fragment string) string {
+	key := fmt.Sprintf("\x00TX%d\x00", len(*f))
+	*f = append(*f, fragment)
+	return key
+}
+
+func transformTextilePlain(chunk string, placeholders textileFragments) string {
 	if chunk == "" {
 		return ""
 	}
@@ -66,12 +109,7 @@ func transformTextilePlain(chunk string) string {
 		chunk = textileSpan.ReplaceAllString(chunk, "$2")
 	}
 	// 占位符保护已转换的 Textile 强调语法及 <notextile> 字面量，避免后续转义误伤
-	var placeholders []string
-	stash := func(mdFrag string) string {
-		key := fmt.Sprintf("\x00TX%d\x00", len(placeholders))
-		placeholders = append(placeholders, mdFrag)
-		return key
-	}
+	stash := placeholders.stash
 	// 先把 <notextile> 替换为临时占位符，再对其他强调语法替换，最后统一还原占位符
 	// 注意：若粗体/斜体内部包含占位符，还原时先还原外层再递归还原内层
 	if strings.Contains(chunk, "<") {
@@ -102,13 +140,7 @@ func transformTextilePlain(chunk string) string {
 		})
 	}
 	if strings.Contains(chunk, "*") {
-		chunk = textileBold.ReplaceAllStringFunc(chunk, func(m string) string {
-			sm := textileBold.FindStringSubmatch(m)
-			if sm == nil || strings.HasPrefix(sm[2], "*") || strings.HasSuffix(sm[2], "*") {
-				return m
-			}
-			return sm[1] + stash("**"+escapeMarkdownInlinePlain(sm[2])+"**") + sm[3]
-		})
+		chunk = replaceTextileBold(chunk, stash)
 	}
 	if strings.Contains(chunk, "_") {
 		chunk = textileItalic.ReplaceAllStringFunc(chunk, func(m string) string {
@@ -397,9 +429,11 @@ func transformTextileInline(line string, ctx richContext) string {
 	var b strings.Builder
 	b.Grow(len(line))
 	var plain strings.Builder
+	var fragments textileFragments
 	flushPlain := func() {
 		if plain.Len() > 0 {
-			b.WriteString(transformTextilePlain(plain.String()))
+			b.WriteString(transformTextilePlain(plain.String(), fragments))
+			fragments = nil
 			plain.Reset()
 		}
 	}
@@ -416,8 +450,8 @@ func transformTextileInline(line string, ctx richContext) string {
 		// 1. 先解析 Textile 行内代码 @code@，失败再按 @mention 解析并转为真实姓名
 		if line[i] == '@' {
 			if code, next, ok := consumeTextileCode(line, i); ok {
-				flushPlain()
-				b.WriteString(formatMarkdownCodeSpan(code))
+				// Keep surrounding emphasis intact without parsing stars inside code.
+				plain.WriteString(fragments.stash(formatMarkdownCodeSpan(code)))
 				i = next
 				continue
 			}

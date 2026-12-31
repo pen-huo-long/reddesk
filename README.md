@@ -54,7 +54,7 @@
 
 ## 桌面安装
 
-macOS 预览包可在 [Actions → macOS](https://github.com/pen-huo-long/reddesk/actions/workflows/macos.yml) 的成功构建中下载。M 系列选 `reddesk-macos-arm64`，Intel 选 `reddesk-macos-amd64`。解压后打开 DMG，将 RedDesk 拖入 Applications。预览包未经 Apple 公证，首次打开可能被系统拦截，详见[校验与平台限制](docs/release.md#macos-预览包)。
+macOS 预览包可从 [Releases](https://github.com/pen-huo-long/reddesk/releases/latest) 下载。M 系列选 `macos-arm64.dmg`，Intel 选 `macos-amd64.dmg`。校验后打开 DMG，将 RedDesk 拖入 Applications。预览包未经 Apple 公证，首次打开可能被系统拦截，详见[校验与平台限制](docs/release.md#macos-预览包)。
 
 Debian、Ubuntu 和 Linux Mint 的 amd64 用户可从 [Releases](https://github.com/pen-huo-long/reddesk/releases/latest) 下载 `.deb` 或便携 `.tar.gz`，Windows x86_64 用户可下载便携 `.zip`。请按[校验说明](docs/release.md)通过 `SHA256SUMS` 与 `SHA256SUMS.sig` 验证后再安装或解压使用。Linux `.deb` 可双击安装或执行 `sudo apt install ./reddesk_<version>_amd64.deb`，在应用菜单搜索 RedDesk 即可启动，也可在终端执行 `reddesk`。
 
