@@ -32,7 +32,6 @@ jobs:
           test "$(go env GOHOSTARCH)" = "${{ matrix.arch }}"
           go mod download
           go mod verify
-      - run: command -v rsvg-convert || brew install librsvg
       - run: make package-macos
       - uses: actions/upload-artifact@v4
         if: github.event_name != 'pull_request'

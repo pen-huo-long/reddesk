@@ -10,7 +10,7 @@
 
 应用使用 ad hoc 签名，未使用 Developer ID 签名，也未经 Apple 公证，Gatekeeper 可能阻止首次启动。当前 macOS 版需手动更新，未接入系统钥匙串，登录信息和 GitLab 令牌仅在当前会话生效。
 
-在 Mac 上本地构建需安装 Xcode 命令行工具、`go.mod` 指定的 Go 和 librsvg（`brew install librsvg`）。执行 `make package-macos`，在 `dist/` 下生成当前 Go 主机架构的 DMG 和校验文件。打包会检查架构、应用签名、版本输出和镜像完整性。
+在 Mac 上本地构建需安装 Xcode 命令行工具和 `go.mod` 指定的 Go。执行 `make package-macos`，在 `dist/` 下生成当前 Go 主机架构的 DMG 和校验文件。打包会检查架构、应用签名、版本输出和镜像完整性。
 
 ## 发布正式版
 

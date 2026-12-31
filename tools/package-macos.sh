@@ -42,11 +42,7 @@ plutil -lint "$app/Contents/Info.plist"
 
 icons="$stage/RedDesk.iconset"
 mkdir "$icons"
-for size in 16 32 128 256 512; do
-    base="$icons/icon_${size}x${size}"
-    rsvg-convert -w "$size" -o "$base.png" packaging/debian/reddesk.svg
-    rsvg-convert -w "$((size * 2))" -o "$base@2x.png" packaging/debian/reddesk.svg
-done
+xcrun swift packaging/macos/icon.swift packaging/debian/reddesk.svg "$icons"
 iconutil -c icns "$icons" -o "$resources/RedDesk.icns"
 
 cp README.md "$resources/"
